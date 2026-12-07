@@ -1,0 +1,425 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <QCoreApplication>
+#include <QDesktopServices>
+#include <QDialog>
+#include <QDir>
+#include <QFile>
+#include <QFileDialog>
+#include <QInputDialog>
+#include <QLabel>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QStandardPaths>
+#include <QUrl>
+#include <QVBoxLayout>
+
+#include "ComputerControlInterface.h"
+#include "ExamGuard.h"
+#include "FeatureWorkerManager.h"
+#include "LabPlugin.h"
+#include "PlatformPluginInterface.h"
+#include "Recorder.h"
+#include "VeyonMasterInterface.h"
+#include "VeyonServerInterface.h"
+#include "VeyonWorkerInterface.h"
+
+
+// преподаватель повторяет команду раз в HeartbeatMs; без неё ученический ПК сам выходит из режима
+static constexpr int ExamHeartbeatMs = 10 * 1000;
+static constexpr int ExamTimeoutMs = 3 * 60 * 1000;
+
+
+static Feature labFeature(const QString& name, const char* uid, const QString& title,
+						  const QString& description, const QString& icon,
+						  Feature::Flags components = Feature::Flag::Master)
+{
+	return Feature(name, Feature::Flags(Feature::Flag::Action) | components, Feature::Uid(QLatin1String(uid)),
+				   Feature::Uid(), title, {}, description, icon);
+}
+
+
+LabPlugin::LabPlugin(QObject* parent) :
+	QObject(parent),
+	m_examFeature(labFeature(QStringLiteral("LabExam"), "8c2c7a4e-33a4-4a8f-9b53-0a2f4a8f6c04",
+							 QStringLiteral("Экзамен"),
+							 QStringLiteral("Открыть сайт экзамена на весь экран, запретить переключение и включить запись"),
+							 QStringLiteral(":/file-finished.png"), Feature::Flag::AllComponents)),
+	m_recordFeature(labFeature(QStringLiteral("LabRecord"), "8c2c7a4e-33a4-4a8f-9b53-0a2f4a8f6c01",
+							   QStringLiteral("Запись экранов"),
+							   QStringLiteral("Записывать видео экранов выбранных компьютеров на этот ПК"),
+							   QStringLiteral(":/camera-photo.png"))),
+	m_updateFeature(labFeature(QStringLiteral("LabUpdate"), "8c2c7a4e-33a4-4a8f-9b53-0a2f4a8f6c02",
+							   QStringLiteral("Обновить Veyon"),
+							   QStringLiteral("Установить новую версию Veyon на выбранные компьютеры"),
+							   QStringLiteral(":/system-reboot.png"))),
+	m_installFeature(labFeature(QStringLiteral("LabInstall"), "8c2c7a4e-33a4-4a8f-9b53-0a2f4a8f6c03",
+								QStringLiteral("Установить программу"),
+								QStringLiteral("Установить программу на выбранные компьютеры от имени админа"),
+								QStringLiteral(":/distribute-files.png"))),
+	m_features({m_examFeature, m_recordFeature, m_updateFeature, m_installFeature})
+{
+}
+
+
+
+LabPlugin::~LabPlugin()
+{
+	stopRecording();
+}
+
+
+
+bool LabPlugin::startFeature(VeyonMasterInterface& master, const Feature& feature,
+							 const ComputerControlInterfaceList& computerControlInterfaces)
+{
+	if (hasFeature(feature.uid()) == false)
+	{
+		return false;
+	}
+
+	// компьютер преподавателя не записываем и не переустанавливаем из-под самого себя
+	auto computers = computerControlInterfaces;
+	computers.removeLocalHostInterfaces();
+
+	if (feature.uid() == m_examFeature.uid())
+	{
+		startExam(master, computers);
+	}
+	else if (feature.uid() == m_recordFeature.uid())
+	{
+		startRecording(master, computers);
+	}
+	else
+	{
+		install(master, computers, feature.uid() == m_updateFeature.uid());
+	}
+
+	return true;
+}
+
+
+
+void LabPlugin::startExam(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers)
+{
+	if (m_examDialog)
+	{
+		m_examDialog->show();
+		m_examDialog->raise();
+		return;
+	}
+
+	const auto title = m_examFeature.displayName();
+	if (computers.isEmpty())
+	{
+		QMessageBox::information(master.mainWindow(), title, QStringLiteral("Нет компьютеров."));
+		return;
+	}
+
+	bool accepted = false;
+	const auto input = QInputDialog::getText(master.mainWindow(), title,
+											 QStringLiteral("Адрес сайта экзамена (компьютеров: %1):").arg(computers.size()),
+											 QLineEdit::Normal, m_examUrl, &accepted).trimmed();
+	if (accepted == false)
+	{
+		return;
+	}
+
+	const auto url = QUrl::fromUserInput(input);
+	if (ExamGuard::isAllowedUrl(url) == false)
+	{
+		QMessageBox::warning(master.mainWindow(), title, QStringLiteral("Нужен адрес сайта, например https://example.com"));
+		return;
+	}
+
+	m_examUrl = url.toString();
+	m_examComputers = computers;
+
+	m_examDialog = new QDialog(master.mainWindow());
+	m_examDialog->setWindowTitle(title);
+	auto layout = new QVBoxLayout(m_examDialog);
+	layout->addWidget(new QLabel(QStringLiteral("● Идёт экзамен, компьютеров: %1\n%2\nОкно можно закрыть, экзамен продолжится.")
+									 .arg(computers.size()).arg(m_examUrl), m_examDialog));
+	auto stopButton = new QPushButton(QStringLiteral("Закончить экзамен"), m_examDialog);
+	layout->addWidget(stopButton);
+	connect(stopButton, &QPushButton::clicked, this, [this]() { stopExam(); });
+
+	const auto send = [this]() {
+		sendFeatureMessage(FeatureMessage{m_examFeature.uid(), FeatureCommand::StartExam}.addArgument(Argument::Url, m_examUrl),
+						   m_examComputers);
+	};
+	// повтор возвращает режим на ПК, который перезагрузили или где завершили процесс
+	auto heartbeat = new QTimer(m_examDialog);
+	connect(heartbeat, &QTimer::timeout, this, send);
+	heartbeat->start(ExamHeartbeatMs);
+	send();
+
+	connect(&master, &VeyonMasterInterface::computerControlListModelAboutToReset, m_examDialog, [this]() { stopExam(); });
+
+	startRecording(master, computers);
+	m_examDialog->show();
+}
+
+
+
+void LabPlugin::stopExam()
+{
+	if (m_examDialog == nullptr)
+	{
+		return;
+	}
+
+	sendFeatureMessage(FeatureMessage{m_examFeature.uid(), FeatureCommand::StopExam}, m_examComputers);
+	m_examComputers.clear();
+	m_examDialog->deleteLater();
+	m_examDialog = nullptr;
+	stopRecording();
+}
+
+
+
+bool LabPlugin::handleFeatureMessage(VeyonServerInterface& server, const MessageContext& messageContext,
+									 const FeatureMessage& message)
+{
+	Q_UNUSED(messageContext)
+
+	if (message.featureUid() != m_examFeature.uid())
+	{
+		return false;
+	}
+
+	// обработчик работает с правами ученика: браузер нельзя запускать от имени системы
+	if (VeyonCore::platform().sessionFunctions().currentSessionHasUser())
+	{
+		server.featureWorkerManager().sendMessageToUnmanagedSessionWorker(message);
+	}
+
+	return true;
+}
+
+
+
+bool LabPlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const FeatureMessage& message)
+{
+	Q_UNUSED(worker)
+
+	if (message.featureUid() != m_examFeature.uid())
+	{
+		return false;
+	}
+
+	const auto quit = [this]() {
+		delete m_guard;
+		m_guard = nullptr;
+		QCoreApplication::quit();
+	};
+
+	if (message.command<FeatureCommand>() == FeatureCommand::StopExam)
+	{
+		quit();
+		return true;
+	}
+
+	if (m_guard == nullptr)
+	{
+		m_guard = new ExamGuard(this);
+		m_examTimeout = new QTimer(m_guard);
+		m_examTimeout->setSingleShot(true);
+		connect(m_examTimeout, &QTimer::timeout, this, quit, Qt::QueuedConnection);
+	}
+
+	if (m_guard->start(QUrl(message.argument(Argument::Url).toString())) == false)
+	{
+		vCritical() << "failed to start exam mode";
+	}
+	m_examTimeout->start(ExamTimeoutMs);
+
+	return true;
+}
+
+
+
+void LabPlugin::startRecording(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers)
+{
+	if (m_recorder)
+	{
+		if (m_recordingDialog)
+		{
+			m_recordingDialog->show();
+			m_recordingDialog->raise();
+		}
+		return;
+	}
+
+	if (computers.isEmpty())
+	{
+		QMessageBox::information(master.mainWindow(), m_recordFeature.displayName(), QStringLiteral("Нет компьютеров для записи."));
+		return;
+	}
+
+	auto ffmpeg = QCoreApplication::applicationDirPath() + QStringLiteral("/ffmpeg.exe");
+	if (QFile::exists(ffmpeg) == false)
+	{
+		ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+	}
+
+	const auto folder = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) +
+						QStringLiteral("/Veyon-записи/") +
+						QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd_HH-mm-ss"));
+
+	if (ffmpeg.isEmpty() || QDir().mkpath(folder) == false)
+	{
+		QMessageBox::critical(master.mainWindow(), m_recordFeature.displayName(),
+							  QStringLiteral("Запись не начата: нет ffmpeg.exe в папке Veyon или не удалось создать %1").arg(folder));
+		return;
+	}
+
+	m_recorder = new Recorder(ffmpeg, folder, this);
+	for (const auto& computer : computers)
+	{
+		if (m_recorder->add(computer->computerName(), [computer]() { return computer->framebuffer(); }) == false)
+		{
+			QMessageBox::critical(master.mainWindow(), m_recordFeature.displayName(),
+								  QStringLiteral("Запись не начата: ffmpeg не запускается."));
+			stopRecording();
+			return;
+		}
+	}
+	m_recorder->start();
+
+	m_recordingDialog = new QDialog(master.mainWindow());
+	m_recordingDialog->setWindowTitle(m_recordFeature.displayName());
+	auto layout = new QVBoxLayout(m_recordingDialog);
+	auto label = new QLabel(m_recordingDialog);
+	auto openButton = new QPushButton(QStringLiteral("Открыть папку с видео"), m_recordingDialog);
+	auto stopButton = new QPushButton(QStringLiteral("Остановить запись"), m_recordingDialog);
+	layout->addWidget(label);
+	layout->addWidget(openButton);
+	layout->addWidget(stopButton);
+
+	const auto updateLabel = [this, label]() {
+		if (m_recorder == nullptr)
+		{
+			return;
+		}
+		auto text = QStringLiteral("● Идёт запись, компьютеров: %1\nОкно можно закрыть, запись продолжится.").arg(m_recorder->count());
+		const auto failed = m_recorder->failed();
+		if (failed.isEmpty() == false)
+		{
+			text += QStringLiteral("\n\nОШИБКА, не пишутся: ") + failed.join(QStringLiteral(", "));
+			m_recordingDialog->show();
+		}
+		label->setText(text);
+	};
+	updateLabel();
+
+	auto timer = new QTimer(m_recordingDialog);
+	connect(timer, &QTimer::timeout, m_recordingDialog, updateLabel);
+	timer->start(Recorder::FrameIntervalMs);
+
+	connect(openButton, &QPushButton::clicked, m_recorder, [folder]() { QDesktopServices::openUrl(QUrl::fromLocalFile(folder)); });
+	connect(stopButton, &QPushButton::clicked, this, [this]() { stopRecording(); });
+
+	// при смене списка компьютеров старые подключения пропадают
+	connect(&master, &VeyonMasterInterface::computerControlListModelAboutToReset, m_recorder, [this]() { stopRecording(); });
+	connect(qApp, &QCoreApplication::aboutToQuit, m_recorder, [this]() { stopRecording(); });
+
+	m_recordingDialog->show();
+}
+
+
+
+void LabPlugin::stopRecording()
+{
+	if (m_recorder)
+	{
+		m_recorder->stop();
+		m_recorder->deleteLater();
+		m_recorder = nullptr;
+	}
+	if (m_recordingDialog)
+	{
+		m_recordingDialog->deleteLater();
+		m_recordingDialog = nullptr;
+	}
+}
+
+
+
+void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers, bool updateVeyon)
+{
+	const auto title = updateVeyon ? m_updateFeature.displayName() : m_installFeature.displayName();
+	const auto window = master.mainWindow();
+
+	QStringList hosts;
+	for (const auto& computer : computers)
+	{
+		hosts.append(computer->computer().hostName());
+	}
+	if (hosts.isEmpty())
+	{
+		QMessageBox::information(window, title, QStringLiteral("Нет компьютеров."));
+		return;
+	}
+
+	const auto installer = QFileDialog::getOpenFileName(window, title, QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),
+														updateVeyon ? QStringLiteral("Установщик Veyon (veyon-*setup.exe)")
+																	: QStringLiteral("Установщики (*.exe *.msi)"));
+	if (installer.isEmpty())
+	{
+		return;
+	}
+
+	// установщик Veyon очищает папку plugins, поэтому плагин (нужен для экзамена) кладём после него
+	const auto plugin = QCoreApplication::applicationDirPath() + QStringLiteral("/plugins/lab.dll");
+
+	auto arguments = updateVeyon ? QStringLiteral("/S /NoMaster") : QStringLiteral("/S");
+	if (updateVeyon == false && installer.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive))
+	{
+		bool accepted = false;
+		arguments = QInputDialog::getText(window, title, QStringLiteral("Ключ тихой установки:"),
+										  QLineEdit::Normal, arguments, &accepted);
+		if (accepted == false)
+		{
+			return;
+		}
+	}
+
+	if (QMessageBox::question(window, title,
+							  QStringLiteral("Установить %1 на компьютеры (%2)?\n\n%3")
+								  .arg(QFileInfo(installer).fileName()).arg(hosts.size()).arg(hosts.join(QStringLiteral(", ")))) != QMessageBox::Yes)
+	{
+		return;
+	}
+
+	const auto script = QDir::temp().filePath(QStringLiteral("veyon-lab-install.ps1"));
+	const auto list = QDir::temp().filePath(QStringLiteral("veyon-lab-computers.txt"));
+	QFile::remove(script);
+	QFile listFile(list);
+	if (QFile::copy(QStringLiteral(":/install.ps1"), script) == false || listFile.open(QIODevice::WriteOnly) == false)
+	{
+		QMessageBox::critical(window, title, QStringLiteral("Не удалось записать временные файлы."));
+		return;
+	}
+	// копия из ресурсов только для чтения, без этого её не получится заменить в следующий раз
+	QFile::setPermissions(script, QFile::ReadOwner | QFile::WriteOwner);
+	listFile.write(hosts.join(QLatin1Char('\n')).toUtf8());
+	listFile.close();
+
+	QStringList command{QStringLiteral("-NoProfile"), QStringLiteral("-NoExit"), QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"),
+						QStringLiteral("-File"), script,
+						QStringLiteral("-Installer"), QDir::toNativeSeparators(installer),
+						QStringLiteral("-ComputersFile"), list};
+	if (arguments.trimmed().isEmpty() == false)
+	{
+		command << QStringLiteral("-Arguments") << arguments.trimmed();
+	}
+	if (updateVeyon)
+	{
+		command << QStringLiteral("-Plugin") << QDir::toNativeSeparators(plugin);
+	}
+
+	if (QProcess::startDetached(QStringLiteral("powershell.exe"), command) == false)
+	{
+		QMessageBox::critical(window, title, QStringLiteral("Не удалось запустить PowerShell."));
+	}
+}

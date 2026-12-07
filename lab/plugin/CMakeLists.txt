@@ -1,0 +1,34 @@
+# Собирает только наш плагин против официального Veyon: -DVEYON_DIR=<папка с veyon-core.dll>
+cmake_minimum_required(VERSION 3.16)
+project(veyon-lab CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+
+find_package(Qt6 6.10 REQUIRED COMPONENTS Widgets Network)
+
+# только заголовки: их включает FeatureWorkerManager.h из Veyon
+if(NOT EXISTS ${QCA_INCLUDE_DIR}/QtCrypto)
+	message(FATAL_ERROR "Укажите -DQCA_INCLUDE_DIR=<qca>/include/QtCrypto (см. lab/README.md)")
+endif()
+
+# версия должна совпадать с тегом исходников и установленным Veyon, иначе он не загрузит плагин
+set(VERSION_MAJOR 4)
+set(VERSION_MINOR 11)
+set(VERSION_PATCH 6)
+set(VERSION_STRING "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}")
+set(VEYON_PLUGIN_BUILD_VERSION ${VERSION_STRING})
+set(VEYON_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+
+configure_file(${VEYON_SOURCE}/core/src/veyonconfig.h.in veyonconfig.h)
+configure_file(${VEYON_SOURCE}/cmake/modules/VeyonPluginBuildVersion.cpp.in build-version.cpp @ONLY)
+
+add_library(lab MODULE LabPlugin.cpp LabPlugin.h ExamGuard.cpp ExamGuard.h Recorder.h lab.qrc ${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp)
+set_target_properties(lab PROPERTIES PREFIX "")
+target_include_directories(lab PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${VEYON_SOURCE}/core/src ${QCA_INCLUDE_DIR})
+target_link_libraries(lab PRIVATE Qt6::Widgets Qt6::Network ${VEYON_DIR}/veyon-core.dll)
+
+add_executable(selftest selftest.cpp ExamGuard.cpp ExamGuard.h Recorder.h)
+target_link_libraries(selftest PRIVATE Qt6::Widgets)

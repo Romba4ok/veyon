@@ -1,0 +1,9 @@
+<RCC>
+	<qresource prefix="/">
+		<file alias="install.ps1">../install.ps1</file>
+		<file alias="file-finished.png">../../plugins/filetransfer/file-finished.png</file>
+		<file alias="camera-photo.png">../../plugins/screenshot/camera-photo.png</file>
+		<file alias="system-reboot.png">../../plugins/powercontrol/system-reboot.png</file>
+		<file alias="distribute-files.png">../../plugins/filetransfer/distribute-files.png</file>
+	</qresource>
+</RCC>
