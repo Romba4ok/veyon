@@ -10,6 +10,7 @@
 #include "BuiltinFeatures.h"
 #include "FeatureWorkerManager.h"
 #include "FileCollectDialog.h"
+#include "FileCollectProgressDialog.h"
 #include "FileCollectWorker.h"
 #include "FileTransferConfigurationPage.h"
 #include "FileTransferController.h"
@@ -125,33 +126,55 @@ bool FileTransferPlugin::startFeature(VeyonMasterInterface& master, const Featur
 		{
 			m_lastFileTransferSourceDirectory = VeyonCore::filesystem().expandPath(m_configuration.fileTransferDefaultSourceDirectory());
 		}
-		const auto files = QFileDialog::getOpenFileNames(master.mainWindow(),
-														 tr("Select one or more files to transfer"),
-														 m_lastFileTransferSourceDirectory);
-
-		if (files.isEmpty() == false)
-		{
-			config.setLastFileTransferSourceDirectory(QFileInfo(files.first()).absolutePath());
-
-			if (controlFeature(feature.uid(), Operation::Initialize,
-							   {{argToString(Argument::Files), files}}, computerControlInterfaces))
-			{
-				auto dialog = new FileTransferDialog(m_fileTransferController, master.mainWindow());
-				connect(dialog, &QDialog::finished, dialog, &QDialog::deleteLater);
-				dialog->open();
-			}
-		}
+		auto dialog = new FileTransferDialog({
+			m_lastFileTransferSourceDirectory,
+			[this, &master](const QString& directory) {
+				m_lastFileTransferSourceDirectory = directory;
+				FileTransferUserConfiguration(master.userConfigurationObject()).setLastFileTransferSourceDirectory(directory);
+			},
+			[this, uid = feature.uid(), computerControlInterfaces](const QStringList& files) -> FileTransferController* {
+				return controlFeature(uid, Operation::Initialize,
+									  {{argToString(Argument::Files), files}}, computerControlInterfaces) ?
+						   m_fileTransferController : nullptr;
+			}}, master, computerControlInterfaces);
+		connect(dialog, &QDialog::finished, dialog, &QDialog::deleteLater);
+		dialog->open();
 
 		return true;
 	}
 
 	if (feature == m_collectFilesFeature)
 	{
+		// сбор идёт один: пока он не закончен, показываем его окно
+		if (m_collectProgress && m_fileCollectController && m_fileCollectController->isRunning())
+		{
+			m_collectProgress->show();
+			m_collectProgress->raise();
+			m_collectProgress->activateWindow();
+			return true;
+		}
+
 		if (controlFeature(feature.uid(), Operation::Initialize, {}, computerControlInterfaces))
 		{
-			auto dialog = new FileCollectDialog(m_fileCollectController, master.mainWindow());
+			auto dialog = new FileCollectDialog(*m_fileCollectController, master, computerControlInterfaces);
 			connect(dialog, &QDialog::finished, dialog, &QDialog::deleteLater);
-			dialog->exec();
+			connect(dialog, &QDialog::accepted, this, [this, &master, computerControlInterfaces]() {
+				delete m_collectProgress;
+				m_collectProgress = new FileCollectProgressDialog(*m_fileCollectController, master,
+																  computerControlInterfaces);
+				connect(m_collectProgress, &QDialog::finished, m_collectProgress, &QObject::deleteLater);
+				connect(qApp, &QCoreApplication::aboutToQuit, m_collectProgress, [this]() {
+					delete m_collectProgress;
+					if (m_fileCollectController)
+					{
+						// ученические ПК узнают, что сбор окончен
+						m_fileCollectController->stop();
+					}
+				});
+				m_collectProgress->show();
+				m_collectProgress->start();
+			});
+			dialog->open();
 		}
 
 		return true;
@@ -801,6 +824,21 @@ bool FileTransferPlugin::controlDistributeFilesFeature(Operation operation, cons
 	}
 
 	return false;
+}
+
+
+
+bool FileTransferPlugin::stopFeature(VeyonMasterInterface& master, const Feature& feature,
+									 const ComputerControlInterfaceList& computerControlInterfaces)
+{
+	// Master «останавливает все функции», когда убирает ПК из списка (смена кабинета) и перед
+	// блокировкой экранов; идущий сбор это не должно обрывать: у него своя «Отменить сбор»
+	if (feature == m_collectFilesFeature)
+	{
+		return true;
+	}
+
+	return FeatureProviderInterface::stopFeature(master, feature, computerControlInterfaces);
 }
 
 

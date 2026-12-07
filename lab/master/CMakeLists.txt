@@ -1,0 +1,65 @@
+# Собирает veyon-master из master/src и плагины с новыми окнами против официального Veyon.
+# -DVEYON_DIR=<папка с veyon-core.dll> -DQCA_INCLUDE_DIR=<qca>/include/QtCrypto
+cmake_minimum_required(VERSION 3.16)
+project(veyon-lab-master CXX RC)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTOUIC ON)
+set(CMAKE_AUTORCC ON)
+
+find_package(Qt6 6.10 REQUIRED COMPONENTS Concurrent Network Widgets)
+
+set(VERSION_MAJOR 4)
+set(VERSION_MINOR 11)
+set(VERSION_PATCH 6)
+set(VERSION_STRING "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}")
+set(VEYON_PLUGIN_DIR plugins)
+set(VEYON_TRANSLATIONS_DIR translations)
+set(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+
+configure_file(${SOURCE}/core/src/veyonconfig.h.in veyonconfig.h)
+
+file(GLOB MASTER_SOURCES ${SOURCE}/master/src/*.cpp ${SOURCE}/master/src/*.h)
+list(FILTER MASTER_SOURCES EXCLUDE REGEX "/main\\.cpp$")
+
+# всё, кроме main(), в библиотеке: её же использует проверочная программа
+add_library(master-ui STATIC ${MASTER_SOURCES} ${SOURCE}/master/resources/master.qrc)
+target_include_directories(master-ui PUBLIC ${CMAKE_CURRENT_BINARY_DIR} ${SOURCE}/master/src ${SOURCE}/core/src ${QCA_INCLUDE_DIR})
+target_link_libraries(master-ui PUBLIC Qt6::Concurrent Qt6::Network Qt6::Widgets ${VEYON_DIR}/veyon-core.dll)
+
+# windres не читает пути с кириллицей, поэтому значок копируется рядом
+file(COPY ${SOURCE}/master/data/veyon-master.ico DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/icon.rc "IDI_ICON1 ICON \"veyon-master.ico\"\n")
+add_executable(veyon-master WIN32 ${SOURCE}/master/src/main.cpp ${CMAKE_CURRENT_BINARY_DIR}/icon.rc)
+target_link_libraries(veyon-master PRIVATE -Wl,--whole-archive master-ui -Wl,--no-whole-archive)
+
+# окно удалённого просмотра живёт в плагине
+set(VEYON_PLUGIN_BUILD_VERSION ${VERSION_STRING})
+configure_file(${SOURCE}/cmake/modules/VeyonPluginBuildVersion.cpp.in build-version.cpp @ONLY)
+set(REMOTEACCESS ${SOURCE}/plugins/remoteaccess)
+add_library(remoteaccess MODULE
+	${REMOTEACCESS}/RemoteAccessFeaturePlugin.h ${REMOTEACCESS}/RemoteAccessFeaturePlugin.cpp
+	${REMOTEACCESS}/RemoteAccessWidget.h ${REMOTEACCESS}/RemoteAccessWidget.cpp
+	${REMOTEACCESS}/remoteaccess.qrc ${SOURCE}/master/src/MapTheme.cpp ${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp)
+set_target_properties(remoteaccess PROPERTIES PREFIX "")
+target_include_directories(remoteaccess PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${SOURCE}/master/src ${SOURCE}/core/src ${QCA_INCLUDE_DIR})
+target_link_libraries(remoteaccess PRIVATE Qt6::Network Qt6::Widgets ${VEYON_DIR}/veyon-core.dll)
+
+# плагины с окнами команд: те же исходники, что в их CMakeLists.txt, плюс общий вид окна
+set(DIALOG ${SOURCE}/master/src/CommandDialog.cpp ${SOURCE}/master/src/CommandDialog.h ${SOURCE}/master/src/MapTheme.cpp)
+foreach(PLUGIN desktopservices textmessage filetransfer)
+	file(GLOB PLUGIN_SOURCES ${SOURCE}/plugins/${PLUGIN}/*.cpp ${SOURCE}/plugins/${PLUGIN}/*.h
+		${SOURCE}/plugins/${PLUGIN}/*.qrc)
+	add_library(${PLUGIN} MODULE ${PLUGIN_SOURCES} ${DIALOG} ${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp)
+	set_target_properties(${PLUGIN} PROPERTIES PREFIX "")
+	target_include_directories(${PLUGIN} PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${SOURCE}/plugins/${PLUGIN}
+		${SOURCE}/master/src ${SOURCE}/core/src ${QCA_INCLUDE_DIR})
+	target_link_libraries(${PLUGIN} PRIVATE Qt6::Concurrent Qt6::Network Qt6::Widgets ${VEYON_DIR}/veyon-core.dll)
+endforeach()
+# штатная сборка Veyon подключает эти заголовки общим precompiled header
+target_precompile_headers(filetransfer PRIVATE <QApplication> <QUuid>)
+
+add_executable(mapcheck mapcheck.cpp)
+target_link_libraries(mapcheck PRIVATE -Wl,--whole-archive master-ui -Wl,--no-whole-archive)

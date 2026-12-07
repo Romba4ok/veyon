@@ -20,7 +20,10 @@ Windows: кросс-сборка MinGW из Linux, скрипт `.ci/windows/bui
 
 ## Своё
 - `lab/plugin/` — плагин (экзамен — нужен и на ученических ПК; запись, обновление, установка — Master), собирается отдельно против официального Veyon 4.11.6: команды и selftest в `lab/README.md`.
+- «Карта кабинетов», «Компьютеры», «Настройки» — прямо в `master/src/` (`MasterShell`, `ComputersPage`, `SettingsPage`, `ComputerCsv`, `PlanFile`, `Map*`, `Floor*`, `RoomCanvas`; из upstream-файлов тронуты `MainWindow`, `UserConfig.h`, `ComputerMonitoring{Widget,Model}`, `VeyonMaster.cpp`, `main.cpp`, `ComputerItemDelegate.h`). Сборка Master и проверка `mapcheck` — `lab/master/`, команды в `lab/README.md`; после правок прогонять режимы `create`, `restore`, `template`, `viewer`, `collect`, после правок оформления — ещё `style`. Цвета и размеры — только в `MapTheme` (в таблице стилей — имена `@accent` и т. п.). Окно удалённого просмотра — `plugins/remoteaccess/` (использует `master/src/MapTheme.cpp`, собирается там же).
+- Панель команд (общая для «Компьютеров» и кабинета на карте) — `master/src/CommandBar.*`. Окна команд: общий каркас и история — `master/src/CommandDialog.*`, сами окна — в `plugins/{desktopservices,textmessage,filetransfer}` и `lab/plugin/LabPlugin.cpp`; эти DLL тоже собирает `lab/master` (`lab.dll` — `lab/plugin`), все лежат в `lab/dist`.
 - `lab/install.ps1` — установка по WinRM, вшит в плагин; сохранять в UTF-8 с BOM. Пароли в репозиторий не класть.
+- Сбор файлов (`plugins/filetransfer/FileCollect*`, `CollectOptions.h`): на ученических ПК официальный плагин, поэтому протокол не менять — всё новое делать на стороне преподавателя.
 - Рабочая ветка `lab` (от тега `v4.11.6`). `origin` — приватный `Romba4ok/veyon` (Actions отключены), `upstream` — официальный Veyon.
 
 ## Правила

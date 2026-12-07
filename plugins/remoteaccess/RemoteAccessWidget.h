@@ -3,58 +3,50 @@
 
 #pragma once
 
-#include <QTimeLine>
-#include <QWidget>
+#include <QFrame>
 
 #include "ComputerControlInterface.h"
 
+class QAction;
 class QActionGroup;
+class QLabel;
+class QPushButton;
 
 class VncView;
 class VncViewWidget;
 class RemoteAccessWidget;
-class ToolButton;
 
 // clazy:excludeall=ctor-missing-parent-argument
 
-class RemoteAccessWidgetToolBar : public QWidget
+// единственная панель окна: компьютер, режим, состояние подключения и команды
+class RemoteAccessWidgetToolBar : public QFrame
 {
 	Q_OBJECT
 public:
-	RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
-							  bool startViewOnly, bool showViewOnlyToggleButton);
+	RemoteAccessWidgetToolBar(RemoteAccessWidget* parent, bool showViewOnlyToggleButton);
 	~RemoteAccessWidgetToolBar() override = default;
 
-	void appear();
-	void disappear();
-	void updateControls(bool viewOnly);
-	void updateScreenSelectActions(int newScreen);
-
-
-protected:
-	void leaveEvent(QEvent* event) override;
-	void paintEvent(QPaintEvent* event) override;
-
+	void showMode(bool viewOnly);
+	void showNextScreen(int step);
+	void leaveFullScreen();
+	void showConnection(const QString& text, const QColor& color);
 
 private:
-	void updatePosition();
-	void updateConnectionState();
 	void updateScreens();
 
 	RemoteAccessWidget* m_parent;
-	QTimeLine m_showHideTimeLine;
 
-	ToolButton* m_viewOnlyButton;
-	ToolButton* m_selectScreenButton;
-	ToolButton* m_sendShortcutButton;
-	ToolButton* m_screenshotButton;
-	ToolButton* m_fullScreenButton;
-	ToolButton* m_exitButton;
+	QFrame* m_modeBadge{nullptr};
+	QLabel* m_modeIcon{nullptr};
+	QLabel* m_modeText{nullptr};
+	QLabel* m_statusDot{nullptr};
+	QLabel* m_statusText{nullptr};
+	QPushButton* m_screenButton{nullptr};
+	QAction* m_shortcuts{nullptr};
+	QPushButton* m_fullScreenButton{nullptr};
+	QPushButton* m_controlButton{nullptr};
 
 	QActionGroup* m_screenSelectActions{nullptr};
-
-	static constexpr int ShowHideAnimationDuration = 300;
-	static constexpr int DisappearDelay = 500;
 };
 
 
@@ -74,32 +66,30 @@ public:
 
 	VncView* vncView() const;
 
+	// выбранный режим; сам VncViewWidget временно становится «только просмотр», пока не в фокусе
+	bool isViewOnly() const
+	{
+		return m_viewOnly;
+	}
+
 	void toggleFullScreen(bool);
 	void setViewOnly(bool viewOnly);
 	void takeScreenshot();
 
 protected:
 	bool eventFilter(QObject* object, QEvent* event) override;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-	void enterEvent(QEnterEvent* event) override;
-#else
-	void enterEvent(QEvent* event) override;
-#endif
-	void leaveEvent(QEvent* event) override;
-	void resizeEvent(QResizeEvent* event) override;
 
 private:
+	static constexpr int StageMargin = 16;
+
+	void placeView();
 	void updateSize();
 	void updateRemoteAccessTitle();
+	void updateConnectionState();
 
 	ComputerControlInterface::Pointer m_computerControlInterface;
+	QWidget* m_stage;
 	VncViewWidget* m_vncView;
 	RemoteAccessWidgetToolBar* m_toolBar;
-
-	static constexpr int AppearDelay = 500;
-
-	int m_currentScreen{-1};
-
-Q_SIGNALS:
-	void screenChangedInRemoteAccessWidget(int newScreen);
+	bool m_viewOnly{true};
 };

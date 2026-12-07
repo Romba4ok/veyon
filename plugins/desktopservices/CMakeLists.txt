@@ -7,15 +7,17 @@ build_veyon_plugin(desktopservices
 	DesktopServicesConfigurationPage.cpp
 	DesktopServicesConfigurationPage.ui
 	DesktopServicesFeaturePlugin.cpp
-	StartAppDialog.cpp
-	StartAppDialog.h
-	StartAppDialog.ui
-	OpenWebsiteDialog.cpp
-	OpenWebsiteDialog.h
-	OpenWebsiteDialog.ui
+	ServiceDialog.cpp
+	ServiceDialog.h
+	# общий вид окон команд
+	${CMAKE_SOURCE_DIR}/master/src/CommandDialog.cpp
+	${CMAKE_SOURCE_DIR}/master/src/CommandDialog.h
+	${CMAKE_SOURCE_DIR}/master/src/MapTheme.cpp
 	DesktopServiceObject.h
 	DesktopServicesConfiguration.h
 	DesktopServicesConfigurationPage.h
 	DesktopServicesFeaturePlugin.h
 	desktopservices.qrc
 	)
+
+target_include_directories(desktopservices PRIVATE ${CMAKE_SOURCE_DIR}/master/src)

@@ -22,6 +22,10 @@ public:
 
 	ComputerControlInterfaceList selectedComputerControlInterfaces() const override;
 
+	// те же правила запуска, что и в контекстном меню; нужны разделу «Компьютеры»
+	using ComputerMonitoringView::runFeature;
+	using ComputerMonitoringView::isFeatureOrRelatedFeatureActive;
+
 	void setUseCustomComputerPositions(bool enabled) override;
 	void alignComputers() override;
 

@@ -76,25 +76,14 @@ public:
 
 	ConfigurationPage* createConfigurationPage() override;
 
-Q_SIGNALS:
-	Q_INVOKABLE void acceptStartAppDialog(const QString& app, const QString& saveItemName);
-	Q_INVOKABLE void acceptOpenWebsiteDialog(const QString& website, const QString& saveItemName);
-
 private:
 	bool eventFilter(QObject* object, QEvent* event) override;
 
 	void updateFeatures();
 	void openMenu(const QString& objectName);
 
-	void executeStartAppDialog(VeyonMasterInterface& master,
-							   const ComputerControlInterfaceList& computerControlInterfaces);
-	void startApp(const QString& app, const QString& saveItemName,
-				  VeyonMasterInterface& master, const ComputerControlInterfaceList& computerControlInterfaces);
-
-	void executeOpenWebsiteDialog(VeyonMasterInterface& master,
-								  const ComputerControlInterfaceList& computerControlInterfaces);
-	void openWebsite(const QString& website, const QString& saveItemName,
-					 VeyonMasterInterface& master, const ComputerControlInterfaceList& computerControlInterfaces);
+	void executeDialog(DesktopServiceObject::Type type, VeyonMasterInterface& master,
+					   const ComputerControlInterfaceList& computerControlInterfaces);
 
 	void runApplicationAsUser(const QString& commandLine);
 	bool openWebsite(const QString& urlString);

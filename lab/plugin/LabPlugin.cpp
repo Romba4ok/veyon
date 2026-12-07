@@ -5,15 +5,19 @@
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
-#include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QStandardPaths>
+#include <QSettings>
 #include <QUrl>
 #include <QVBoxLayout>
 
+#include "VeyonConfiguration.h"
+#include "Filesystem.h"
 #include "ComputerControlInterface.h"
+#include "CommandDialog.h"
 #include "ExamGuard.h"
 #include "FeatureWorkerManager.h"
 #include "LabPlugin.h"
@@ -99,6 +103,22 @@ bool LabPlugin::startFeature(VeyonMasterInterface& master, const Feature& featur
 
 
 
+// окно «идёт …»: не мешает работать, закрытие его только прячет
+static CommandDialog* statusWindow(VeyonMasterInterface& master, MapTheme::Icon icon, const QString& title,
+								   const QString& stopText, const ComputerControlInterfaceList& computers)
+{
+	auto dialog = new CommandDialog(icon, title, stopText, master, computers);
+	dialog->setWindowModality(Qt::NonModal);
+	dialog->cancelButton()->setText(QStringLiteral("Скрыть окно"));
+	// остановка только по явному нажатию: ни Enter по умолчанию, ни проверка связи тут не нужны
+	dialog->actionButton()->disconnect(dialog);
+	dialog->actionButton()->setDefault(false);
+	dialog->actionButton()->setAutoDefault(false);
+	return dialog;
+}
+
+
+
 void LabPlugin::startExam(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers)
 {
 	if (m_examDialog)
@@ -115,33 +135,60 @@ void LabPlugin::startExam(VeyonMasterInterface& master, const ComputerControlInt
 		return;
 	}
 
-	bool accepted = false;
-	const auto input = QInputDialog::getText(master.mainWindow(), title,
-											 QStringLiteral("Адрес сайта экзамена (компьютеров: %1):").arg(computers.size()),
-											 QLineEdit::Normal, m_examUrl, &accepted).trimmed();
-	if (accepted == false)
-	{
-		return;
-	}
+	// адрес переживает перезапуск; тот же файл правят «Настройки» изменённого Veyon Master
+	QSettings settings(VeyonCore::filesystem().expandPath(VeyonCore::config().userConfigurationDirectory()) +
+						   QStringLiteral("/Lab.ini"), QSettings::IniFormat);
+	m_examUrl = settings.value(QStringLiteral("ExamUrl"), m_examUrl).toString();
 
-	const auto url = QUrl::fromUserInput(input);
-	if (ExamGuard::isAllowedUrl(url) == false)
+	CommandDialog dialog(MapTheme::Icon::Shield, QStringLiteral("Запустить экзамен"), QStringLiteral("Запустить экзамен"),
+						 master, computers);
+	auto label = new QLabel(QStringLiteral("Адрес сайта экзамена"));
+	label->setProperty("kind", QStringLiteral("subheading"));
+	auto address = new QLineEdit(m_examUrl);
+	address->setObjectName(QStringLiteral("commandValue"));
+	address->setPlaceholderText(QStringLiteral("https://example.com"));
+	label->setBuddy(address);
+	dialog.body()->addWidget(label);
+	dialog.body()->addWidget(address);
+	auto error = dialog.addError(dialog.body(), "commandError");
+	connect(address, &QLineEdit::textChanged, error, &QWidget::hide);
+	auto hint = new QLabel(computers.size() == 1 ? QStringLiteral("На этом ПК откроется режим экзамена и начнётся запись экрана.")
+												 : QStringLiteral("На этих ПК откроется режим экзамена и начнётся запись экранов."));
+	hint->setProperty("kind", QStringLiteral("muted"));
+	dialog.body()->addWidget(hint);
+	const auto historyKey = QStringLiteral("ExamSites");
+	dialog.body()->addWidget(dialog.createRecent(QStringLiteral("Недавние сайты экзамена"), historyKey, "recent",
+												 MapTheme::Icon::Globe, [address, error](const QString& value) {
+		address->setText(value);
+		CommandDialog::showError(error, {});
+	}));
+
+	QUrl url;
+	dialog.validate = [&url, address, error]() {
+		url = QUrl::fromUserInput(address->text().trimmed());
+		const auto allowed = ExamGuard::isAllowedUrl(url);
+		CommandDialog::showError(error, allowed ? QString() : QStringLiteral("Нужен адрес сайта, например https://example.com"));
+		return allowed;
+	};
+	if (dialog.exec() != QDialog::Accepted)
 	{
-		QMessageBox::warning(master.mainWindow(), title, QStringLiteral("Нужен адрес сайта, например https://example.com"));
 		return;
 	}
+	CommandHistory::add(*master.userConfigurationObject(), historyKey, url.toString());
 
 	m_examUrl = url.toString();
+	settings.setValue(QStringLiteral("ExamUrl"), m_examUrl);
 	m_examComputers = computers;
 
-	m_examDialog = new QDialog(master.mainWindow());
-	m_examDialog->setWindowTitle(title);
-	auto layout = new QVBoxLayout(m_examDialog);
-	layout->addWidget(new QLabel(QStringLiteral("● Идёт экзамен, компьютеров: %1\n%2\nОкно можно закрыть, экзамен продолжится.")
-									 .arg(computers.size()).arg(m_examUrl), m_examDialog));
-	auto stopButton = new QPushButton(QStringLiteral("Закончить экзамен"), m_examDialog);
-	layout->addWidget(stopButton);
-	connect(stopButton, &QPushButton::clicked, this, [this]() { stopExam(); });
+	auto status = statusWindow(master, MapTheme::Icon::Shield, QStringLiteral("Идёт экзамен"),
+							   QStringLiteral("Закончить экзамен"), computers);
+	m_examDialog = status;
+	auto site = new QLabel(m_examUrl);
+	site->setTextFormat(Qt::PlainText);
+	site->setWordWrap(true);
+	status->body()->addWidget(site);
+	status->body()->addWidget(new QLabel(QStringLiteral("Окно можно закрыть, экзамен продолжится.")));
+	connect(status->actionButton(), &QPushButton::clicked, this, [this]() { stopExam(); });
 
 	const auto send = [this]() {
 		sendFeatureMessage(FeatureMessage{m_examFeature.uid(), FeatureCommand::StartExam}.addArgument(Argument::Url, m_examUrl),
@@ -170,6 +217,7 @@ void LabPlugin::stopExam()
 
 	sendFeatureMessage(FeatureMessage{m_examFeature.uid(), FeatureCommand::StopExam}, m_examComputers);
 	m_examComputers.clear();
+	m_examDialog->hide();
 	m_examDialog->deleteLater();
 	m_examDialog = nullptr;
 	stopRecording();
@@ -286,22 +334,22 @@ void LabPlugin::startRecording(VeyonMasterInterface& master, const ComputerContr
 	}
 	m_recorder->start();
 
-	m_recordingDialog = new QDialog(master.mainWindow());
-	m_recordingDialog->setWindowTitle(m_recordFeature.displayName());
-	auto layout = new QVBoxLayout(m_recordingDialog);
-	auto label = new QLabel(m_recordingDialog);
-	auto openButton = new QPushButton(QStringLiteral("Открыть папку с видео"), m_recordingDialog);
-	auto stopButton = new QPushButton(QStringLiteral("Остановить запись"), m_recordingDialog);
-	layout->addWidget(label);
-	layout->addWidget(openButton);
-	layout->addWidget(stopButton);
+	auto status = statusWindow(master, MapTheme::Icon::Camera, QStringLiteral("Идёт запись экранов"),
+							   QStringLiteral("Остановить запись"), computers);
+	m_recordingDialog = status;
+	auto label = new QLabel(status);
+	label->setWordWrap(true);
+	auto openButton = new QPushButton(QStringLiteral("Открыть папку с видео"), status);
+	openButton->setAutoDefault(false);
+	status->body()->addWidget(label);
+	status->body()->addWidget(openButton, 0, Qt::AlignLeft);
 
 	const auto updateLabel = [this, label]() {
 		if (m_recorder == nullptr)
 		{
 			return;
 		}
-		auto text = QStringLiteral("● Идёт запись, компьютеров: %1\nОкно можно закрыть, запись продолжится.").arg(m_recorder->count());
+		auto text = QStringLiteral("● Записываются компьютеры: %1\nОкно можно закрыть, запись продолжится.").arg(m_recorder->count());
 		const auto failed = m_recorder->failed();
 		if (failed.isEmpty() == false)
 		{
@@ -317,7 +365,7 @@ void LabPlugin::startRecording(VeyonMasterInterface& master, const ComputerContr
 	timer->start(Recorder::FrameIntervalMs);
 
 	connect(openButton, &QPushButton::clicked, m_recorder, [folder]() { QDesktopServices::openUrl(QUrl::fromLocalFile(folder)); });
-	connect(stopButton, &QPushButton::clicked, this, [this]() { stopRecording(); });
+	connect(status->actionButton(), &QPushButton::clicked, this, [this]() { stopRecording(); });
 
 	// при смене списка компьютеров старые подключения пропадают
 	connect(&master, &VeyonMasterInterface::computerControlListModelAboutToReset, m_recorder, [this]() { stopRecording(); });
@@ -338,6 +386,7 @@ void LabPlugin::stopRecording()
 	}
 	if (m_recordingDialog)
 	{
+		m_recordingDialog->hide();
 		m_recordingDialog->deleteLater();
 		m_recordingDialog = nullptr;
 	}
@@ -373,22 +422,37 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 	const auto plugin = QCoreApplication::applicationDirPath() + QStringLiteral("/plugins/lab.dll");
 
 	auto arguments = updateVeyon ? QStringLiteral("/S /NoMaster") : QStringLiteral("/S");
+
+	CommandDialog dialog(updateVeyon ? MapTheme::Icon::Refresh : MapTheme::Icon::Download, title,
+						 updateVeyon ? QStringLiteral("Обновить") : QStringLiteral("Установить"), master, computers);
+	// установка идёт по WinRM и нужна в том числе там, где Veyon не отвечает
+	dialog.needsConnection = false;
+	auto file = new QLabel(QStringLiteral("Установщик: %1").arg(QFileInfo(installer).fileName()));
+	file->setObjectName(QStringLiteral("installerName"));
+	file->setTextFormat(Qt::PlainText);
+	file->setWordWrap(true);
+	dialog.body()->addWidget(file);
+	QLineEdit* key = nullptr;
 	if (updateVeyon == false && installer.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive))
 	{
-		bool accepted = false;
-		arguments = QInputDialog::getText(window, title, QStringLiteral("Ключ тихой установки:"),
-										  QLineEdit::Normal, arguments, &accepted);
-		if (accepted == false)
-		{
-			return;
-		}
+		auto label = new QLabel(QStringLiteral("Ключ тихой установки"));
+		label->setProperty("kind", QStringLiteral("subheading"));
+		key = new QLineEdit(arguments);
+		key->setObjectName(QStringLiteral("commandValue"));
+		label->setBuddy(key);
+		dialog.body()->addWidget(label);
+		dialog.body()->addWidget(key);
 	}
-
-	if (QMessageBox::question(window, title,
-							  QStringLiteral("Установить %1 на компьютеры (%2)?\n\n%3")
-								  .arg(QFileInfo(installer).fileName()).arg(hosts.size()).arg(hosts.join(QStringLiteral(", ")))) != QMessageBox::Yes)
+	auto hint = new QLabel(QStringLiteral("Ход установки покажет окно PowerShell."));
+	hint->setProperty("kind", QStringLiteral("muted"));
+	dialog.body()->addWidget(hint);
+	if (dialog.exec() != QDialog::Accepted)
 	{
 		return;
+	}
+	if (key)
+	{
+		arguments = key->text();
 	}
 
 	const auto script = QDir::temp().filePath(QStringLiteral("veyon-lab-install.ps1"));

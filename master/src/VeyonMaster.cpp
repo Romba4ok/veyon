@@ -243,10 +243,12 @@ void VeyonMaster::stopAllFeatures(const ComputerControlInterfaceList& computerCo
 
 void VeyonMaster::shutdown()
 {
-	stopAllFeatures(m_computerControlListModel->computerControlInterfaces());
+	auto computers = m_computerControlListModel->computerControlInterfaces();
+	computers += m_mainWindow->mapComputers();
+	stopAllFeatures(computers);
 
 	const auto allMessageQueuesEmpty = [&]() {
-		for (const auto& computerControlInterface : m_computerControlListModel->computerControlInterfaces())
+		for (const auto& computerControlInterface : std::as_const(computers))
 		{
 			if (computerControlInterface->isMessageQueueEmpty() == false)
 			{

@@ -61,6 +61,18 @@ void ComputerMonitoringModel::setFilterNonEmptyUserLoginNames(bool enabled)
 
 
 
+void ComputerMonitoringModel::setFilterNotConnected(bool enabled)
+{
+	if (enabled != m_filterNotConnected)
+	{
+		beginResetModel();
+		m_filterNotConnected = enabled;
+		endResetModel();
+	}
+}
+
+
+
 bool ComputerMonitoringModel::filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const
 {
 	if (m_stateFilter != ComputerControlInterface::State::None &&
@@ -82,5 +94,25 @@ bool ComputerMonitoringModel::filterAcceptsRow(int sourceRow, const QModelIndex&
 		return false;
 	}
 
-	return QSortFilterProxyModel::filterAcceptsRow(sourceRow, sourceParent);
+	const auto index = sourceModel()->index(sourceRow, 0, sourceParent);
+
+	if (m_filterNotConnected &&
+		m_stateRole >= 0 &&
+		sourceModel()->data(index, m_stateRole).value<ComputerControlInterface::State>() == ComputerControlInterface::State::Connected)
+	{
+		return false;
+	}
+
+	if (QSortFilterProxyModel::filterAcceptsRow(sourceRow, sourceParent))
+	{
+		return true;
+	}
+
+	// подпись зависит от настроек, а искать нужно и по ПК, и по пользователю
+	const auto controlInterface = sourceModel()->data(index, ComputerControlListModel::ControlInterfaceRole)
+									  .value<ComputerControlInterface::Pointer>();
+	return controlInterface &&
+		(controlInterface->computerName().contains(filterRegularExpression()) ||
+		 controlInterface->userLoginName().contains(filterRegularExpression()) ||
+		 controlInterface->userFullName().contains(filterRegularExpression()));
 }

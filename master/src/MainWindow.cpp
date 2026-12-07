@@ -9,6 +9,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QSplitter>
+#include <QStyleHints>
 
 #include "AboutDialog.h"
 #include "AccessControlProvider.h"
@@ -19,6 +20,7 @@
 #include "ComputerSelectPanel.h"
 #include "FeatureManager.h"
 #include "MainWindow.h"
+#include "MasterShell.h"
 #include "MonitoringMode.h"
 #include "NetworkObjectDirectory.h"
 #include "NetworkObjectDirectoryManager.h"
@@ -40,6 +42,12 @@ MainWindow::MainWindow(VeyonMaster& masterCore, QWidget* parent) :
 	m_master(masterCore),
 	m_modeGroup(new QButtonGroup(this))
 {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+	// интерфейс по макетам светлый; без этого тёмная тема Windows даёт тёмные панели и белые значки
+	VeyonCore::config().setUiColorScheme(VeyonCore::UiColorScheme::Light);
+	QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Light);
+#endif
+
 	ui->setupUi(this);
 
 	restoreState(QByteArray::fromBase64(m_master.userConfig().windowState().toUtf8()));
@@ -178,9 +186,15 @@ MainWindow::MainWindow(VeyonMaster& masterCore, QWidget* parent) :
 	connect(ui->filterLineEdit, &QLineEdit::textChanged,
 			this, [this](const QString& filter) { ui->computerMonitoringWidget->setSearchFilter(filter); });
 	connect(ui->filterPoweredOnComputersButton, &QToolButton::toggled,
-			this, [this](bool enabled) { ui->computerMonitoringWidget->setFilterPoweredOnComputers(enabled); });
+			this, [this](bool enabled) {
+		ui->computerMonitoringWidget->setFilterPoweredOnComputers(enabled);
+		m_master.userConfig().setFilterPoweredOnComputers(enabled);
+	});
 	connect(ui->filterComputersWithLoggedOnUsersButton, &QToolButton::toggled,
-			this, [this](bool enabled) { ui->computerMonitoringWidget->setFilterComputersWithLoggedOnUsers(enabled); });
+			this, [this](bool enabled) {
+		ui->computerMonitoringWidget->setFilterComputersWithLoggedOnUsers(enabled);
+		m_master.userConfig().setFilterComputersWithLoggedOnUsers(enabled);
+	});
 	ui->filterPoweredOnComputersButton->setChecked(m_master.userConfig().filterPoweredOnComputers());
 	ui->filterComputersWithLoggedOnUsersButton->setChecked(m_master.userConfig().filterComputersWithLoggedOnUsers());
 
@@ -257,6 +271,30 @@ MainWindow::MainWindow(VeyonMaster& masterCore, QWidget* parent) :
 	{
 		monitoringModeButton->setChecked(true);
 	}
+
+	createShell();
+}
+
+
+
+void MainWindow::createShell(MapData* data)
+{
+	// сетка и панели переезжают в раздел «Компьютеры»; панель инструментов и строка состояния
+	// остаются скрытыми: на их элементах держатся прежние настройки фильтров, размера и панелей
+	if (m_monitoringContent == nullptr)
+	{
+		m_monitoringContent = takeCentralWidget();
+		removeToolBar(ui->toolBar);
+		ui->statusBar->hide();
+	}
+	else
+	{
+		m_monitoringContent->setParent(nullptr);
+		delete takeCentralWidget();
+	}
+
+	m_shell = new MasterShell(m_master, ui->computerMonitoringWidget, m_monitoringContent, ui->statusBar, data);
+	setCentralWidget(m_shell);
 }
 
 
@@ -336,7 +374,19 @@ void MainWindow::reloadSubFeatures()
 
 ComputerControlInterfaceList MainWindow::selectedComputerControlInterfaces() const
 {
+	if (m_shell && m_shell->isMapShown())
+	{
+		return m_shell->mapSelection();
+	}
+
 	return ui->computerMonitoringWidget->selectedComputerControlInterfaces();
+}
+
+
+
+ComputerControlInterfaceList MainWindow::mapComputers() const
+{
+	return m_shell ? m_shell->keptComputers() : ComputerControlInterfaceList{};
 }
 
 
@@ -350,6 +400,12 @@ void MainWindow::closeEvent(QCloseEvent* event)
 		QMessageBox::information(this, tr("Feature active"),
 								 tr("The feature \"%1\" is still active. Please stop it before closing Veyon.")
 									 .arg(activeFeature.displayName()));
+		event->ignore();
+		return;
+	}
+
+	if (m_shell && m_shell->canClose() == false)
+	{
 		event->ignore();
 		return;
 	}

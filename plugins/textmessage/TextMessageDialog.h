@@ -3,25 +3,29 @@
 
 #pragma once
 
-#include <QDialog>
+#include "CommandDialog.h"
 
-namespace Ui {
-class TextMessageDialog;
-}
+class QGridLayout;
+class QLineEdit;
+class QTextEdit;
 
-class TextMessageDialog : public QDialog
+class TextMessageDialog : public CommandDialog
 {
 	Q_OBJECT
 public:
-	TextMessageDialog(QString& msgStr, QString& titleStr, QWidget* parent);
-	~TextMessageDialog() override;
+	TextMessageDialog(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers);
 
-private Q_SLOTS:
-	void accept() override;
-
+	// то, что уходит на компьютеры (разметка, как и раньше)
+	QString message() const;
+	QString title() const;
 
 private:
-	Ui::TextMessageDialog* ui;
-	QString& m_msgStr;
-	QString& m_titleStr;
+	QStringList templates() const;
+	void setTemplates(const QStringList& templates);
+	void showTemplates();
+	void removeTemplate(const QString& text);
+
+	QLineEdit* m_title;
+	QTextEdit* m_text;
+	QGridLayout* m_templates;
 };

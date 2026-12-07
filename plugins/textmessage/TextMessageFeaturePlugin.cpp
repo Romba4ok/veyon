@@ -77,17 +77,14 @@ bool TextMessageFeaturePlugin::startFeature(VeyonMasterInterface& master, const 
 		return false;
 	}
 
-	QString textMessage;
-	QString messageTitle;
+	TextMessageDialog dialog(master, computerControlInterfaces);
 
-	TextMessageDialog(textMessage, messageTitle, master.mainWindow()).exec();
-
-	if (textMessage.isEmpty() == false)
+	if (dialog.exec() == QDialog::Accepted)
 	{
 		controlFeature(m_textMessageFeature.uid(), Operation::Start,
-					   {{argToString(Argument::Text), textMessage},
+					   {{argToString(Argument::Text), dialog.message()},
 						{argToString(Argument::Icon), QMessageBox::Information},
-						{argToString(Argument::Title), messageTitle}},
+						{argToString(Argument::Title), dialog.title()}},
 					   computerControlInterfaces);
 	}
 

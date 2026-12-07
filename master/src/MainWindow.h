@@ -10,6 +10,7 @@
 class QButtonGroup;
 class QToolButton;
 
+class MasterShell;
 class VeyonMaster;
 
 namespace Ui {
@@ -35,6 +36,16 @@ public:
 	void reloadSubFeatures();
 
 	ComputerControlInterfaceList selectedComputerControlInterfaces() const;
+	// с них Veyon Master при выходе тоже снимает режимы
+	ComputerControlInterfaceList mapComputers() const;
+
+	// оборачивает готовый интерфейс боковой панелью; data можно подменить в проверке
+	void createShell(class MapData* data = nullptr);
+
+	MasterShell* shell() const
+	{
+		return m_shell;
+	}
 
 protected:
 	void closeEvent(QCloseEvent* event) override;
@@ -69,4 +80,7 @@ private:
 	VeyonMaster& m_master;
 
 	QButtonGroup* m_modeGroup;
+
+	MasterShell* m_shell{nullptr};
+	QWidget* m_monitoringContent{nullptr};
 };

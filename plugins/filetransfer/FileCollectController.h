@@ -3,6 +3,13 @@
 
 #pragma once
 
+#include <optional>
+
+#include <QElapsedTimer>
+#include <QSet>
+#include <QTimer>
+
+#include "CollectOptions.h"
 #include "ComputerControlInterface.h"
 #include "FileCollection.h"
 
@@ -69,6 +76,14 @@ public:
 	void setFilePattern(const QString& pattern);
 	void setSubfolderHandling(SubfolderHandling subfolderHandling);
 	void setDestinationDirectory(const QString& destDir);
+	// параметры из окна сбора; без них (запуск через WebAPI) действуют настройки Veyon, как раньше
+	void setOptions(const CollectOptions& options);
+
+	// сколько данных пришло за этот запуск, вместе с незавершёнными файлами
+	qint64 transferredBytes() const
+	{
+		return m_transferredBytes;
+	}
 
 	QString collectSourceDirectory() const { return m_collectSourceDirectory; }
 	QString filePattern() const { return m_filePattern; }
@@ -139,7 +154,23 @@ private:
 	void skipFailedFile(ComputerControlInterface::Pointer computerControlInterface,
 						FileCollection& collection, const QString& reason);
 
+	void skipFile(ComputerControlInterface::Pointer computerControlInterface, FileCollection& collection);
+	// обрыв связи и молчащие ПК: сам протокол об этом не сообщает
+	void checkComputers();
+	void stopIfAllEnded();
+
 	FileTransferPlugin* m_plugin = nullptr;
+
+	std::optional<CollectOptions> m_options;
+	// что уже получено с каждого ПК: повторный запуск не копирует это ещё раз
+	QMap<QUuid, QSet<QString>> m_received;
+	// куда уже пишет этот сбор: такой файл не «прежний», и чужую работу нельзя ни затереть, ни отсеять
+	QSet<QString> m_written;
+	// папка каждого ПК не меняется при повторном запуске
+	QMap<QUuid, QString> m_folders;
+	qint64 m_transferredBytes = 0;
+	QTimer m_watchdog;
+	QElapsedTimer m_runTime;
 
 	QMap<ComputerControlInterface::Pointer, FileCollection> m_collections{};
 

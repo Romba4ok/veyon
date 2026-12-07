@@ -35,6 +35,9 @@ FileCollectController::FileCollectController(FileTransferPlugin* plugin) :
 	m_filePattern()
 {
 	connect(this, &FileCollectController::collectionChanged, this, &FileCollectController::overallProgressChanged);
+
+	m_watchdog.setInterval(1000);
+	connect(&m_watchdog, &QTimer::timeout, this, &FileCollectController::checkComputers);
 }
 
 
@@ -76,6 +79,18 @@ void FileCollectController::setSubfolderHandling(SubfolderHandling subfolderHand
 void FileCollectController::setDestinationDirectory(const QString& destDir)
 {
 	m_destinationDirectory = destDir;
+}
+
+
+
+void FileCollectController::setOptions(const CollectOptions& options)
+{
+	m_options = options;
+	m_received.clear();
+	m_folders.clear();
+	m_written.clear();
+	m_filePattern = options.studentPattern();
+	m_subfolderHandling = options.recursive ? SubfolderHandling::Recursive : SubfolderHandling::NonRecursive;
 }
 
 
@@ -147,6 +162,13 @@ QString FileCollectController::outputFilePath(ComputerControlInterface::Pointer 
 											  const QString& fileName) const
 {
 	const auto baseDirectory = outputDirectory();
+	if (m_options)
+	{
+		const auto collection = m_collections.constFind(computerControlInterface);
+		return collection == m_collections.constEnd()
+				   ? QString{}
+				   : Filesystem::safeJoin(baseDirectory, m_options->relativePath(collection->folder, fileName));
+	}
 	if (m_collectedFilesGroupingMode == CollectedFilesGroupingMode::None)
 	{
 		return Filesystem::safeJoin(baseDirectory, fileName);
@@ -213,6 +235,35 @@ void FileCollectController::start()
 {
 	if (isRunning() == false && m_collections.isEmpty() == false)
 	{
+		if (m_options)
+		{
+			// два ПК с одинаковым именем не должны писать в одну папку
+			auto used = m_folders.values();
+			for (auto it = m_collections.begin(), end = m_collections.end(); it != end; ++it)
+			{
+				const auto uid = it.key()->computer().networkObjectUid();
+				if (m_folders.contains(uid))
+				{
+					it->folder = m_folders.value(uid);
+					continue;
+				}
+				const auto room = it.key()->computer().location();
+				const auto computer = safeGroupingValue(it.key()->computerName());
+				const auto roomFolder = room.isEmpty() ? QString() : safeGroupingValue(room);
+				auto folder = m_options->folder(roomFolder, computer);
+				for (int number = 2; folder.isEmpty() == false && used.contains(folder, Qt::CaseInsensitive); ++number)
+				{
+					folder = m_options->folder(roomFolder, computer + QStringLiteral(" (%1)").arg(number));
+				}
+				used.append(folder);
+				m_folders[uid] = folder;
+				it->folder = folder;
+			}
+		}
+		m_transferredBytes = 0;
+		m_runTime.start();
+		m_watchdog.start();
+
 		for (auto it = m_collections.constBegin(), end = m_collections.constEnd(); it != end; ++it)
 		{
 			m_plugin->sendInitFileCollectionMessage(it.value(), it.key(),
@@ -232,6 +283,7 @@ void FileCollectController::stop()
 	if (isRunning())
 	{
 		m_running = false;
+		m_watchdog.stop();
 
 		// collections that are still running were cancelled: remove a partially received file and
 		// mark it as failed before the dialog is notified, and drop any late transfer messages
@@ -304,12 +356,51 @@ void FileCollectController::finishFileCollection(ComputerControlInterface::Point
 
 	Q_EMIT collectionChanged(collectionId);
 
+	stopIfAllEnded();
+}
+
+
+
+void FileCollectController::stopIfAllEnded()
+{
 	const auto allEnded = std::all_of(m_collections.cbegin(), m_collections.cend(),
 									  [](const FileCollection& c) { return c.isEnded(); });
 	if (allEnded)
 	{
 		stop();
 	}
+}
+
+
+
+void FileCollectController::checkComputers()
+{
+	// большая папка с подпапками перечисляется долго, поэтому ждём щедро
+	constexpr auto ReplyTimeout = 90 * 1000;
+
+	for (auto it = m_collections.begin(), end = m_collections.end(); it != end; ++it)
+	{
+		if (it->isEnded())
+		{
+			continue;
+		}
+		QString reason;
+		if (it.key()->state() != ComputerControlInterface::State::Connected)
+		{
+			reason = QStringLiteral("Связь с ПК прервана");
+		}
+		else if (it->state == FileCollection::State::Initializing && m_runTime.elapsed() > ReplyTimeout)
+		{
+			reason = QStringLiteral("ПК не ответил за 90 секунд");
+		}
+		if (reason.isEmpty() == false)
+		{
+			it->cancel(reason);
+			Q_EMIT collectionChanged(it->id);
+		}
+	}
+
+	stopIfAllEnded();
 }
 
 
@@ -339,12 +430,55 @@ void FileCollectController::startFileTransfer(ComputerControlInterface::Pointer 
 			return;
 		}
 
-		const auto outputFilePath = this->outputFilePath(computerControlInterface, fileName);
+		if (m_options)
+		{
+			if (m_received.value(computerControlInterface->computer().networkObjectUid()).contains(fileName))
+			{
+				skipFile(computerControlInterface, collection);
+				return;
+			}
+			if (m_options->accepts(fileName, fileSize) == false)
+			{
+				collection.filteredFiles += 1;
+				skipFile(computerControlInterface, collection);
+				return;
+			}
+		}
+
+		auto outputFilePath = this->outputFilePath(computerControlInterface, fileName);
 		if (outputFilePath.isEmpty())
 		{
 			vCritical() << "rejecting file transfer with unsafe output path" << fileName;
 			skipFailedFile(computerControlInterface, collection, tr("The file name is not supported on this computer."));
 			return;
+		}
+
+		QString replacePath;
+		if (m_options && QFileInfo::exists(outputFilePath))
+		{
+			const auto conflict = m_written.contains(outputFilePath.toLower()) ? CollectOptions::Conflict::Rename
+																			  : m_options->conflict;
+			switch (conflict)
+			{
+			case CollectOptions::Conflict::Rename:
+				outputFilePath = CollectOptions::freePath(outputFilePath);
+				break;
+			case CollectOptions::Conflict::Skip:
+				collection.existingFiles += 1;
+				skipFile(computerControlInterface, collection);
+				return;
+			case CollectOptions::Conflict::Overwrite:
+				// прежний файл заменяется только после полной передачи нового
+				replacePath = outputFilePath;
+				outputFilePath = QFileInfo(outputFilePath).path() + QStringLiteral("/~collect-") +
+								 transferId.toString(QUuid::Id128) + QStringLiteral(".part");
+				break;
+			}
+		}
+
+		if (m_options)
+		{
+			m_written.insert((replacePath.isEmpty() ? outputFilePath : replacePath).toLower());
 		}
 
 		collection.currentOutputFile = new QFile(outputFilePath);
@@ -387,6 +521,8 @@ void FileCollectController::startFileTransfer(ComputerControlInterface::Pointer 
 		collection.currentOutputFilePath = outputFilePath;
 		collection.currentTransferId = transferId;
 		collection.currentFileSize = fileSize;
+		collection.currentName = fileName;
+		collection.replacePath = replacePath;
 		collection.state = FileCollection::State::FileTransferRunning;
 
 		Q_EMIT collectionChanged(collectionId);
@@ -435,6 +571,7 @@ void FileCollectController::continueFileTransfer(ComputerControlInterface::Point
 			return;
 		}
 
+		m_transferredBytes += dataChunk.size();
 		Q_EMIT collectionChanged(collectionId);
 
 		m_plugin->sendContinueFileTransferMessage(collection, computerControlInterface);
@@ -489,12 +626,46 @@ void FileCollectController::finishFileTransfer(ComputerControlInterface::Pointer
 			return;
 		}
 
+		const auto size = collection.currentOutputFile->size();
+		if (size != collection.currentFileSize)
+		{
+			collection.discardCurrentOutputFile();
+			skipFailedFile(computerControlInterface, collection, QStringLiteral("Файл получен не полностью"));
+			return;
+		}
+
+		const auto writtenPath = collection.currentOutputFilePath;
+		const auto replacePath = collection.replacePath;
+		const auto name = collection.currentName;
 		collection.closeCurrentOutputFile();
 
+		if (replacePath.isEmpty() == false &&
+			((QFile::exists(replacePath) && QFile::remove(replacePath) == false) ||
+			 QFile::rename(writtenPath, replacePath) == false))
+		{
+			QFile::remove(writtenPath);
+			skipFailedFile(computerControlInterface, collection,
+						   QStringLiteral("Не удалось заменить файл: возможно, он открыт"));
+			return;
+		}
+
+		collection.receivedFiles += 1;
+		collection.receivedBytes += size;
+		m_received[computerControlInterface->computer().networkObjectUid()].insert(name);
 		collection.processedFilesCount += 1;
 
 		initiateNextFileTransfer(computerControlInterface, collection);
 	}
+}
+
+
+
+void FileCollectController::skipFile(ComputerControlInterface::Pointer computerControlInterface,
+									 FileCollection& collection)
+{
+	// запрос следующего файла вместо данных текущего: ПК просто переходит дальше
+	collection.processedFilesCount += 1;
+	initiateNextFileTransfer(computerControlInterface, collection);
 }
 
 

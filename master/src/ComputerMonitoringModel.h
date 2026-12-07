@@ -41,6 +41,9 @@ public:
 
 	void setFilterNonEmptyUserLoginNames(bool enabled);
 
+	// «Не в сети»: всё, что не подключено
+	void setFilterNotConnected(bool enabled);
+
 protected:
 	bool filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const override;
 
@@ -49,4 +52,5 @@ private:
 	int m_userLoginNameRole{-1};
 	ComputerControlInterface::State m_stateFilter{ComputerControlInterface::State::None};
 	bool m_filterNonEmptyUserLoginNames{false};
+	bool m_filterNotConnected{false};
 };

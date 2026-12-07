@@ -39,6 +39,16 @@ struct FileCollection
 	// QFile::fileName() is empty after opening a file via openFileSafely()
 	QString currentOutputFilePath = {};
 	qint64 currentFileSize = 0;
+	// имя текущего файла, как его прислал ПК, и что заменить после полной передачи
+	QString currentName = {};
+	QString replacePath = {};
+
+	// заполняется при сборе с параметрами окна
+	QString folder = {};
+	int receivedFiles = 0;
+	qint64 receivedBytes = 0;
+	int filteredFiles = 0;	// не прошли отбор
+	int existingFiles = 0;	// уже есть на этом компьютере
 
 	bool operator!=(const FileCollection& other) const
 	{
@@ -107,6 +117,8 @@ struct FileCollection
 		currentOutputFilePath.clear();
 		currentFileSize = 0;
 		currentTransferId = TransferId{};
+		currentName.clear();
+		replacePath.clear();
 	}
 
 	// closes and removes a partially received or rejected output file

@@ -5,14 +5,14 @@ build_veyon_plugin(filetransfer
 	SOURCES
 	FileTransferPlugin.cpp
 	FileTransferPlugin.h
+	CollectOptions.h
 	FileCollection.h
 	FileCollectController.h
 	FileCollectController.cpp
-	FileCollectDialog.ui
 	FileCollectDialog.h
 	FileCollectDialog.cpp
-	FileCollectTreeModel.h
-	FileCollectTreeModel.cpp
+	FileCollectProgressDialog.h
+	FileCollectProgressDialog.cpp
 	FileCollectWorker.h
 	FileCollectWorker.cpp
 	FileTransferConfiguration.h
@@ -21,15 +21,16 @@ build_veyon_plugin(filetransfer
 	FileTransferConfigurationPage.ui
 	FileTransferController.cpp
 	FileTransferController.h
-	FileTransferListModel.cpp
-	FileTransferListModel.h
 	FileTransferDialog.cpp
 	FileTransferDialog.h
-	FileTransferDialog.ui
 	FileTransferUserConfiguration.h
 	FileReadThread.cpp
 	FileReadThread.h
-	ProgressItemDelegate.cpp
-	ProgressItemDelegate.h
 	filetransfer.qrc
+	# общий вид окон команд
+	${CMAKE_SOURCE_DIR}/master/src/CommandDialog.cpp
+	${CMAKE_SOURCE_DIR}/master/src/CommandDialog.h
+	${CMAKE_SOURCE_DIR}/master/src/MapTheme.cpp
 	)
+
+target_include_directories(filetransfer PRIVATE ${CMAKE_SOURCE_DIR}/master/src)

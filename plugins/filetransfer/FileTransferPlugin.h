@@ -4,12 +4,14 @@
 #pragma once
 
 #include <QFile>
+#include <QPointer>
 
 #include "ConfigurationPagePluginInterface.h"
 #include "FeatureProviderInterface.h"
 #include "FileCollection.h"
 #include "FileTransferConfiguration.h"
 
+class FileCollectProgressDialog;
 class FileCollectWorker;
 class FileTransferController;
 
@@ -101,6 +103,8 @@ public:
 
 	bool startFeature(VeyonMasterInterface& master, const Feature& feature,
 					  const ComputerControlInterfaceList& computerControlInterfaces) override;
+	bool stopFeature(VeyonMasterInterface& master, const Feature& feature,
+					 const ComputerControlInterfaceList& computerControlInterfaces) override;
 
 	bool handleFeatureMessage(ComputerControlInterface::Pointer computerControlInterface,
 							  const FeatureMessage& message) override;
@@ -175,6 +179,7 @@ private:
 	QUuid m_currentTransferId{};
 
 	FileCollectController* m_fileCollectController = nullptr;
+	QPointer<FileCollectProgressDialog> m_collectProgress;
 
 	QMap<FileCollection::Id, FileCollectWorker*> m_fileCollectWorkers;
 	QMap<FileCollection::Id, MessageContext> m_fileCollectionContexts;

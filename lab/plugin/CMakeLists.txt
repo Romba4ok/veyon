@@ -25,9 +25,12 @@ set(VEYON_SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 configure_file(${VEYON_SOURCE}/core/src/veyonconfig.h.in veyonconfig.h)
 configure_file(${VEYON_SOURCE}/cmake/modules/VeyonPluginBuildVersion.cpp.in build-version.cpp @ONLY)
 
-add_library(lab MODULE LabPlugin.cpp LabPlugin.h ExamGuard.cpp ExamGuard.h Recorder.h lab.qrc ${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp)
+# окно «Запустить экзамен» — в общем виде с остальными командами
+set(DIALOG ${VEYON_SOURCE}/master/src)
+add_library(lab MODULE LabPlugin.cpp LabPlugin.h ExamGuard.cpp ExamGuard.h Recorder.h lab.qrc ${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp
+	${DIALOG}/CommandDialog.cpp ${DIALOG}/CommandDialog.h ${DIALOG}/MapTheme.cpp)
 set_target_properties(lab PROPERTIES PREFIX "")
-target_include_directories(lab PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${VEYON_SOURCE}/core/src ${QCA_INCLUDE_DIR})
+target_include_directories(lab PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${DIALOG} ${VEYON_SOURCE}/core/src ${QCA_INCLUDE_DIR})
 target_link_libraries(lab PRIVATE Qt6::Widgets Qt6::Network ${VEYON_DIR}/veyon-core.dll)
 
 add_executable(selftest selftest.cpp ExamGuard.cpp ExamGuard.h Recorder.h)

@@ -94,26 +94,30 @@ bool ComputerMonitoringWidget::performIconSizeAutoAdjust()
 
 	m_ignoreResizeEvent = true;
 
-	auto size = iconSize().width();
+	// только авторазмер: вручную можно задать любой. Меньше 170 карточка всё равно не уже,
+	// а больше 320 один ПК занимает весь экран
+	constexpr int MinimumAutoSize = 170;
+	constexpr int MaximumAutoSize = 320;
+	auto size = qBound(MinimumAutoSize, iconSize().width(), MaximumAutoSize);
 
 	setComputerScreenSize(size);
 	QApplication::processEvents();
 
 	while (verticalScrollBar()->isVisible() == false &&
 		   horizontalScrollBar()->isVisible() == false &&
-		   size < MaximumComputerScreenSize)
+		   size < MaximumAutoSize)
 	{
-		size += IncreaseIconSizeStepSize;
+		size = std::min(size + IncreaseIconSizeStepSize, MaximumAutoSize);
 		setComputerScreenSize(size);
 		QApplication::processEvents();
 	}
 
 	while ((verticalScrollBar()->isVisible() ||
 			horizontalScrollBar()->isVisible()) &&
-		   size > MinimumComputerScreenSize)
+		   size > MinimumAutoSize)
 	{
 		const auto scrollMax = std::max(verticalScrollBar()->maximum(), horizontalScrollBar()->maximum());
-		size -= std::max(DecreaseIconSizeMinimumStepSize, std::min(size / 10, scrollMax / 5));
+		size = std::max(MinimumAutoSize, size - std::max(DecreaseIconSizeMinimumStepSize, std::min(size / 10, scrollMax / 5)));
 		setComputerScreenSize(size);
 		QApplication::processEvents();
 	}

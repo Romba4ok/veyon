@@ -2,218 +2,220 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <QActionGroup>
-#include <QBitmap>
-#include <QLayout>
+#include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QLabel>
 #include <QMenu>
-#include <QPaintEvent>
-#include <QPainter>
+#include <QPushButton>
 #include <QScreen>
+#include <QStyle>
+#include <QVBoxLayout>
 
 #include "Computer.h"
 #include "ComputerControlInterface.h"
+#include "MapTheme.h"
 #include "PlatformCoreFunctions.h"
-#include "RemoteAccessFeaturePlugin.h"
 #include "RemoteAccessWidget.h"
 #include "Screenshot.h"
-#include "ToolButton.h"
 #include "VeyonConfiguration.h"
 #include "VeyonConnection.h"
 #include "VeyonMasterInterface.h"
 #include "VncViewWidget.h"
-#include "rfb/keysym.h"
 
 
-// toolbar for remote-control-widget
-RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
-													 bool startViewOnly, bool showViewOnlyToggleButton) :
-	QWidget(parent),
+using MapTheme::Icon;
+
+
+namespace
+{
+
+void applyTheme(QWidget* widget, const QString& extra)
+{
+	auto font = widget->font();
+	font.setFamilies({QStringLiteral("Inter"), QStringLiteral("Segoe UI")});
+	widget->setFont(font);
+	widget->setPalette(MapTheme::palette());
+	widget->setStyleSheet(MapTheme::styleSheet() + extra);
+}
+
+
+// щелчок мышью не забирает фокус у удалённого экрана, с клавиатуры кнопки достижимы по Tab
+QPushButton* setup(QPushButton* button, const char* name, Icon icon)
+{
+	button->setObjectName(QLatin1String(name));
+	button->setCursor(Qt::PointingHandCursor);
+	button->setFocusPolicy(Qt::TabFocus);
+	button->setAutoDefault(false);
+	button->setIconSize({20, 20});
+	MapTheme::setPicture(button, icon);
+	return button;
+}
+
+}
+
+
+
+RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent, bool showViewOnlyToggleButton) :
+	QFrame(parent),
 	m_parent(parent),
-	m_showHideTimeLine(ShowHideAnimationDuration, this),
-	m_viewOnlyButton(showViewOnlyToggleButton ? new ToolButton(QPixmap(QStringLiteral(":/remoteaccess/kmag.png")), tr("View only"), tr("Remote control")) : nullptr),
-	m_selectScreenButton(new ToolButton(QPixmap(QStringLiteral(":/remoteaccess/preferences-system-windows-effect-desktopgrid.png")), tr("Select screen"))),
-	m_sendShortcutButton(new ToolButton(QPixmap(QStringLiteral(":/remoteaccess/preferences-desktop-keyboard.png")), tr("Send shortcut"))),
-	m_screenshotButton(new ToolButton(QPixmap(QStringLiteral(":/remoteaccess/camera-photo.png")), tr("Screenshot"))),
-	m_fullScreenButton(new ToolButton(QPixmap(QStringLiteral(":/core/view-fullscreen.png")), tr("Fullscreen"), tr("Window"))),
-	m_exitButton(new ToolButton(QPixmap(QStringLiteral(":/remoteaccess/application-exit.png")), tr("Exit"))),
 	m_screenSelectActions(new QActionGroup(this))
 {
-	setAttribute(Qt::WA_NoSystemBackground, true);
-	move(0, 0);
-	show();
-
-	if (m_viewOnlyButton)
-	{
-		m_viewOnlyButton->setCheckable(true);
-		m_viewOnlyButton->setChecked(startViewOnly);
-		connect(m_viewOnlyButton, &ToolButton::toggled, this, &RemoteAccessWidgetToolBar::updateControls);
-		connect(m_viewOnlyButton, &QAbstractButton::toggled, parent, &RemoteAccessWidget::setViewOnly);
-	}
-
-	m_fullScreenButton->setCheckable(true);
-	m_fullScreenButton->setChecked(false);
-
-	connect(m_fullScreenButton, &QAbstractButton::toggled, parent, &RemoteAccessWidget::toggleFullScreen);
-	connect(m_screenshotButton, &QAbstractButton::clicked, parent, &RemoteAccessWidget::takeScreenshot);
-	connect(m_exitButton, &QAbstractButton::clicked, parent, &QWidget::close);
-
-	auto vncView = parent->vncView();
-	connect(vncView->connection(), &VncConnection::stateChanged, this, &RemoteAccessWidgetToolBar::updateConnectionState);
-
-	m_selectScreenButton->setMenu(new QMenu(this));
-	m_selectScreenButton->setPopupMode(QToolButton::InstantPopup);
-	m_selectScreenButton->setObjectName(QStringLiteral("screens"));
-
-	updateScreens();
-
-	auto shortcutMenu = new QMenu(this);
-	shortcutMenu->addAction(tr("Ctrl+Alt+Del"), this, [=]() { vncView->sendShortcut(VncView::ShortcutCtrlAltDel); });
-	shortcutMenu->addAction(tr("Ctrl+Esc"), this, [=]() { vncView->sendShortcut(VncView::ShortcutCtrlEscape); });
-	shortcutMenu->addAction(tr("Alt+Tab"), this, [=]() { vncView->sendShortcut(VncView::ShortcutAltTab); });
-	shortcutMenu->addAction(tr("Alt+F4"), this, [=]() { vncView->sendShortcut(VncView::ShortcutAltF4); });
-	shortcutMenu->addAction(tr("Win+Tab"), this, [=]() { vncView->sendShortcut(VncView::ShortcutWinTab); });
-	shortcutMenu->addAction(tr("Win"), this, [=]() { vncView->sendShortcut(VncView::ShortcutWin); });
-	shortcutMenu->addAction(tr("Menu"), this, [=]() { vncView->sendShortcut(VncView::ShortcutMenu); });
-	shortcutMenu->addAction(tr("Alt+Ctrl+F1"), this, [=]() { vncView->sendShortcut(VncView::ShortcutAltCtrlF1); });
-
-	m_sendShortcutButton->setMenu(shortcutMenu);
-	m_sendShortcutButton->setPopupMode(QToolButton::InstantPopup);
-	m_sendShortcutButton->setObjectName(QStringLiteral("shortcuts"));
+	setObjectName(QStringLiteral("remoteHeader"));
 
 	auto layout = new QHBoxLayout(this);
-	layout->setContentsMargins(1, 1, 1, 1);
-	layout->setSpacing(1);
-	layout->addStretch(0);
-	layout->addWidget(m_selectScreenButton);
-	layout->addWidget(m_sendShortcutButton);
-	if (m_viewOnlyButton)
-	{
-		layout->addWidget(m_viewOnlyButton);
-	}
-	layout->addWidget(m_screenshotButton);
+	layout->setContentsMargins(16, 8, 16, 8);
+	layout->setSpacing(8);
+
+	auto computerIcon = new QLabel;
+	computerIcon->setPixmap(MapTheme::icon(Icon::Monitor).pixmap(32, 32));
+	layout->addWidget(computerIcon);
+
+	const auto computerControlInterface = parent->computerControlInterface();
+
+	auto name = new QLabel(computerControlInterface->computerName());
+	name->setObjectName(QStringLiteral("remoteName"));
+	name->setToolTip(computerControlInterface->computer().location());
+	layout->addWidget(name);
+
+	const auto addDivider = [layout]() {
+		auto divider = new QFrame;
+		divider->setProperty("kind", QStringLiteral("divider"));
+		divider->setFixedSize(1, 32);
+		layout->addSpacing(8);
+		layout->addWidget(divider);
+		layout->addSpacing(8);
+	};
+	addDivider();
+
+	m_modeBadge = new QFrame;
+	m_modeBadge->setObjectName(QStringLiteral("modeBadge"));
+	auto badge = new QHBoxLayout(m_modeBadge);
+	badge->setContentsMargins(12, 6, 12, 6);
+	badge->setSpacing(8);
+	m_modeIcon = new QLabel;
+	m_modeText = new QLabel;
+	m_modeText->setObjectName(QStringLiteral("modeText"));
+	badge->addWidget(m_modeIcon);
+	badge->addWidget(m_modeText);
+	layout->addWidget(m_modeBadge);
+	addDivider();
+
+	m_statusDot = new QLabel(QStringLiteral("●"));
+	m_statusText = new QLabel;
+	m_statusText->setObjectName(QStringLiteral("connectionState"));
+	layout->addWidget(m_statusDot);
+	layout->addWidget(m_statusText);
+	layout->addStretch();
+
+	auto vncView = parent->vncView();
+
+	m_screenButton = setup(new MapTheme::MenuButton(QStringLiteral("Все экраны")), "screens", Icon::Monitor);
+	m_screenButton->setAccessibleName(QStringLiteral("Выбор экрана"));
+	m_screenButton->setMenu(new QMenu(m_screenButton));
+	layout->addWidget(m_screenButton);
+
+	m_fullScreenButton = setup(new QPushButton(QStringLiteral("На весь экран")), "fullScreen", Icon::Fullscreen);
+	m_fullScreenButton->setCheckable(true);
+	connect(m_fullScreenButton, &QPushButton::toggled, parent, &RemoteAccessWidget::toggleFullScreen);
+	connect(m_fullScreenButton, &QPushButton::toggled, this, [this](bool on) {
+		m_fullScreenButton->setText(on ? QStringLiteral("  В окне") : QStringLiteral("  На весь экран"));
+	});
 	layout->addWidget(m_fullScreenButton);
-	layout->addWidget(m_exitButton);
-	layout->addSpacing(5);
 
-	setFixedHeight(m_exitButton->minimumSizeHint().height());
+	auto tools = setup(new MapTheme::MenuButton(QStringLiteral("Инструменты       ")), "tools", Icon::Gear);
+	auto toolsMenu = new QMenu(tools);
+	toolsMenu->setObjectName(QStringLiteral("toolsMenu"));
+	auto screenshot = toolsMenu->addAction(MapTheme::icon(Icon::Camera), QStringLiteral("Снимок экрана"),
+										   parent, &RemoteAccessWidget::takeScreenshot);
+	screenshot->setObjectName(QStringLiteral("screenshot"));
+	auto shortcutMenu = toolsMenu->addMenu(MapTheme::icon(Icon::Keyboard), QStringLiteral("Сочетания клавиш"));
+	m_shortcuts = shortcutMenu->menuAction();
+	m_shortcuts->setObjectName(QStringLiteral("shortcuts"));
+	const std::pair<const char*, VncView::Shortcut> shortcuts[] = {
+		{"Ctrl+Alt+Del", VncView::ShortcutCtrlAltDel},
+		{"Ctrl+Esc", VncView::ShortcutCtrlEscape},
+		{"Alt+Tab", VncView::ShortcutAltTab},
+		{"Alt+F4", VncView::ShortcutAltF4},
+		{"Win+Tab", VncView::ShortcutWinTab},
+		{"Win", VncView::ShortcutWin},
+		{"Menu", VncView::ShortcutMenu},
+		{"Alt+Ctrl+F1", VncView::ShortcutAltCtrlF1}};
+	for (const auto& [title, shortcut] : shortcuts)
+	{
+		shortcutMenu->addAction(QLatin1String(title), this, [vncView, shortcut = shortcut]() { vncView->sendShortcut(shortcut); });
+	}
+	tools->setMenu(toolsMenu);
+	layout->addWidget(tools);
 
-	connect(&m_showHideTimeLine, &QTimeLine::valueChanged, this, &RemoteAccessWidgetToolBar::updatePosition);
+	if (showViewOnlyToggleButton)
+	{
+		m_controlButton = setup(new QPushButton(QStringLiteral("Взять управление")), "takeControl", Icon::Cursor);
+		connect(m_controlButton, &QPushButton::clicked, parent, [parent]() { parent->setViewOnly(parent->isViewOnly() == false); });
+		layout->addWidget(m_controlButton);
+	}
 
-	connect(vncView->computerControlInterface().data(), &ComputerControlInterface::screensChanged,
+	applyTheme(this, QStringLiteral(
+		"#remoteHeader { background: #FFFFFF; border: none; border-bottom: 1px solid #E2E4E9; }"
+		"#remoteName { font-size: 18px; font-weight: 700; }"
+		"#remoteHeader QMenu { font-size: 15px; }"
+		"#remoteHeader QPushButton#takeControl { border: 2px solid #FF7900; padding: 7px 13px; }"
+		"#modeBadge { background: #FFF0E3; border: none; border-radius: 8px; }"
+		"#modeBadge QLabel { color: #C2410C; font-weight: 600; background: transparent; }"
+		"#modeBadge[control=\"true\"] { background: #FF7900; }"
+		"#modeBadge[control=\"true\"] QLabel { color: #111318; }"));
+
+	updateScreens();
+	connect(computerControlInterface.data(), &ComputerControlInterface::screensChanged,
 			this, &RemoteAccessWidgetToolBar::updateScreens);
-
-	connect(m_parent, &RemoteAccessWidget::screenChangedInRemoteAccessWidget,
-			this, &RemoteAccessWidgetToolBar::updateScreenSelectActions);
 }
 
 
 
-void RemoteAccessWidgetToolBar::appear()
+void RemoteAccessWidgetToolBar::showMode(bool viewOnly)
 {
-	m_showHideTimeLine.setDirection(QTimeLine::Backward);
-	if (m_showHideTimeLine.state() != QTimeLine::Running)
+	m_modeText->setText(viewOnly ? QStringLiteral("Только просмотр") : QStringLiteral("Управление"));
+	m_modeIcon->setPixmap(MapTheme::icon(viewOnly ? Icon::Eye : Icon::Cursor,
+										 viewOnly ? MapTheme::AccentDark : MapTheme::Text).pixmap(20, 20));
+	m_modeBadge->setProperty("control", viewOnly == false);
+	for (QWidget* widget : {static_cast<QWidget*>(m_modeBadge), static_cast<QWidget*>(m_modeText)})
 	{
-		m_showHideTimeLine.resume();
+		widget->style()->unpolish(widget);
+		widget->style()->polish(widget);
+	}
+
+	m_shortcuts->setVisible(viewOnly == false);
+
+	if (m_controlButton)
+	{
+		m_controlButton->setText(viewOnly ? QStringLiteral("  Взять управление") : QStringLiteral("  Вернуться к просмотру"));
 	}
 }
 
 
 
-void RemoteAccessWidgetToolBar::disappear()
+void RemoteAccessWidgetToolBar::showNextScreen(int step)
 {
-	if (rect().contains(mapFromGlobal(QCursor::pos())) == false)
+	const auto actions = m_screenSelectActions->actions();
+	if (actions.size() > 1)
 	{
-		QTimer::singleShot(DisappearDelay, this, [this]() {
-			if (m_showHideTimeLine.state() != QTimeLine::Running)
-			{
-				m_showHideTimeLine.setDirection(QTimeLine::Forward);
-				m_showHideTimeLine.resume();
-			}
-		});
+		const auto current = actions.indexOf(m_screenSelectActions->checkedAction());
+		actions[(current + step + actions.size()) % actions.size()]->trigger();
 	}
 }
 
 
 
-void RemoteAccessWidgetToolBar::updateControls(bool viewOnly)
+void RemoteAccessWidgetToolBar::leaveFullScreen()
 {
-	m_sendShortcutButton->setVisible(viewOnly == false);
+	m_fullScreenButton->setChecked(false);
 }
 
 
 
-void RemoteAccessWidgetToolBar::updateScreenSelectActions(int newScreen)
+void RemoteAccessWidgetToolBar::showConnection(const QString& text, const QColor& color)
 {
-	const auto screens = m_parent->vncView()->computerControlInterface()->screens();
-	const auto m_screenSelectActions = m_selectScreenButton->menu()->actions();
-	for (const auto& screenSelectAction : m_screenSelectActions)
-	{
-		if (newScreen == -1)
-		{
-			screenSelectAction->setChecked(true);
-			break;
-		}
-		if (screenSelectAction->text() == screens[newScreen].name)
-		{
-			screenSelectAction->setChecked(true);
-		}
-	}
-}
-
-
-
-void RemoteAccessWidgetToolBar::leaveEvent(QEvent* event)
-{
-	disappear();
-	QWidget::leaveEvent(event);
-}
-
-
-
-void RemoteAccessWidgetToolBar::paintEvent(QPaintEvent* paintEv)
-{
-	QPainter p(this);
-
-	p.setOpacity(0.8);
-	p.fillRect(paintEv->rect(), palette().brush(QPalette::Window));
-	p.setOpacity(1);
-
-	auto f = p.font();
-	f.setPointSize(10);
-	f.setBold(true);
-	p.setFont(f);
-
-	p.setPen(palette().color(QPalette::Text));
-	p.drawText(height() / 2, height() / 2 + fontMetrics().height() / 2,
-			   m_parent->vncView() && m_parent->vncView()->connection() &&
-					   m_parent->vncView()->connection()->state() == VncConnection::State::Connected ?
-				   tr("Connected.") :
-				   tr("Connecting..."));
-}
-
-
-
-void RemoteAccessWidgetToolBar::updatePosition()
-{
-	const auto newY = static_cast<int>(m_showHideTimeLine.currentValue() * height());
-
-	if (newY != -y())
-	{
-		move(x(), qMax(-height(), -newY));
-	}
-}
-
-
-
-void RemoteAccessWidgetToolBar::updateConnectionState()
-{
-	if (m_parent->vncView()->connection()->state() == VncConnection::State::Connected)
-	{
-		disappear();
-	}
-	else
-	{
-		appear();
-	}
+	m_statusText->setText(text);
+	m_statusDot->setStyleSheet(QStringLiteral("color: %1;").arg(color.name()));
 }
 
 
@@ -225,58 +227,51 @@ void RemoteAccessWidgetToolBar::updateScreens()
 		QString{};
 
 	const auto screens = m_parent->vncView()->computerControlInterface()->screens();
-	m_selectScreenButton->setVisible(screens.size() > 1);
+	m_screenButton->setVisible(screens.size() > 1);
 
-	const auto menu = m_selectScreenButton->menu();
+	const auto menu = m_screenButton->menu();
 	menu->clear();
 
-	if (screens.size() > 1)
-	{
-		const auto showAllScreens = menu->addAction(tr("All screens"), this, [=, this]() {
-			m_parent->vncView()->setViewport({});
-		});
-
-		m_screenSelectActions->addAction(showAllScreens);
-		showAllScreens->setCheckable(true);
-		showAllScreens->setChecked(checkedScreenName.isEmpty() ||
-								   checkedScreenName == showAllScreens->text());
-
-		menu->addSeparator();
-
-		QPoint minimumScreenPosition{};
-		for (const auto& screen : screens)
-		{
-			minimumScreenPosition.setX(qMin(minimumScreenPosition.x(), screen.geometry.x()));
-			minimumScreenPosition.setY(qMin(minimumScreenPosition.y(), screen.geometry.y()));
-		}
-
-		for (const auto& screen : screens)
-		{
-			const auto action = menu->addAction(screen.name, this, [=, this]() {
-				m_parent->vncView()->setViewport(screen.geometry.translated(-minimumScreenPosition));
-			});
-			action->setCheckable(true);
-			if (action->text() == checkedScreenName)
-			{
-				action->setChecked(true);
-			}
-			m_screenSelectActions->addAction(action);
-		}
-
-		if (m_screenSelectActions->checkedAction())
-		{
-			m_screenSelectActions->checkedAction()->trigger();
-		}
-		else
-		{
-			showAllScreens->setChecked(true);
-			showAllScreens->trigger();
-		}
-	}
-	else
+	if (screens.size() <= 1)
 	{
 		m_parent->vncView()->setViewport({});
+		return;
 	}
+
+	QPoint minimumScreenPosition{};
+	for (const auto& screen : screens)
+	{
+		minimumScreenPosition.setX(qMin(minimumScreenPosition.x(), screen.geometry.x()));
+		minimumScreenPosition.setY(qMin(minimumScreenPosition.y(), screen.geometry.y()));
+	}
+
+	const auto add = [this, menu](const QString& title, QRect viewport) {
+		const auto action = menu->addAction(title);
+		action->setCheckable(true);
+		m_screenSelectActions->addAction(action);
+		connect(action, &QAction::triggered, this, [this, action, viewport]() {
+			action->setChecked(true);
+			m_screenButton->setText(QStringLiteral("  %1       ").arg(action->text()));
+			m_parent->vncView()->setViewport(viewport);
+		});
+		return action;
+	};
+
+	auto selected = add(QStringLiteral("Все экраны"), {});
+	menu->addSeparator();
+
+	int number = 0;
+	for (const auto& screen : screens)
+	{
+		const auto action = add(QStringLiteral("Экран %1").arg(++number), screen.geometry.translated(-minimumScreenPosition));
+		action->setToolTip(screen.name);
+		if (action->text() == checkedScreenName)
+		{
+			selected = action;
+		}
+	}
+
+	selected->trigger();
 }
 
 
@@ -285,9 +280,23 @@ RemoteAccessWidget::RemoteAccessWidget(const ComputerControlInterface::Pointer& 
 									   bool startViewOnly, bool showViewOnlyToggleButton) :
 	QWidget(nullptr),
 	m_computerControlInterface(computerControlInterface),
-	m_vncView(new VncViewWidget(computerControlInterface, {}, this)),
-	m_toolBar(new RemoteAccessWidgetToolBar(this, startViewOnly, showViewOnlyToggleButton))
+	m_stage(new QWidget(this)),
+	m_vncView(new VncViewWidget(computerControlInterface, {}, m_stage)),
+	m_toolBar(new RemoteAccessWidgetToolBar(this, showViewOnlyToggleButton))
 {
+	setObjectName(QStringLiteral("remoteAccessWindow"));
+
+	m_stage->setObjectName(QStringLiteral("remoteStage"));
+	m_stage->setAttribute(Qt::WA_StyledBackground);
+	m_stage->setStyleSheet(QStringLiteral("#remoteStage { background: #E8EAEF; }"));
+	m_stage->installEventFilter(this);
+
+	auto layout = new QVBoxLayout(this);
+	layout->setContentsMargins(0, 0, 0, 0);
+	layout->setSpacing(0);
+	layout->addWidget(m_toolBar);
+	layout->addWidget(m_stage, 1);
+
 	const auto openOnMasterScreen = VeyonCore::config().showFeatureWindowsOnSameScreen();
 	const auto master = VeyonCore::instance()->findChild<VeyonMasterInterface*>();
 	if (master && openOnMasterScreen)
@@ -300,16 +309,20 @@ RemoteAccessWidget::RemoteAccessWidget(const ComputerControlInterface::Pointer& 
 		move(0, 0);
 	}
 
-	updateRemoteAccessTitle();
 	connect(m_computerControlInterface.data(), &ComputerControlInterface::userChanged, this, &RemoteAccessWidget::updateRemoteAccessTitle);
 
-	setWindowIcon(QPixmap(QStringLiteral(":/remoteaccess/kmag.png")));
+	setWindowIcon(MapTheme::icon(Icon::Monitor, MapTheme::Accent));
 	setAttribute(Qt::WA_DeleteOnClose, true);
 
-	m_vncView->move(0, 0);
 	m_vncView->installEventFilter(this);
-	connect(m_vncView, &VncViewWidget::mouseAtBorder, m_toolBar, &RemoteAccessWidgetToolBar::appear);
 	connect(m_vncView, &VncViewWidget::sizeHintChanged, this, &RemoteAccessWidget::updateSize);
+	connect(m_vncView, &VncViewWidget::sizeHintChanged, this, &RemoteAccessWidget::placeView);
+	if (m_vncView->connection())
+	{
+		// после обработчика самого VncViewWidget, который меняет размер при подключении
+		connect(m_vncView->connection(), &VncConnection::stateChanged, this, &RemoteAccessWidget::updateConnectionState);
+	}
+	updateConnectionState();
 
 	showMaximized();
 	VeyonCore::platform().coreFunctions().raiseWindow(this, false);
@@ -319,6 +332,7 @@ RemoteAccessWidget::RemoteAccessWidget(const ComputerControlInterface::Pointer& 
 	updateSize();
 
 	setViewOnly(startViewOnly);
+	m_vncView->setFocus();
 }
 
 
@@ -339,62 +353,41 @@ VncView* RemoteAccessWidget::vncView() const
 
 bool RemoteAccessWidget::eventFilter(QObject* object, QEvent* event)
 {
+	if (object == m_stage)
+	{
+		if (event->type() == QEvent::Resize)
+		{
+			placeView();
+		}
+		return false;
+	}
+
+	// иначе VncViewWidget при получении фокуса сам вернул бы управление после выбора «только просмотр»
+	if (event->type() == QEvent::FocusIn && m_viewOnly)
+	{
+		return true;
+	}
+
 	if (event->type() == QEvent::KeyRelease &&
 		dynamic_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape &&
-		m_vncView->connection()->isConnected() == false)
+		(m_vncView->connection() == nullptr || m_vncView->connection()->isConnected() == false))
 	{
 		close();
 		return true;
 	}
 
-	if (object == m_vncView && event->type() == QEvent::FocusOut)
-	{
-		m_toolBar->disappear();
-	}
-
 	if (event->type() == QEvent::KeyPress && m_vncView->viewOnly())
 	{
-		const auto screens = m_vncView->computerControlInterface()->screens();
 		const auto key = static_cast<QKeyEvent*>(event)->key();
-		if (screens.size() > 1 && (key == Qt::Key_Tab || key == Qt::Key_Backtab))
+		if (key == Qt::Key_Escape && isFullScreen())
 		{
-			if (key == Qt::Key_Tab)
-			{
-				if (m_currentScreen < screens.size() - 1)
-				{
-					m_currentScreen++;
-				}
-				else
-				{
-					m_currentScreen = -1;
-				}
-			}
+			m_toolBar->leaveFullScreen();
+			return true;
+		}
 
-			if (key == Qt::Key_Backtab)
-			{
-				if (m_currentScreen == -1)
-				{
-					m_currentScreen = screens.size() - 1;
-				}
-				else if (m_currentScreen > 0)
-				{
-					m_currentScreen--;
-				}
-				else
-				{
-					m_currentScreen = -1;
-				}
-			}
-
-			if (m_currentScreen == -1)
-			{
-				m_vncView->setViewport({});
-			}
-			else
-			{
-				m_vncView->setViewport(screens[m_currentScreen].geometry);
-			}
-			Q_EMIT screenChangedInRemoteAccessWidget(m_currentScreen);
+		if (m_computerControlInterface->screens().size() > 1 && (key == Qt::Key_Tab || key == Qt::Key_Backtab))
+		{
+			m_toolBar->showNextScreen(key == Qt::Key_Tab ? 1 : -1);
 			return true;
 		}
 
@@ -406,39 +399,23 @@ bool RemoteAccessWidget::eventFilter(QObject* object, QEvent* event)
 
 
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-void RemoteAccessWidget::enterEvent(QEnterEvent* event)
-#else
-void RemoteAccessWidget::enterEvent(QEvent* event)
-#endif
+void RemoteAccessWidget::placeView()
 {
-	m_toolBar->disappear();
+	// вписываем экран по центру с сохранением пропорций; увеличивать VncViewWidget не умеет
+	const auto margin = isFullScreen() ? 0 : StageMargin;
+	const auto area = m_stage->size().shrunkBy({margin, margin, margin, margin});
+	auto size = m_vncView->effectiveFramebufferSize();
+	if (size.isEmpty())
+	{
+		size = area;
+	}
+	else if (size.width() > area.width() || size.height() > area.height())
+	{
+		size.scale(area, Qt::KeepAspectRatio);
+	}
 
-	QWidget::enterEvent(event);
-}
-
-
-
-void RemoteAccessWidget::leaveEvent(QEvent* event)
-{
-	QTimer::singleShot(AppearDelay, this, [this]() {
-		if (underMouse() == false && window()->isActiveWindow())
-		{
-			m_toolBar->appear();
-		}
-	});
-
-	QWidget::leaveEvent(event);
-}
-
-
-
-void RemoteAccessWidget::resizeEvent(QResizeEvent* event)
-{
-	m_vncView->setFixedSize(size());
-	m_toolBar->setFixedSize(width(), m_toolBar->height());
-
-	QWidget::resizeEvent(event);
+	m_vncView->setFixedSize(size);
+	m_vncView->move((m_stage->width() - size.width()) / 2, (m_stage->height() - size.height()) / 2);
 }
 
 
@@ -451,37 +428,37 @@ void RemoteAccessWidget::updateSize()
 		return;
 	}
 
-	if (!(windowState() & Qt::WindowFullScreen))
+	const QSize bars(2 * StageMargin, m_toolBar->sizeHint().height() + 2 * StageMargin);
+	auto video = m_vncView->sizeHint();
+
+	// the size hint may span multiple screens, so don't exceed the available area of the current screen
+	const auto* windowScreen = screen();
+	const auto frameExtra = frameSize() - size();
+	if (windowScreen)
 	{
-		auto newSize = m_vncView->sizeHint();
-
-		// the size hint may span multiple screens, so don't exceed the available area of the current screen
-		const auto* windowScreen = screen();
-		if (windowScreen)
+		const auto maximumVideo = windowScreen->availableGeometry().size() - frameExtra - bars;
+		if (video.width() > maximumVideo.width() || video.height() > maximumVideo.height())
 		{
-			const auto maximumSize = windowScreen->availableGeometry().size() - (frameSize() - size());
-			if (newSize.width() > maximumSize.width() || newSize.height() > maximumSize.height())
-			{
-				newSize = newSize.scaled(maximumSize, Qt::KeepAspectRatio);
-			}
+			video.scale(maximumVideo, Qt::KeepAspectRatio);
 		}
+	}
 
-		resize(newSize);
+	const auto newSize = (video + bars).expandedTo(minimumSizeHint());
+	resize(newSize);
 
-		// also keep the window within the available area of the screen, e.g. if it has been
-		// moved to the position of the master window
-		if (windowScreen)
+	// also keep the window within the available area of the screen, e.g. if it has been
+	// moved to the position of the master window
+	if (windowScreen)
+	{
+		const auto availableGeometry = windowScreen->availableGeometry();
+		QRect frame{frameGeometry().topLeft(), newSize + frameExtra};
+		frame.moveRight(qMin(frame.right(), availableGeometry.right()));
+		frame.moveBottom(qMin(frame.bottom(), availableGeometry.bottom()));
+		frame.moveLeft(qMax(frame.left(), availableGeometry.left()));
+		frame.moveTop(qMax(frame.top(), availableGeometry.top()));
+		if (frame.topLeft() != frameGeometry().topLeft())
 		{
-			const auto availableGeometry = windowScreen->availableGeometry();
-			QRect frame{frameGeometry().topLeft(), newSize + (frameSize() - size())};
-			frame.moveRight(qMin(frame.right(), availableGeometry.right()));
-			frame.moveBottom(qMin(frame.bottom(), availableGeometry.bottom()));
-			frame.moveLeft(qMax(frame.left(), availableGeometry.left()));
-			frame.moveTop(qMax(frame.top(), availableGeometry.top()));
-			if (frame.topLeft() != frameGeometry().topLeft())
-			{
-				move(frame.topLeft());
-			}
+			move(frame.topLeft());
 		}
 	}
 }
@@ -490,6 +467,7 @@ void RemoteAccessWidget::updateSize()
 
 void RemoteAccessWidget::toggleFullScreen(bool _on)
 {
+	// верхняя панель остаётся, чтобы из полноэкранного режима всегда можно было выйти
 	if (_on)
 	{
 		setWindowState(windowState() | Qt::WindowFullScreen);
@@ -504,9 +482,14 @@ void RemoteAccessWidget::toggleFullScreen(bool _on)
 
 void RemoteAccessWidget::setViewOnly(bool viewOnly)
 {
+	m_viewOnly = viewOnly;
 	m_vncView->setViewOnly(viewOnly);
-	m_toolBar->updateControls(viewOnly);
-	m_toolBar->update();
+	if (viewOnly == false)
+	{
+		m_vncView->setFocus();
+	}
+	m_toolBar->showMode(viewOnly);
+	updateRemoteAccessTitle();
 }
 
 
@@ -524,12 +507,37 @@ void RemoteAccessWidget::updateRemoteAccessTitle()
 		VeyonCore::stripDomain(m_computerControlInterface->userLoginName()) :
 		m_computerControlInterface->userFullName();
 
-	if (username.isEmpty())
+	auto title = QStringLiteral("%1 · %2").arg(m_computerControlInterface->computerName(),
+											   m_viewOnly ? QStringLiteral("Удалённый просмотр")
+														  : QStringLiteral("Удалённое управление"));
+	if (username.isEmpty() == false)
 	{
-		setWindowTitle(tr("%1 - Veyon Remote Access").arg(m_computerControlInterface->computerName()));
+		title += QStringLiteral(" · ") + username;
 	}
-	else
+	setWindowTitle(title);
+}
+
+
+
+void RemoteAccessWidget::updateConnectionState()
+{
+	const auto state = m_vncView->connection() ? m_vncView->connection()->state() : VncConnection::State::None;
+
+	QString text;
+	switch (state)
 	{
-		setWindowTitle(tr("%1 - %2 - Veyon Remote Access").arg(username, m_computerControlInterface->computerName()));
+	case VncConnection::State::Connected: text = QStringLiteral("Подключено"); break;
+	case VncConnection::State::Disconnected: text = QStringLiteral("Отключено, подключаемся снова…"); break;
+	case VncConnection::State::HostOffline: text = QStringLiteral("Компьютер не в сети"); break;
+	case VncConnection::State::HostNameResolutionFailed: text = QStringLiteral("Имя компьютера не найдено"); break;
+	case VncConnection::State::ServerNotRunning: text = QStringLiteral("Veyon на компьютере не запущен"); break;
+	case VncConnection::State::AuthenticationFailed: text = QStringLiteral("Ошибка проверки подлинности"); break;
+	case VncConnection::State::AccessControlFailed: text = QStringLiteral("Доступ запрещён"); break;
+	case VncConnection::State::ConnectionFailed: text = QStringLiteral("Не удалось подключиться"); break;
+	default: text = QStringLiteral("Подключение…"); break;
 	}
+
+	m_toolBar->showConnection(text, state == VncConnection::State::Connected ? MapTheme::Online : MapTheme::Offline);
+
+	placeView();
 }

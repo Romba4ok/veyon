@@ -3,32 +3,51 @@
 
 #pragma once
 
-#include <QDialog>
+#include <QSet>
 
-namespace Ui {
-class FileTransferDialog;
-}
+#include "CommandDialog.h"
 
 class FileTransferController;
-class FileTransferListModel;
+class QLineEdit;
+class QProgressBar;
+class QRadioButton;
 
-class FileTransferDialog : public QDialog
+class FileTransferDialog : public CommandDialog
 {
 	Q_OBJECT
 public:
-	FileTransferDialog(FileTransferController* controller, QWidget* parent);
-	~FileTransferDialog() override;
+	struct Source
+	{
+		// где открывать выбор файлов
+		QString directory;
+		std::function<void(const QString&)> rememberDirectory;
+		// готовит передачу выбранных файлов
+		std::function<FileTransferController*(const QStringList&)> prepare;
+	};
+
+	FileTransferDialog(const Source& source, VeyonMasterInterface& master, const ComputerControlInterfaceList& computers);
+
+	void addFiles(const QStringList& files);
 
 private:
-	void accept() override;
-	void reject() override;
-	void finish();
+	void showFiles();
+	bool check();
+	void start();
 
-	void updateProgress(int progress);
-	void reportError(const QString& message);
+	Source m_source;
+	FileTransferController* m_controller{nullptr};
+	QStringList m_files;
+	QSet<int> m_failed;
 
-	Ui::FileTransferDialog* ui;
-
-	FileTransferController* m_controller;
-	FileTransferListModel* m_listModel;
+	CommandList* m_list;
+	QWidget* m_options;
+	QLineEdit* m_directory;
+	QRadioButton* m_openFolder;
+	QRadioButton* m_openProgram;
+	MapTheme::CheckBox* m_overwrite;
+	QLabel* m_filesError;
+	QLabel* m_directoryError;
+	QLabel* m_transferErrors;
+	QLabel* m_state;
+	QProgressBar* m_progress;
 };

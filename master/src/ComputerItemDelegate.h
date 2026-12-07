@@ -18,9 +18,11 @@ public:
 
 	QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
 
+protected:
+	void drawFeatureIcons(QPainter* painter, const QPoint& pos, ComputerControlInterface::Pointer controlInterface) const;
+
 private:
 	void initFeaturePixmaps();
-	void drawFeatureIcons(QPainter* painter, const QPoint& pos, ComputerControlInterface::Pointer controlInterface) const;
 
 	static constexpr int OverlayIconSize = 32;
 	static constexpr int OverlayIconSpacing = 4;

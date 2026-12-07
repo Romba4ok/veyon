@@ -13,10 +13,9 @@
 #include "DesktopServicesFeaturePlugin.h"
 #include "FeatureWorkerManager.h"
 #include "ObjectManager.h"
-#include "OpenWebsiteDialog.h"
 #include "PlatformCoreFunctions.h"
 #include "PlatformUserFunctions.h"
-#include "StartAppDialog.h"
+#include "ServiceDialog.h"
 #include "VeyonConfiguration.h"
 #include "VeyonMasterInterface.h"
 #include "VeyonServerInterface.h"
@@ -98,11 +97,11 @@ bool DesktopServicesFeaturePlugin::startFeature(VeyonMasterInterface& master, co
 {
 	if (feature == m_startAppFeature)
 	{
-		executeStartAppDialog(master, computerControlInterfaces);
+		executeDialog(DesktopServiceObject::Type::Application, master, computerControlInterfaces);
 	}
 	else if (feature == m_openWebsiteFeature)
 	{
-		executeOpenWebsiteDialog(master, computerControlInterfaces);
+		executeDialog(DesktopServiceObject::Type::Website, master, computerControlInterfaces);
 	}
 	else if (m_predefinedAppsFeatures.contains(feature))
 	{
@@ -264,79 +263,58 @@ void DesktopServicesFeaturePlugin::openMenu(const QString& objectName)
 
 
 
-void DesktopServicesFeaturePlugin::executeStartAppDialog(VeyonMasterInterface& master,
-														 const ComputerControlInterfaceList& computerControlInterfaces)
+void DesktopServicesFeaturePlugin::executeDialog(DesktopServiceObject::Type type, VeyonMasterInterface& master,
+												 const ComputerControlInterfaceList& computerControlInterfaces)
 {
-	StartAppDialog startAppDialog(master.mainWindow());
+	const auto website = type == DesktopServiceObject::Type::Website;
 
-	if (startAppDialog.exec() == QDialog::Accepted)
-	{
-		startApp(startAppDialog.apps(),
-				 startAppDialog.remember() ? startAppDialog.presetName() : QString{},
-				 master, computerControlInterfaces);
-	}
-}
-
-
-
-void DesktopServicesFeaturePlugin::startApp(const QString& app, const QString& saveItemName,
-											VeyonMasterInterface& master,
-											const ComputerControlInterfaceList& computerControlInterfaces)
-{
-	controlFeature(m_startAppFeature.uid(), Operation::Start,
-				   {{argToString(Argument::Applications), app.split(QLatin1Char('\n'))}},
-				   computerControlInterfaces);
-
-	if (saveItemName.isEmpty() == false)
-	{
+	// свои пресеты — в настройках пользователя, остальные из Configurator
+	const auto edit = [this, &master, website](const std::function<void(ObjectManager<DesktopServiceObject>&)>& change) {
 		DesktopServicesConfiguration userConfig(master.userConfigurationObject());
-
-		ObjectManager<DesktopServiceObject> objectManager(userConfig.predefinedApplications());
-		objectManager.add(DesktopServiceObject(DesktopServiceObject::Type::Application,
-											   saveItemName, app));
-		userConfig.setPredefinedApplications(objectManager.objects());
+		ObjectManager<DesktopServiceObject> objectManager(website ? userConfig.predefinedWebsites()
+																  : userConfig.predefinedApplications());
+		change(objectManager);
+		if (website)
+		{
+			userConfig.setPredefinedWebsites(objectManager.objects());
+		}
+		else
+		{
+			userConfig.setPredefinedApplications(objectManager.objects());
+		}
 		userConfig.flushStore();
 
 		updateFeatures();
-	}
-}
+	};
 
+	ServiceDialog dialog(type, {
+		[this, website]() {
+			updateFeatures();
+			return website ? m_predefinedWebsites : m_predefinedApps;
+		},
+		[type, edit](const QString& name, const QString& value) {
+			edit([&](ObjectManager<DesktopServiceObject>& objects) { objects.add(DesktopServiceObject(type, name, value)); });
+		},
+		[edit](const QString& uid) {
+			edit([&](ObjectManager<DesktopServiceObject>& objects) { objects.remove(DesktopServiceObject::Uid(uid)); });
+		}}, master, computerControlInterfaces);
 
-
-void DesktopServicesFeaturePlugin::executeOpenWebsiteDialog(VeyonMasterInterface& master,
-															const ComputerControlInterfaceList& computerControlInterfaces)
-{
-	OpenWebsiteDialog openWebsiteDialog(master.mainWindow());
-
-	if (openWebsiteDialog.exec() == QDialog::Accepted)
+	if (dialog.exec() != QDialog::Accepted)
 	{
-		openWebsite(openWebsiteDialog.website(),
-					openWebsiteDialog.remember() ? openWebsiteDialog.presetName() : QString{},
-					master, computerControlInterfaces);
+		return;
 	}
-}
 
-
-
-void DesktopServicesFeaturePlugin::openWebsite(const QString& website, const QString& saveItemName,
-											   VeyonMasterInterface& master,
-											   const ComputerControlInterfaceList& computerControlInterfaces)
-{
-	controlFeature(m_openWebsiteFeature.uid(), Operation::Start,
-				   {{argToString(Argument::WebsiteUrls), website}},
-				   computerControlInterfaces);
-
-	if (saveItemName.isEmpty() == false)
+	if (website)
 	{
-		DesktopServicesConfiguration userConfig(master.userConfigurationObject());
-
-		ObjectManager<DesktopServiceObject> objectManager(userConfig.predefinedWebsites());
-		objectManager.add(DesktopServiceObject(DesktopServiceObject::Type::Website,
-											   saveItemName, website));
-		userConfig.setPredefinedWebsites(objectManager.objects());
-		userConfig.flushStore();
-
-		updateFeatures();
+		controlFeature(m_openWebsiteFeature.uid(), Operation::Start,
+					   {{argToString(Argument::WebsiteUrls), dialog.value()}},
+					   computerControlInterfaces);
+	}
+	else
+	{
+		controlFeature(m_startAppFeature.uid(), Operation::Start,
+					   {{argToString(Argument::Applications), dialog.value().split(QLatin1Char('\n'))}},
+					   computerControlInterfaces);
 	}
 }
 

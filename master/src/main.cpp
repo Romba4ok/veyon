@@ -6,6 +6,7 @@
 
 #include "DocumentationFigureCreator.h"
 #include "MainWindow.h"
+#include "MapTheme.h"
 #include "VeyonMaster.h"
 
 
@@ -17,6 +18,9 @@ int main(int argc, char** argv)
 	app.connect(&app, &QApplication::lastWindowClosed, &QApplication::quit);
 
 	VeyonCore core(&app, VeyonCore::Component::Master, QStringLiteral("Master"));
+
+	// после VeyonCore: он ставит свою палитру и стили
+	MapTheme::apply();
 
 #ifdef VEYON_DEBUG
 	if (qEnvironmentVariableIsSet("VEYON_MASTER_CREATE_DOC_FIGURES"))
