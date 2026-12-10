@@ -781,6 +781,15 @@ public:
 			{
 				buttons->setAttribute(Qt::WA_StyledBackground);
 			}
+			// без пояснения текст и есть всё сообщение: длинный набираем обычным шрифтом, а не заголовком
+			const auto box = static_cast<QMessageBox*>(dialog);
+			const auto label = dialog->findChild<QLabel*>(QStringLiteral("qt_msgbox_label"));
+			if (label && box->informativeText().isEmpty() && box->text().size() > 80)
+			{
+				label->setProperty("long", true);
+				label->style()->unpolish(label);
+				label->style()->polish(label);
+			}
 			dialog->adjustSize();
 			return false;
 		}
@@ -981,6 +990,7 @@ QLabel { background: transparent; color: @TextPrimary; font-size: 15px; }
 #confirmationDialog QPushButton { min-width: 96px; }
 #confirmationDialog QFrame#confirmationFooter { background: @Surface; border: none; border-top: 1px solid @Border; }
 QMessageBox QLabel#qt_msgbox_label { font-family: Manrope; font-size: 19px; font-weight: 800; padding: 6px 8px; }
+QMessageBox QLabel#qt_msgbox_label[long="true"] { font-family: Inter; font-size: 15px; font-weight: 400; }
 QMessageBox QLabel#qt_msgbox_informativelabel { color: @TextSecondary; font-size: 15px; padding: 0 8px; }
 QInputDialog QLabel { font-size: 15px; font-weight: 600; padding: 4px 0; }
 QInputDialog QDialogButtonBox { border-top: 1px solid @Border; padding-top: 8px; }
