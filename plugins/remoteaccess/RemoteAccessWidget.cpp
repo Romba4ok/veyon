@@ -202,6 +202,7 @@ void RemoteAccessWidgetToolBar::showMode(bool viewOnly)
 	if (m_controlButton)
 	{
 		m_controlButton->setText(viewOnly ? QStringLiteral("  Взять управление") : QStringLiteral("  Вернуться к просмотру"));
+		MapTheme::setPicture(m_controlButton, viewOnly ? Icon::Cursor : Icon::Eye);
 	}
 }
 

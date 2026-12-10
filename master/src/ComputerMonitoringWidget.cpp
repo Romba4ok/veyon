@@ -242,7 +242,7 @@ void ComputerMonitoringWidget::populateFeatureMenu(const ComputerControlInterfac
 		if (feature.displayNameActive().isEmpty() == false &&
 			isFeatureOrRelatedFeatureActive(computerControlInterfaces, feature.uid()))
 		{
-			addFeatureToMenu(feature, feature.displayNameActive());
+			addFeatureToMenu(feature, CommandBar::activeTitle(feature));
 		}
 		else
 		{

@@ -310,6 +310,14 @@ void MasterShell::showSection(Section section)
 		MapTheme::reveal(m_pages->currentWidget());
 	}
 	m_navigation->button(section)->setChecked(true);
+	// щелчок по неактивному разделу не переносит фокус, и рамка оставалась на прежнем пункте
+	for (auto button : m_navigation->buttons())
+	{
+		if (button != m_navigation->button(section) && button->hasFocus())
+		{
+			button->clearFocus();
+		}
+	}
 	m_map->setActive(section == MapSection);
 	if (section == ComputersSection)
 	{

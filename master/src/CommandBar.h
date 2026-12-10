@@ -43,6 +43,8 @@ public:
 	// окно просмотра одного ПК: без выбора, состояние берётся у самого соединения
 	void setSingleComputer(const ComputerControlInterface::Pointer& computer, const QString& caption);
 	static QIcon iconForFeature(const Feature& feature);
+	// название пункта, который завершает идущий режим
+	static QString activeTitle(const Feature& feature);
 	// ещё одна кнопка после групп
 	void addButton(QPushButton* button);
 

@@ -33,6 +33,8 @@
 // преподаватель повторяет команду раз в HeartbeatMs; без неё ученический ПК сам выходит из режима
 static constexpr int ExamHeartbeatMs = 10 * 1000;
 static constexpr int ExamTimeoutMs = 3 * 60 * 1000;
+static constexpr int ExamStartGraceSeconds = 20;
+static constexpr int ExamNamesShown = 5;
 
 
 static Feature labFeature(const QString& name, const char* uid, const QString& title,
@@ -210,21 +212,62 @@ void LabPlugin::startExam(VeyonMasterInterface& master, const ComputerControlInt
 	online->setObjectName(QStringLiteral("examOnline"));
 	online->setProperty("kind", QStringLiteral("subheading"));
 	status->body()->addWidget(online);
+	// где режим действительно открылся, сообщает сам ПК: без lab.dll команда молча пропадает
+	auto opened = new QLabel;
+	opened->setObjectName(QStringLiteral("examOpened"));
+	status->body()->addWidget(opened);
+	auto missing = new QLabel;
+	missing->setObjectName(QStringLiteral("examMissing"));
+	missing->setProperty("kind", QStringLiteral("error"));
+	missing->setTextFormat(Qt::PlainText);
+	missing->setWordWrap(true);
+	missing->hide();
+	status->body()->addWidget(missing);
 	auto hide = new QLabel(QStringLiteral("Окно можно скрыть, экзамен продолжится. Не закрывайте Veyon Master, пока идёт запись."));
 	hide->setProperty("kind", QStringLiteral("muted"));
 	hide->setWordWrap(true);
 	status->body()->addWidget(hide);
 	auto since = QDateTime::currentDateTime();
-	auto refresh = [clock, online, since, computers]() {
+	auto refresh = [status, clock, online, opened, missing, since, computers, feature = m_examFeature.uid()]() {
 		const auto seconds = since.secsTo(QDateTime::currentDateTime());
 		clock->setText(QStringLiteral("%1:%2:%3").arg(seconds / 3600, 2, 10, QLatin1Char('0'))
 						   .arg(seconds / 60 % 60, 2, 10, QLatin1Char('0')).arg(seconds % 60, 2, 10, QLatin1Char('0')));
 		int connected = 0;
+		int active = 0;
+		QStringList failed;
 		for (const auto& computer : computers)
 		{
-			connected += computer->state() == ComputerControlInterface::State::Connected;
+			if (computer->state() != ComputerControlInterface::State::Connected)
+			{
+				continue;
+			}
+			++connected;
+			if (computer->activeFeatures().contains(feature))
+			{
+				++active;
+			}
+			else
+			{
+				failed.append(computer->computerName());
+			}
 		}
 		online->setText(QStringLiteral("На связи: %1 из %2").arg(connected).arg(computers.size()));
+		opened->setText(QStringLiteral("Режим экзамена открыт: %1 из %2").arg(active).arg(computers.size()));
+
+		// первые секунды ПК ещё запускают режим
+		const auto warn = seconds >= ExamStartGraceSeconds && failed.isEmpty() == false;
+		if (warn)
+		{
+			const auto more = failed.size() - ExamNamesShown;
+			missing->setText(QStringLiteral("Экзамен не открылся: %1%2. Проверьте, что там вошёл ученик и установлен lab.dll.")
+								 .arg(failed.mid(0, ExamNamesShown).join(QStringLiteral(", ")),
+									  more > 0 ? QStringLiteral(" и ещё %1").arg(more) : QString()));
+		}
+		if (missing->isHidden() == warn)
+		{
+			missing->setVisible(warn);
+			status->adjustSize();
+		}
 	};
 	auto tick = new QTimer(status);
 	connect(tick, &QTimer::timeout, status, refresh);

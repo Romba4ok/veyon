@@ -115,8 +115,14 @@ public:
 		p->setFont(MapTheme::headingFont(option.font, 16));
 		p->setPen(MapTheme::TextPrimary);
 		const QRectF title(body.left() + 14, top, body.width() - 28, 24);
+		// «Имя - ПК», не вмещающееся в карточку, обрезалось посередине: тогда важнее имя компьютера
+		auto caption = index.data(Qt::DisplayRole).toString();
+		if (p->fontMetrics().horizontalAdvance(caption) > title.width())
+		{
+			caption = controlInterface->computerName();
+		}
 		p->drawText(title, Qt::AlignLeft | Qt::AlignVCenter,
-					p->fontMetrics().elidedText(index.data(Qt::DisplayRole).toString(), Qt::ElideMiddle, int(title.width())));
+					p->fontMetrics().elidedText(caption, Qt::ElideRight, int(title.width())));
 
 		auto font = option.font;
 		font.setPixelSize(13);

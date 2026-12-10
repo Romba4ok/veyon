@@ -315,7 +315,7 @@ void CommandBar::refresh()
 				available = available || isAvailable(item, online);
 				if (item.displayNameActive().isEmpty() == false && isActive(item))
 				{
-					running.append(item.displayNameActive());
+					running.append(activeTitle(item));
 				}
 			}
 		}
@@ -334,6 +334,14 @@ void CommandBar::refresh()
 		group->setToolTip(running.join(QStringLiteral(", ")));
 	}
 	m_commands->reflow();
+}
+
+
+
+QString CommandBar::activeTitle(const Feature& feature)
+{
+	// в переводе Veyon «Stop demo» стало «Оставить демонстрацию», а translations/ правится через Transifex
+	return feature.name() == QStringLiteral("Demo") ? QStringLiteral("Остановить демонстрацию") : feature.displayNameActive();
 }
 
 
@@ -572,7 +580,7 @@ QAction* CommandBar::addFeature(QMenu* menu, const Feature& item)
 		return sub->menuAction();
 	}
 
-	auto action = menu->addAction(featureIcon(item), active ? item.displayNameActive() : item.displayName(),
+	auto action = menu->addAction(featureIcon(item), active ? activeTitle(item) : item.displayName(),
 								  this, [this, item]() { m_source.run(item); });
 	action->setToolTip(item.description());
 	action->setObjectName(item.name());
