@@ -1679,6 +1679,9 @@ int main(int argc, char** argv)
 		qputenv("QT_ENABLE_HIGHDPI_SCALING", "0");
 	}
 	VeyonCore::setupApplicationParameters();
+	// своя ветка реестра: каталог и ключи этого ПК проверка видеть не должна — BuiltinDirectory
+	// перечитывает реестр и подменил бы тестовые компьютеры настоящими
+	QCoreApplication::setApplicationName(QStringLiteral("VeyonMapCheck"));
 	QApplication app(argc, argv);
 	app.setAttribute(Qt::AA_DontUseNativeDialogs, demo == false);
 
@@ -1738,6 +1741,19 @@ int main(int argc, char** argv)
 
 	MapTheme::apply();
 	VeyonMaster master(&core);
+	// предохранитель: проверка шлёт команды, поэтому настоящих адресов в каталоге быть не может
+	const auto catalog = VeyonCore::config().value(QStringLiteral("NetworkObjects"), QStringLiteral("BuiltinDirectory"),
+												   QVariant()).toJsonArray();
+	for (const auto& object : catalog)
+	{
+		const auto host = object.toObject()[QStringLiteral("HostAddress")].toString();
+		if (host.isEmpty() == false && host.startsWith(QStringLiteral("192.0.2.")) == false &&
+			host.startsWith(QStringLiteral("127.0.0.1")) == false)
+		{
+			std::printf("FAIL  в каталоге посторонний компьютер, проверка остановлена\n");
+			return 3;
+		}
+	}
 	auto window = qobject_cast<MainWindow*>(master.mainWindow());
 	window->setAttribute(Qt::WA_DontShowOnScreen, demo == false);
 	if (viewer)
