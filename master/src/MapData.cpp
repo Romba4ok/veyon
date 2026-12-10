@@ -279,7 +279,26 @@ QString MapData::stateText(ComputerControlInterface::State state)
 	case ComputerControlInterface::State::AccessControlFailed: return QStringLiteral("Доступ запрещён");
 	case ComputerControlInterface::State::AuthenticationFailed: return QStringLiteral("Ошибка входа");
 	case ComputerControlInterface::State::ServerNotRunning: return QStringLiteral("Veyon не запущен");
+	case ComputerControlInterface::State::HostNameResolutionFailed: return QStringLiteral("Имя не найдено");
+	case ComputerControlInterface::State::ConnectionFailed: return QStringLiteral("Ошибка подключения");
 	default: return QStringLiteral("Не в сети");
+	}
+}
+
+
+
+QString MapData::stateKind(ComputerControlInterface::State state)
+{
+	switch (state)
+	{
+	case ComputerControlInterface::State::Connected: return QStringLiteral("online");
+	case ComputerControlInterface::State::Connecting: return QStringLiteral("waiting");
+	case ComputerControlInterface::State::AccessControlFailed:
+	case ComputerControlInterface::State::AuthenticationFailed:
+	case ComputerControlInterface::State::ServerNotRunning:
+	case ComputerControlInterface::State::HostNameResolutionFailed:
+	case ComputerControlInterface::State::ConnectionFailed: return QStringLiteral("failed");
+	default: return QStringLiteral("offline");
 	}
 }
 

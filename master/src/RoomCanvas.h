@@ -66,6 +66,7 @@ protected:
 	void mouseReleaseEvent(QMouseEvent* event) override;
 	void mouseDoubleClickEvent(QMouseEvent* event) override;
 	void keyPressEvent(QKeyEvent* event) override;
+	void leaveEvent(QEvent* event) override;
 	void resizeEvent(QResizeEvent* event) override;
 	void dragEnterEvent(QDragEnterEvent* event) override;
 	void dragMoveEvent(QDragMoveEvent* event) override;
@@ -98,4 +99,6 @@ private:
 	int m_desk = -1;
 	bool m_dragging = false;
 	QPointF m_dragOffset;
+	QUuid m_hover;
+	QHash<QUuid, double> m_lift;
 };

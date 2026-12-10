@@ -11,6 +11,21 @@
 #include "ExamGuard.h"
 #include "Recorder.h"
 
+// политика Edge: всё закрыто, открыт только узел экзамена (с «www.» и без)
+static bool policyOk()
+{
+	const auto contains = [](const ExamGuard::PolicyValues& values, const QString& key, const QVariant& value) {
+		return values.contains(qMakePair(key, value));
+	};
+	const auto plain = ExamGuard::policyValues(QUrl(QStringLiteral("https://exam.example.com/test?id=1")));
+	const auto www = ExamGuard::policyValues(QUrl(QStringLiteral("https://www.example.com")));
+	return contains(plain, QStringLiteral("URLBlocklist/1"), QStringLiteral("*")) &&
+		   contains(plain, QStringLiteral("URLAllowlist/1"), QStringLiteral("exam.example.com")) &&
+		   contains(www, QStringLiteral("URLAllowlist/1"), QStringLiteral("www.example.com")) &&
+		   contains(www, QStringLiteral("URLAllowlist/2"), QStringLiteral("example.com")) &&
+		   contains(plain, QStringLiteral("DeveloperToolsAvailability"), 2);
+}
+
 static bool keysOk()
 {
 	const auto blocked = ExamGuard::isBlockedKey;
@@ -29,7 +44,8 @@ static bool keysOk()
 		   blocked('E', true, true) == false &&			// AltGr
 		   ExamGuard::isAllowedUrl(QUrl(QStringLiteral("https://example.com/test"))) &&
 		   ExamGuard::isAllowedUrl(QUrl(QStringLiteral("file:///C:/Windows"))) == false &&
-		   ExamGuard::isAllowedUrl(QUrl(QStringLiteral("--no-sandbox"))) == false;
+		   ExamGuard::isAllowedUrl(QUrl(QStringLiteral("--no-sandbox"))) == false &&
+		   policyOk();
 }
 
 int main(int argc, char** argv)

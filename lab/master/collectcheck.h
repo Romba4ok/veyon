@@ -188,6 +188,10 @@ static int checkCollect(VeyonMaster& master, MainWindow* window, const QString& 
 	check(dialog->focusWidget() && dialog->focusWidget()->objectName().startsWith(QStringLiteral("source")),
 		  "фокус сразу на выбранной папке");
 	find<QLineEdit>(dialog, "destination")->setText(QDir::toNativeSeparators(destination));
+	check(!find<QComboBox>(dialog, "collectLayout")->isVisibleTo(dialog) &&
+		  !find<QLabel>(dialog, "preview")->isVisibleTo(dialog), "организация и предпросмотр изначально свёрнуты");
+	click(dialog, "collectOrganization");
+	click(dialog, "collectPreview");
 	wait(500);
 	check(run->isEnabled() && run->text() == QStringLiteral("Собрать файлы с 2 ПК"), "в кнопке число доступных ПК");
 	check(find<QLabel>(dialog, "target")->text().contains(QStringLiteral("доступно: 2 · недоступно: 1")), "видно, сколько ПК доступно");

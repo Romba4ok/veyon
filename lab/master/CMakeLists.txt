@@ -25,7 +25,8 @@ file(GLOB MASTER_SOURCES ${SOURCE}/master/src/*.cpp ${SOURCE}/master/src/*.h)
 list(FILTER MASTER_SOURCES EXCLUDE REGEX "/main\\.cpp$")
 
 # всё, кроме main(), в библиотеке: её же использует проверочная программа
-add_library(master-ui STATIC ${MASTER_SOURCES} ${SOURCE}/master/resources/master.qrc)
+add_library(master-ui STATIC ${MASTER_SOURCES} ${SOURCE}/master/resources/master.qrc
+	${SOURCE}/master/resources/fonts.qrc)
 target_include_directories(master-ui PUBLIC ${CMAKE_CURRENT_BINARY_DIR} ${SOURCE}/master/src ${SOURCE}/core/src ${QCA_INCLUDE_DIR})
 target_link_libraries(master-ui PUBLIC Qt6::Concurrent Qt6::Network Qt6::Widgets ${VEYON_DIR}/veyon-core.dll)
 
@@ -49,10 +50,15 @@ target_link_libraries(remoteaccess PRIVATE Qt6::Network Qt6::Widgets ${VEYON_DIR
 
 # плагины с окнами команд: те же исходники, что в их CMakeLists.txt, плюс общий вид окна
 set(DIALOG ${SOURCE}/master/src/CommandDialog.cpp ${SOURCE}/master/src/CommandDialog.h ${SOURCE}/master/src/MapTheme.cpp)
-foreach(PLUGIN desktopservices textmessage filetransfer)
+foreach(PLUGIN desktopservices textmessage filetransfer powercontrol)
 	file(GLOB PLUGIN_SOURCES ${SOURCE}/plugins/${PLUGIN}/*.cpp ${SOURCE}/plugins/${PLUGIN}/*.h
 		${SOURCE}/plugins/${PLUGIN}/*.qrc)
-	add_library(${PLUGIN} MODULE ${PLUGIN_SOURCES} ${DIALOG} ${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp)
+	add_library(${PLUGIN} MODULE ${PLUGIN_SOURCES} ${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp)
+	if(PLUGIN STREQUAL "powercontrol")
+		target_sources(${PLUGIN} PRIVATE ${SOURCE}/master/src/MapTheme.cpp)
+	else()
+		target_sources(${PLUGIN} PRIVATE ${DIALOG})
+	endif()
 	set_target_properties(${PLUGIN} PROPERTIES PREFIX "")
 	target_include_directories(${PLUGIN} PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${SOURCE}/plugins/${PLUGIN}
 		${SOURCE}/master/src ${SOURCE}/core/src ${QCA_INCLUDE_DIR})

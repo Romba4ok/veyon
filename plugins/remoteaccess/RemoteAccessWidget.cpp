@@ -3,6 +3,7 @@
 
 #include <QActionGroup>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMenu>
@@ -19,6 +20,7 @@
 #include "Screenshot.h"
 #include "VeyonConfiguration.h"
 #include "VeyonConnection.h"
+#include "VncConnection.h"
 #include "VeyonMasterInterface.h"
 #include "VncViewWidget.h"
 
@@ -29,13 +31,16 @@ using MapTheme::Icon;
 namespace
 {
 
+// только в памяти: на диск не пишется и забывается при закрытии Master
+QString adminPassword;
+
 void applyTheme(QWidget* widget, const QString& extra)
 {
 	auto font = widget->font();
 	font.setFamilies({QStringLiteral("Inter"), QStringLiteral("Segoe UI")});
 	widget->setFont(font);
 	widget->setPalette(MapTheme::palette());
-	widget->setStyleSheet(MapTheme::styleSheet() + extra);
+	widget->setStyleSheet(MapTheme::styleSheet() + MapTheme::resolve(extra));
 }
 
 
@@ -67,7 +72,10 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
 	layout->setSpacing(8);
 
 	auto computerIcon = new QLabel;
-	computerIcon->setPixmap(MapTheme::icon(Icon::Monitor).pixmap(32, 32));
+	computerIcon->setObjectName(QStringLiteral("remoteComputer"));
+	computerIcon->setAlignment(Qt::AlignCenter);
+	computerIcon->setFixedSize(40, 40);
+	computerIcon->setPixmap(MapTheme::icon(Icon::Monitor, MapTheme::PrimaryText).pixmap(24, 24));
 	layout->addWidget(computerIcon);
 
 	const auto computerControlInterface = parent->computerControlInterface();
@@ -75,17 +83,20 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
 	auto name = new QLabel(computerControlInterface->computerName());
 	name->setObjectName(QStringLiteral("remoteName"));
 	name->setToolTip(computerControlInterface->computer().location());
-	layout->addWidget(name);
-
-	const auto addDivider = [layout]() {
-		auto divider = new QFrame;
-		divider->setProperty("kind", QStringLiteral("divider"));
-		divider->setFixedSize(1, 32);
-		layout->addSpacing(8);
-		layout->addWidget(divider);
-		layout->addSpacing(8);
-	};
-	addDivider();
+	auto identity = new QVBoxLayout;
+	identity->setSpacing(0);
+	identity->addWidget(name);
+	m_statusDot = new QLabel(QStringLiteral("●"));
+	m_statusText = new QLabel;
+	m_statusText->setObjectName(QStringLiteral("connectionState"));
+	auto connection = new QHBoxLayout;
+	connection->setSpacing(4);
+	connection->addWidget(m_statusDot);
+	connection->addWidget(m_statusText);
+	connection->addStretch();
+	identity->addLayout(connection);
+	layout->addLayout(identity);
+	layout->addSpacing(8);
 
 	m_modeBadge = new QFrame;
 	m_modeBadge->setObjectName(QStringLiteral("modeBadge"));
@@ -98,13 +109,6 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
 	badge->addWidget(m_modeIcon);
 	badge->addWidget(m_modeText);
 	layout->addWidget(m_modeBadge);
-	addDivider();
-
-	m_statusDot = new QLabel(QStringLiteral("●"));
-	m_statusText = new QLabel;
-	m_statusText->setObjectName(QStringLiteral("connectionState"));
-	layout->addWidget(m_statusDot);
-	layout->addWidget(m_statusText);
 	layout->addStretch();
 
 	auto vncView = parent->vncView();
@@ -144,25 +148,34 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
 	{
 		shortcutMenu->addAction(QLatin1String(title), this, [vncView, shortcut = shortcut]() { vncView->sendShortcut(shortcut); });
 	}
+	auto passwordMenu = toolsMenu->addMenu(MapTheme::icon(Icon::Keyboard), QStringLiteral("Пароль админа"));
+	m_password = passwordMenu->menuAction();
+	m_password->setObjectName(QStringLiteral("adminPassword"));
+	passwordMenu->addAction(QStringLiteral("Ввести в окно на ПК"), this, &RemoteAccessWidgetToolBar::typeAdminPassword);
+	passwordMenu->addAction(QStringLiteral("Забыть пароль"), this, []() { adminPassword.clear(); });
 	tools->setMenu(toolsMenu);
 	layout->addWidget(tools);
 
 	if (showViewOnlyToggleButton)
 	{
-		m_controlButton = setup(new QPushButton(QStringLiteral("Взять управление")), "takeControl", Icon::Cursor);
+		auto take = new QPushButton(QStringLiteral("Взять управление"));
+		take->setProperty("kind", QStringLiteral("primary"));
+		m_controlButton = setup(take, "takeControl", Icon::Cursor);
 		connect(m_controlButton, &QPushButton::clicked, parent, [parent]() { parent->setViewOnly(parent->isViewOnly() == false); });
 		layout->addWidget(m_controlButton);
 	}
 
 	applyTheme(this, QStringLiteral(
-		"#remoteHeader { background: #FFFFFF; border: none; border-bottom: 1px solid #E2E4E9; }"
-		"#remoteName { font-size: 18px; font-weight: 700; }"
+		"#remoteHeader { background: @Surface; border: none; border-bottom: 1px solid @Border; }"
+		"#remoteName { font-family: Manrope; font-size: 19px; font-weight: 800; }"
+		"#remoteComputer { background: @PrimaryLight; border-radius: 10px; }"
+		"#connectionState { font-size: 13px; color: @TextSecondary; }"
 		"#remoteHeader QMenu { font-size: 15px; }"
-		"#remoteHeader QPushButton#takeControl { border: 2px solid #FF7900; padding: 7px 13px; }"
-		"#modeBadge { background: #FFF0E3; border: none; border-radius: 8px; }"
-		"#modeBadge QLabel { color: #C2410C; font-weight: 600; background: transparent; }"
-		"#modeBadge[control=\"true\"] { background: #FF7900; }"
-		"#modeBadge[control=\"true\"] QLabel { color: #111318; }"));
+		"#modeBadge { background: @Neutral; border-radius: 8px; }"
+		"#modeBadge QLabel { color: @TextPrimary; font-weight: 600; background: transparent; }"
+		"#remoteHeader QPushButton[kind=\"primary\"]:focus { border-color: @Primary; }"
+		"#modeBadge[control=\"true\"] { background: @PrimaryLight; border-left: 3px solid @ActionFill; }"
+		"#modeBadge[control=\"true\"] QLabel { color: @PrimaryText; }"));
 
 	updateScreens();
 	connect(computerControlInterface.data(), &ComputerControlInterface::screensChanged,
@@ -175,7 +188,7 @@ void RemoteAccessWidgetToolBar::showMode(bool viewOnly)
 {
 	m_modeText->setText(viewOnly ? QStringLiteral("Только просмотр") : QStringLiteral("Управление"));
 	m_modeIcon->setPixmap(MapTheme::icon(viewOnly ? Icon::Eye : Icon::Cursor,
-										 viewOnly ? MapTheme::AccentDark : MapTheme::Text).pixmap(20, 20));
+										 viewOnly ? MapTheme::TextPrimary : MapTheme::PrimaryText).pixmap(20, 20));
 	m_modeBadge->setProperty("control", viewOnly == false);
 	for (QWidget* widget : {static_cast<QWidget*>(m_modeBadge), static_cast<QWidget*>(m_modeText)})
 	{
@@ -184,10 +197,38 @@ void RemoteAccessWidgetToolBar::showMode(bool viewOnly)
 	}
 
 	m_shortcuts->setVisible(viewOnly == false);
+	m_password->setVisible(viewOnly == false);
 
 	if (m_controlButton)
 	{
 		m_controlButton->setText(viewOnly ? QStringLiteral("  Взять управление") : QStringLiteral("  Вернуться к просмотру"));
+	}
+}
+
+
+
+void RemoteAccessWidgetToolBar::typeAdminPassword()
+{
+	if (adminPassword.isEmpty())
+	{
+		adminPassword = QInputDialog::getText(this, QStringLiteral("Пароль админа"),
+											  QStringLiteral("Пароль админа ученических ПК (запомнится до закрытия Veyon):"),
+											  QLineEdit::Password);
+	}
+
+	const auto connection = m_parent->vncView()->connection();
+	if (connection == nullptr)
+	{
+		return;
+	}
+
+	// Enter не нажимаем: преподаватель сначала видит, что пароль попал в нужное поле
+	for (const auto character : std::as_const(adminPassword))
+	{
+		const VncConnection::KeyCode code = character.unicode();
+		const auto key = code <= 0xFF ? code : 0x01000000 | code;
+		connection->keyEvent(key, true);
+		connection->keyEvent(key, false);
 	}
 }
 
@@ -285,10 +326,12 @@ RemoteAccessWidget::RemoteAccessWidget(const ComputerControlInterface::Pointer& 
 	m_toolBar(new RemoteAccessWidgetToolBar(this, showViewOnlyToggleButton))
 {
 	setObjectName(QStringLiteral("remoteAccessWindow"));
+	// Veyon Master добавляет под панель окна свою панель команд: ему нужен этот ПК
+	setProperty("computerControlInterface", QVariant::fromValue(computerControlInterface));
 
 	m_stage->setObjectName(QStringLiteral("remoteStage"));
 	m_stage->setAttribute(Qt::WA_StyledBackground);
-	m_stage->setStyleSheet(QStringLiteral("#remoteStage { background: #E8EAEF; }"));
+	m_stage->setStyleSheet(MapTheme::resolve(QStringLiteral("#remoteStage { background: @TextPrimary; }")));
 	m_stage->installEventFilter(this);
 
 	auto layout = new QVBoxLayout(this);
@@ -311,7 +354,7 @@ RemoteAccessWidget::RemoteAccessWidget(const ComputerControlInterface::Pointer& 
 
 	connect(m_computerControlInterface.data(), &ComputerControlInterface::userChanged, this, &RemoteAccessWidget::updateRemoteAccessTitle);
 
-	setWindowIcon(MapTheme::icon(Icon::Monitor, MapTheme::Accent));
+	setWindowIcon(MapTheme::icon(Icon::Monitor, MapTheme::Primary));
 	setAttribute(Qt::WA_DeleteOnClose, true);
 
 	m_vncView->installEventFilter(this);
@@ -428,7 +471,7 @@ void RemoteAccessWidget::updateSize()
 		return;
 	}
 
-	const QSize bars(2 * StageMargin, m_toolBar->sizeHint().height() + 2 * StageMargin);
+	const QSize bars(2 * StageMargin, m_toolBar->sizeHint().height() + property("extraBarHeight").toInt() + 2 * StageMargin);
 	auto video = m_vncView->sizeHint();
 
 	// the size hint may span multiple screens, so don't exceed the available area of the current screen
@@ -537,7 +580,10 @@ void RemoteAccessWidget::updateConnectionState()
 	default: text = QStringLiteral("Подключение…"); break;
 	}
 
-	m_toolBar->showConnection(text, state == VncConnection::State::Connected ? MapTheme::Online : MapTheme::Offline);
+	m_toolBar->showConnection(text, state == VncConnection::State::Connected ? MapTheme::Success :
+								state == VncConnection::State::Connecting ? MapTheme::Warning :
+								state == VncConnection::State::HostOffline || state == VncConnection::State::Disconnected ||
+								state == VncConnection::State::None ? MapTheme::Offline : MapTheme::Error);
 
 	placeView();
 }

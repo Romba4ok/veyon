@@ -30,7 +30,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
-#include "AboutDialog.h"
+#include "MasterAboutDialog.h"
 #include "ComputerControlListModel.h"
 #include "ComputersPage.h"
 #include "Filesystem.h"
@@ -85,17 +85,22 @@ protected:
 	{
 		QPainter p(this);
 		p.setRenderHint(QPainter::Antialiasing);
-		p.setPen(MapTheme::Text);
+		p.setPen(isEnabled() ? MapTheme::TextPrimary : MapTheme::Disabled);
 		p.drawText(rect(), Qt::AlignLeft | Qt::AlignVCenter, text());
 
-		const QRectF track(width() - 52, (height() - 28) / 2.0, 50, 28);
-		p.setPen(hasFocus() ? QPen(MapTheme::AccentDark, 2) : QPen(Qt::NoPen));
-		p.setBrush(isChecked() ? MapTheme::Accent : MapTheme::Offline);
-		p.drawRoundedRect(track, 14, 14);
+		const QRectF track(width() - 46, (height() - 24) / 2.0, 44, 24);
+		p.setPen(hasFocus() ? QPen(MapTheme::PrimaryText, 2) : QPen(Qt::NoPen));
+		m_knob = m_knob < 0 ? isChecked() : m_knob;
+		const auto on = MapTheme::ease(m_knob, isChecked(), this);
+		p.setBrush(isEnabled() == false ? MapTheme::BorderStrong : isChecked() ? MapTheme::PrimaryPressed : MapTheme::Offline);
+		p.drawRoundedRect(track, 12, 12);
 		p.setPen(Qt::NoPen);
-		p.setBrush(Qt::white);
-		p.drawEllipse(QPointF(isChecked() ? track.right() - 14 : track.left() + 14, track.center().y()), 11, 11);
+		p.setBrush(MapTheme::Surface);
+		p.drawEllipse(QPointF(track.left() + 12 + (track.width() - 24) * on, track.center().y()), 9, 9);
 	}
+
+private:
+	double m_knob = -1;
 };
 
 
@@ -128,19 +133,16 @@ protected:
 		p.setRenderHint(QPainter::Antialiasing);
 		if (hasFocus() || underMouse())
 		{
-			p.setPen(hasFocus() ? QPen(MapTheme::AccentDark, 2) : QPen(Qt::NoPen));
-			p.setBrush(underMouse() ? MapTheme::Canvas : QColor(Qt::white));
-			p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 8, 8);
+			p.setPen(hasFocus() ? QPen(MapTheme::PrimaryPressed, 2) : QPen(Qt::NoPen));
+			p.setBrush(underMouse() ? MapTheme::Neutral : MapTheme::Surface);
+			p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 16, 16);
 		}
-		MapTheme::paintIcon(p, m_icon, {8, (height() - 24) / 2.0, 24, 24}, MapTheme::Text);
-		auto font = this->font();
-		font.setPixelSize(18);
-		font.setBold(true);
-		p.setFont(font);
-		p.setPen(MapTheme::Text);
+		MapTheme::paintIcon(p, m_icon, {8, (height() - 24) / 2.0, 24, 24}, MapTheme::TextSecondary);
+		p.setFont(MapTheme::headingFont(this->font(), 18));
+		p.setPen(MapTheme::TextPrimary);
 		p.drawText(rect().adjusted(40, 0, -40, 0), Qt::AlignLeft | Qt::AlignVCenter, text());
 		MapTheme::paintIcon(p, isChecked() ? Icon::ChevronDown : Icon::ChevronRight,
-							{width() - 34.0, (height() - 24) / 2.0, 24, 24}, MapTheme::Text);
+							{width() - 34.0, (height() - 24) / 2.0, 24, 24}, MapTheme::TextSecondary);
 	}
 
 private:
@@ -270,7 +272,6 @@ SettingsPage::SettingsPage(MapData& data, MapWidget& map, QWidget* controls, QWi
 {
 	setObjectName(QStringLiteral("settingsPage"));
 	setAttribute(Qt::WA_StyledBackground);
-	setStyleSheet(QStringLiteral("#settingsPage { background: #FFFFFF; }"));
 
 	auto layout = new QVBoxLayout(this);
 	layout->setContentsMargins(24, 24, 8, 0);
@@ -685,7 +686,22 @@ void SettingsPage::importComputers()
 	}
 
 	reloadComputers();
-	QMessageBox::information(this, title, QStringLiteral("Добавлено компьютеров: %1").arg(comparison.fresh.size()));
+
+	// код 0 от veyon-cli ещё не значит, что компьютеры в списке: сверяем с тем, что Veyon записал
+	VeyonCore::config().reloadFromStore();
+	const auto after = ComputerCsv::compare(
+		parsed.rows,
+		VeyonCore::config().value(QStringLiteral("NetworkObjects"), QStringLiteral("BuiltinDirectory"), QVariant()).toJsonArray());
+	const auto added = comparison.fresh.size() - after.fresh.size();
+	if (added <= 0)
+	{
+		QMessageBox::warning(this, title, QStringLiteral("Veyon завершил импорт без ошибок, но новых компьютеров в списке нет. "
+														  "Список не изменён."));
+		return;
+	}
+	QMessageBox::information(this, title, after.fresh.isEmpty()
+		? QStringLiteral("Добавлено компьютеров: %1").arg(added)
+		: QStringLiteral("Добавлено компьютеров: %1 из %2. Остальные Veyon не записал.").arg(added).arg(comparison.fresh.size()));
 }
 
 
@@ -718,8 +734,10 @@ QWidget* SettingsPage::createPlans()
 														   QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
 														   QStringLiteral("Схемы Veyon (*.veyonmap)"));
 			if (path.isEmpty() ||
-				QMessageBox::question(this, title, QStringLiteral("Заменить все схемы этажей и расстановки на этом компьютере?\n"
-																  "Копия нынешних сохранится в папке FloorPlans.")) != QMessageBox::Yes)
+				MapTheme::confirmDestructive(this, title,
+					QStringLiteral("Заменить все схемы этажей и расстановки на этом компьютере?\n"
+								   "Копия нынешних сохранится в папке FloorPlans."),
+					QStringLiteral("Заменить схемы")) == false)
 			{
 				return;
 			}
@@ -826,6 +844,7 @@ QWidget* SettingsPage::createRecordings()
 	m_recordingsAge->setCurrentIndex(1);
 	m_recordingsAge->setMinimumWidth(210);
 	auto remove = button(QStringLiteral("Удалить…"), "deleteRecordings");
+	remove->setProperty("kind", QStringLiteral("danger"));
 	remove->setMinimumWidth(130);
 	row->addWidget(new QLabel(QStringLiteral("Удалить старые записи")), 1);
 	row->addWidget(m_recordingsAge);
@@ -881,9 +900,9 @@ void SettingsPage::deleteOldRecordings()
 	{
 		size += folderSize(folder);
 	}
-	if (QMessageBox::question(this, title, QStringLiteral("Переместить в корзину записи старше %1 дней: %2 (%3)?")
-										  .arg(days).arg(old.size()).arg(sizeText(size)),
-							  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+	if (MapTheme::confirmDestructive(this, title,
+		QStringLiteral("Переместить в корзину записи старше %1 дней: %2 (%3)?").arg(days).arg(old.size()).arg(sizeText(size)),
+		QStringLiteral("Переместить в корзину")) == false)
 	{
 		return;
 	}
@@ -993,7 +1012,7 @@ QWidget* SettingsPage::createAbout()
 {
 	auto about = new SectionHeader(Icon::Info, QStringLiteral("О программе"));
 	about->setObjectName(QStringLiteral("about"));
-	connect(about, &QPushButton::clicked, this, [this]() { AboutDialog(this).exec(); });
+	connect(about, &QPushButton::clicked, this, [this]() { MasterAboutDialog(this).exec(); });
 	return about;
 }
 

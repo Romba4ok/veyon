@@ -24,6 +24,7 @@ RoomCanvas::RoomCanvas(MapData& data, bool editable, QWidget* parent) :
 	m_data(data),
 	m_editable(editable)
 {
+	setMouseTracking(true);
 	setMinimumSize(360, 270);
 	setFocusPolicy(Qt::StrongFocus);
 	setAcceptDrops(editable);
@@ -329,13 +330,13 @@ void RoomCanvas::paintWalls(QPainter& p)
 {
 	const QRectF room(toWidget({0, 0}), toWidget({FloorPlan::RoomWidth, FloorPlan::RoomHeight}));
 
-	p.setPen(QPen(QColor(0xB4, 0xB8, 0xC0), 10, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
-	p.setBrush(Qt::NoBrush);
-	p.drawRect(room);
+	p.setPen(QPen(MapTheme::BorderStrong, 10, Qt::SolidLine, Qt::SquareCap, Qt::RoundJoin));
+	p.setBrush(MapTheme::Surface);
+	p.drawRoundedRect(room, 18, 18);
 
 	if (m_editable && m_snap)
 	{
-		p.setPen(QPen(QColor(0xC9, 0xCC, 0xD2), 2));
+		p.setPen(QPen(MapTheme::Wall, 2));
 		for (double x = GridStep; x < FloorPlan::RoomWidth; x += GridStep)
 		{
 			for (double y = GridStep; y < FloorPlan::RoomHeight; y += GridStep)
@@ -353,7 +354,7 @@ void RoomCanvas::paintWalls(QPainter& p)
 	const QPointF alongWall = side % 2 == 0 ? QPointF(1, 0) : QPointF(0, 1);
 	const QPointF inward = side == 0 ? QPointF(0, 1) : side == 1 ? QPointF(-1, 0) : side == 2 ? QPointF(0, -1) : QPointF(1, 0);
 
-	p.setPen(QPen(Qt::white, 12, Qt::SolidLine, Qt::FlatCap));
+	p.setPen(QPen(MapTheme::Surface, 12, Qt::SolidLine, Qt::FlatCap));
 	p.drawLine(toWidget(hinge), toWidget(hinge + alongWall * DoorWidth));
 
 	p.setPen(QPen(MapTheme::Wall, 1.8));
@@ -374,51 +375,53 @@ void RoomCanvas::paintThumbnail(QPainter& p, const Computer& computer, const QRe
 	const auto online = m_data.state(uid) == ComputerControlInterface::State::Connected;
 
 	// имя с точкой статуса над карточкой
-	auto font = this->font();
-	font.setBold(true);
-	font.setPixelSize(qBound(11, int(card.width() / 10), 18));
+	auto font = MapTheme::headingFont(this->font(), qBound(11, int(card.width() / 10), 18));
 	p.setFont(font);
 	const auto name = p.fontMetrics().elidedText(computer.displayName(), Qt::ElideRight, int(card.width()));
 	const auto textWidth = p.fontMetrics().horizontalAdvance(name);
 	const QRectF label(card.center().x() - textWidth / 2.0 + 8, card.top() - font.pixelSize() - 12, textWidth, font.pixelSize() + 6);
-	p.setPen(MapTheme::Text);
+	p.setPen(MapTheme::TextPrimary);
 	p.drawText(label, Qt::AlignCenter, name);
 	p.setPen(Qt::NoPen);
-	p.setBrush(online ? MapTheme::Online : MapTheme::Offline);
+	const auto colors = MapTheme::status(MapData::stateKind(m_data.state(uid)));
+	p.setBrush(colors.dot);
 	p.drawEllipse(QPointF(label.left() - 10, label.center().y()), 5, 5);
 
-	p.setPen(QPen(selected ? MapTheme::Accent : MapTheme::Line, selected ? 2.5 : 1));
-	p.setBrush(selected ? MapTheme::AccentSoft : QColor(Qt::white));
-	p.drawRoundedRect(card, 10, 10);
+	const auto lift = MapTheme::ease(m_lift[uid], uid == m_hover && selected == false, this);
+	const auto body = card.translated(0, -3 * lift);
+	MapTheme::paintShadow(p, body, 16, 1 + lift);
+	p.setPen(QPen(selected ? MapTheme::Primary : lift > 0 ? MapTheme::BorderStrong : MapTheme::Border, selected ? 1.5 : 1));
+	p.setBrush(selected ? MapTheme::SelectedBackground : MapTheme::Surface);
+	p.drawRoundedRect(body, 16, 16);
 
-	const auto screen = card.adjusted(card.width() * 0.07, card.height() * 0.08, -card.width() * 0.07, -card.height() * 0.22);
-	p.setPen(QPen(online ? QColor(0x1B, 0x1D, 0x22) : MapTheme::Wall, 2.5));
-	p.setBrush(online ? QColor(0x2B, 0x2F, 0x36) : QColor(0xE7, 0xE9, 0xEE));
-	p.drawRoundedRect(screen, 4, 4);
-
-	// подставка
-	p.setPen(Qt::NoPen);
-	p.setBrush(QColor(0xC4, 0xC8, 0xCF));
-	p.drawRect(QRectF(card.center().x() - card.width() * 0.05, screen.bottom() + 1, card.width() * 0.1, card.height() * 0.08));
-	p.drawRoundedRect(QRectF(card.center().x() - card.width() * 0.12, screen.bottom() + card.height() * 0.08, card.width() * 0.24, 4), 2, 2);
-
+	const auto inset = std::max(6.0, body.width() * 0.045);
+	const auto screen = body.adjusted(inset, inset, -inset, -inset);
 	const auto image = online ? m_data.thumbnail(uid) : QImage{};
 	if (image.isNull() == false)
 	{
-		const auto area = screen.adjusted(2, 2, -2, -2);
-		const auto size = QSizeF(image.size()).scaled(area.size(), Qt::KeepAspectRatio);
-		p.drawImage(QRectF(area.center() - QPointF(size.width() / 2, size.height() / 2), size), image);
+		// скруглён сам снимок: подложка вокруг него читалась бы как чёрные поля
+		const auto size = QSizeF(image.size()).scaled(screen.size(), Qt::KeepAspectRatio);
+		const QRectF picture(screen.center() - QPointF(size.width() / 2, size.height() / 2), size);
+		QPainterPath clip;
+		clip.addRoundedRect(picture, 10, 10);
+		p.save();
+		p.setClipPath(clip);
+		p.drawImage(picture, image);
+		p.restore();
 		return;
 	}
+	p.setPen(Qt::NoPen);
+	p.setBrush(MapTheme::Neutral);
+	p.drawRoundedRect(screen, 10, 10);
 
 	const auto iconSize = screen.height() * 0.38;
 	MapTheme::paintIcon(p, MapTheme::Icon::Monitor,
 						{screen.center().x() - iconSize / 2, screen.top() + screen.height() * 0.14, iconSize, iconSize},
-						online ? QColor(Qt::white) : MapTheme::Muted);
-	font.setBold(false);
+						colors.dot);
+	font = this->font();
 	font.setPixelSize(qBound(9, int(card.width() / 13), 14));
 	p.setFont(font);
-	p.setPen(online ? QColor(Qt::white) : MapTheme::Text);
+	p.setPen(colors.text);
 	p.drawText(screen.adjusted(2, screen.height() * 0.52, -2, 0), Qt::AlignHCenter | Qt::AlignTop,
 			   online ? QStringLiteral("Загрузка…") : MapData::stateText(m_data.state(uid)));
 }
@@ -434,8 +437,8 @@ void RoomCanvas::paintSeat(QPainter& p, const QString& name, bool online, const 
 	// стул показывает, с какой стороны сидят
 	p.save();
 	p.rotate(seat.rotation);
-	p.setPen(QPen(MapTheme::Text, 1.5));
-	p.setBrush(Qt::white);
+	p.setPen(QPen(MapTheme::Offline, 1.5));
+	p.setBrush(MapTheme::Surface);
 	p.drawRoundedRect(QRectF(-28 * s, (SeatHeight / 2 + 5) * s, 56 * s, 18 * s), 8 * s, 8 * s);
 	p.restore();
 
@@ -447,21 +450,21 @@ void RoomCanvas::paintSeat(QPainter& p, const QString& name, bool online, const 
 	const auto empty = name.isEmpty();
 	if (empty)
 	{
-		p.setPen(QPen(selected ? MapTheme::Accent : MapTheme::Wall, selected ? 2.5 : 1.2, Qt::DashLine));
-		p.setBrush(Qt::white);
+		p.setPen(QPen(selected ? MapTheme::Primary : MapTheme::Wall, selected ? 2.5 : 1.2, Qt::DashLine));
+		p.setBrush(MapTheme::Surface);
 	}
 	else
 	{
-		p.setPen(QPen(selected ? MapTheme::Accent : online ? MapTheme::Online : MapTheme::Wall, selected ? 3 : 1.2));
-		p.setBrush(selected ? MapTheme::AccentSoft : online ? QColor(0xE9, 0xF7, 0xEF) : QColor(0xF0, 0xF1, 0xF4));
+		p.setPen(QPen(selected ? MapTheme::Primary : online ? MapTheme::Success : MapTheme::Wall, selected ? 3 : 1.2));
+		p.setBrush(selected ? MapTheme::SelectedBackground : online ? MapTheme::SuccessLight : MapTheme::Neutral);
 	}
-	p.drawRoundedRect(box, 9, 9);
+	p.drawRoundedRect(box, 12, 12);
 
 	auto font = this->font();
 	font.setBold(empty == false);
 	font.setPixelSize(qBound(9, int(17 * s), 18));
 	p.setFont(font);
-	p.setPen(MapTheme::Text);
+	p.setPen(MapTheme::TextPrimary);
 
 	if (empty)
 	{
@@ -475,7 +478,7 @@ void RoomCanvas::paintSeat(QPainter& p, const QString& name, bool online, const 
 								   : QRectF(box.left() + 8 * s, -iconSize / 2, iconSize, iconSize);
 		turned ? text.setTop(icon.bottom()) : text.setLeft(icon.right() + 2);
 		MapTheme::paintIcon(p, online ? MapTheme::Icon::Monitor : MapTheme::Icon::MonitorOff, icon,
-							online ? MapTheme::Online : MapTheme::Offline);
+							online ? MapTheme::Success : MapTheme::Offline);
 		p.drawText(text, Qt::AlignCenter, p.fontMetrics().elidedText(name, Qt::ElideRight, int(text.width())));
 	}
 
@@ -490,9 +493,9 @@ void RoomCanvas::paintEvent(QPaintEvent*)
 	p.setRenderHint(QPainter::Antialiasing);
 	p.setRenderHint(QPainter::SmoothPixmapTransform);
 
-	p.setPen(MapTheme::Line);
-	p.setBrush(MapTheme::Canvas);
-	p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+	p.setPen(MapTheme::Border);
+	p.setBrush(MapTheme::Surface);
+	p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 22, 22);
 
 	if (m_layout == nullptr)
 	{
@@ -516,7 +519,7 @@ void RoomCanvas::paintEvent(QPaintEvent*)
 		if (m_dragging && m_computer.isNull() == false && all.contains(m_computer))
 		{
 			const auto center = toWidget(all[m_computer].position);
-			p.setPen(QPen(MapTheme::Accent, 1.2, Qt::DashLine));
+			p.setPen(QPen(MapTheme::Primary, 1.2, Qt::DashLine));
 			p.drawLine(QPointF(toWidget({0, 0}).x(), center.y()), QPointF(toWidget({FloorPlan::RoomWidth, 0}).x(), center.y()));
 			p.drawLine(QPointF(center.x(), toWidget({0, 0}).y()), QPointF(center.x(), toWidget({0, FloorPlan::RoomHeight}).y()));
 		}
@@ -588,8 +591,25 @@ void RoomCanvas::mousePressEvent(QMouseEvent* event)
 
 
 
+void RoomCanvas::leaveEvent(QEvent* event)
+{
+	m_hover = QUuid();
+	update();
+	QWidget::leaveEvent(event);
+}
+
+
+
 void RoomCanvas::mouseMoveEvent(QMouseEvent* event)
 {
+	const auto hover = m_editable || m_layout == nullptr ? QUuid{} : computerAt(event->position());
+	if (hover != m_hover)
+	{
+		m_hover = hover;
+		setCursor(hover.isNull() ? Qt::ArrowCursor : Qt::PointingHandCursor);
+		update();
+	}
+
 	if (m_dragging == false || m_layout == nullptr)
 	{
 		return;

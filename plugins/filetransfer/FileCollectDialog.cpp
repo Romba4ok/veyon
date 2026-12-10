@@ -16,6 +16,7 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSpinBox>
 #include <QTemporaryFile>
 #include <QVBoxLayout>
@@ -104,14 +105,16 @@ QPushButton* chip(const QString& text, const QString& name)
 
 
 // заголовок колонки: откуда и куда идут файлы
-QWidget* direction(const QString& title)
+QWidget* direction(const QString& title, Icon icon)
 {
 	auto widget = new QWidget;
 	auto row = new QHBoxLayout(widget);
 	row->setContentsMargins(0, 0, 0, 0);
 	row->setSpacing(8);
 	auto picture = new QLabel;
-	picture->setPixmap(MapTheme::icon(Icon::Monitor, MapTheme::AccentDark).pixmap(24, 24));
+	picture->setPixmap(MapTheme::badge(icon, MapTheme::PrimaryPressed, MapTheme::PrimaryLight).scaled(32, 32, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+	picture->setScaledContents(true);
+	picture->setFixedSize(32, 32);
 	row->addWidget(picture);
 	row->addWidget(label(title, "heading"), 1);
 	return widget;
@@ -156,18 +159,17 @@ FileCollectDialog::FileCollectDialog(FileCollectController& controller, VeyonMas
 	m_conflict(new MapTheme::ComboBox)
 {
 	setSubtitle(QStringLiteral("Получение файлов с выбранных компьютеров"));
+	actionButton()->setIcon(MapTheme::icon(Icon::Download, MapTheme::Surface));
 	setMinimumWidth(900);
-	setStyleSheet(styleSheet() + QStringLiteral(
-		"QPushButton[kind=\"chip\"] { padding: 4px 8px; font-weight: 500; }"
-		"QPushButton[kind=\"chip\"]:checked { border: 2px solid %1; padding: 3px 7px; font-weight: 600; }"
-		"QPushButton[kind=\"chip\"]:pressed { background: %2; }"
-		"QLabel#preview { background: %3; border: 1px solid %4; border-radius: 8px; padding: 8px 12px;"
+	setStyleSheet(styleSheet() + MapTheme::resolve(QStringLiteral(
+		"QFrame#collectColumn { background: @Surface; border: 1px solid @Border; border-radius: 10px; }"
+		"QPushButton[kind=\"chip\"] { padding: 4px; font-size: 13px; font-weight: 500; border-radius: 8px; }"
+		"QPushButton[kind=\"chip\"]:checked { background: @SelectedBackground; border-color: @Primary; color: @PrimaryText; }"
+		"QPushButton[source]:checked { background: @ActionFill; border-color: @ActionFill; color: @Surface; }"
+		"QPushButton[kind=\"chip\"]:pressed { background: @SelectedBorder; }"
+		"QLabel#preview { background: @Background; border: 1px solid @Border; border-radius: 10px; padding: 8px 12px;"
 		" font-family: Consolas, 'Courier New'; font-size: 13px; }"
-		"QSpinBox { background: #FFFFFF; border: 1px solid %5; border-radius: 8px; padding: 4px 8px; min-height: 22px;"
-		" font-size: 15px; }"
-		"QScrollArea#collectScroll, QWidget#collectContent { background: #FFFFFF; border: none; }")
-		.arg(MapTheme::Accent.name(), MapTheme::AccentSoft.name(), MapTheme::Canvas.name(), MapTheme::Line.name(),
-			 MapTheme::Border.name()));
+		"QScrollArea#collectScroll, QScrollArea#collectScroll > QWidget, QWidget#collectContent { background: transparent; border: none; }")));
 
 	m_content->setObjectName(QStringLiteral("collectContent"));
 	auto content = new QVBoxLayout(m_content);
@@ -175,13 +177,13 @@ FileCollectDialog::FileCollectDialog(FileCollectController& controller, VeyonMas
 	content->setSpacing(12);
 
 	auto columns = new QHBoxLayout;
-	columns->setSpacing(16);
+	columns->setSpacing(5);
 	auto arrow = new QLabel(QStringLiteral("→"));
 	arrow->setObjectName(QStringLiteral("direction"));
 	arrow->setAccessibleName(QStringLiteral("Файлы передаются на этот компьютер"));
-	arrow->setStyleSheet(QStringLiteral("font-size: 24px; color: %1;").arg(MapTheme::AccentDark.name()));
+	arrow->setStyleSheet(MapTheme::resolve(QStringLiteral("font-size: 19px; color: @PrimaryPressed;")));
 	columns->addWidget(createSourceColumn(), 1);
-	columns->addWidget(arrow, 0, Qt::AlignTop);
+	columns->addWidget(arrow, 0, Qt::AlignVCenter);
 	columns->addWidget(createDestinationColumn(), 1);
 	content->addLayout(columns);
 	createAdvanced(content);
@@ -194,6 +196,20 @@ FileCollectDialog::FileCollectDialog(FileCollectController& controller, VeyonMas
 	m_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	m_scroll->setFocusPolicy(Qt::NoFocus);
 	body()->addWidget(m_scroll);
+	// При появлении вертикальной полосы Qt заново рассчитывает переносы текста.
+	// Учитываем реальный остаток после перекладки, пока окно может вырасти.
+	connect(m_scroll->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this](int, int maximum) {
+		if (maximum > 0 && isVisible())
+			QTimer::singleShot(0, this, [this]() {
+				const auto area = screen()->availableGeometry();
+				const int extra = m_scroll->verticalScrollBar()->maximum();
+				if (extra <= 0 || height() >= area.height() - 48)
+					return;
+				resize(width(), std::min(height() + extra, area.height() - 48));
+				if (frameGeometry().bottom() > area.bottom())
+					move(x(), std::max(area.top(), area.bottom() - frameGeometry().height() + 1));
+			});
+	});
 
 	summary();
 
@@ -239,13 +255,14 @@ FileCollectDialog::FileCollectDialog(FileCollectController& controller, VeyonMas
 
 QWidget* FileCollectDialog::createSourceColumn()
 {
-	auto column = new QWidget;
+	auto column = new QFrame;
+	column->setObjectName(QStringLiteral("collectColumn"));
 	auto rows = new QVBoxLayout(column);
-	rows->setContentsMargins(0, 0, 0, 0);
+	rows->setContentsMargins(10, 10, 10, 10);
 	rows->setSpacing(8);
-	rows->addWidget(direction(QStringLiteral("Компьютеры студентов")));
+	rows->addWidget(direction(QStringLiteral("1. Что собрать?"), Icon::Monitor));
 
-	rows->addWidget(label(QStringLiteral("Какую папку забрать"), "subheading"));
+	rows->addWidget(label(QStringLiteral("Папка на компьютерах"), "subheading"));
 	auto folders = new QHBoxLayout;
 	folders->setSpacing(4);
 	auto options = presets();
@@ -263,6 +280,7 @@ QWidget* FileCollectDialog::createSourceColumn()
 	m_path->setAccessibleName(QStringLiteral("Путь к папке на компьютерах студентов"));
 	rows->addWidget(m_path);
 	m_sourceError = addError(rows, "commandError");
+	markField(m_sourceError, m_path);
 	rows->addWidget(m_sourceHint);
 	connect(m_sources, &QButtonGroup::buttonClicked, this, [this](QAbstractButton* button) {
 		selectSource(button->property("source").toString() == CustomSource ? m_path->text()
@@ -297,7 +315,7 @@ QWidget* FileCollectDialog::createSourceColumn()
 		fitHeight();
 	});
 
-	rows->addWidget(label(QStringLiteral("Какие файлы"), "subheading"));
+	rows->addWidget(label(QStringLiteral("Типы файлов"), "subheading"));
 	auto types = new QGridLayout;
 	types->setSpacing(4);
 	m_categories->setExclusive(false);
@@ -315,6 +333,7 @@ QWidget* FileCollectDialog::createSourceColumn()
 	m_extensions->setAccessibleName(QStringLiteral("Другие расширения"));
 	rows->addWidget(m_extensions);
 	m_extensionsError = addError(rows, "extensionsError");
+	markField(m_extensionsError, m_extensions);
 	rows->addStretch();
 
 	// «Все файлы» и категории исключают друг друга
@@ -342,25 +361,28 @@ QWidget* FileCollectDialog::createSourceColumn()
 
 QWidget* FileCollectDialog::createDestinationColumn()
 {
-	auto column = new QWidget;
+	auto column = new QFrame;
+	column->setObjectName(QStringLiteral("collectColumn"));
 	auto rows = new QVBoxLayout(column);
-	rows->setContentsMargins(0, 0, 0, 0);
+	rows->setContentsMargins(10, 10, 10, 10);
 	rows->setSpacing(8);
-	rows->addWidget(direction(QStringLiteral("Компьютер преподавателя")));
+	rows->addWidget(direction(QStringLiteral("2. Куда сохранить?"), Icon::Download));
 
 	m_destination->setObjectName(QStringLiteral("destination"));
-	rows->addWidget(label(QStringLiteral("Куда сохранить на этом компьютере"), "subheading", m_destination));
+	rows->addWidget(label(QStringLiteral("Папка на компьютере преподавателя"), "subheading", m_destination));
 	auto row = new QHBoxLayout;
 	row->setSpacing(8);
 	auto browse = new QPushButton(QStringLiteral("Обзор"));
 	browse->setObjectName(QStringLiteral("browse"));
 	browse->setAutoDefault(false);
+	browse->setIcon(MapTheme::icon(Icon::Folder, MapTheme::PrimaryPressed));
 	row->addWidget(m_destination, 1);
 	row->addWidget(browse);
 	rows->addLayout(row);
 	m_destinationNote->setObjectName(QStringLiteral("destinationNote"));
 	rows->addWidget(m_destinationNote);
 	m_destinationError = addError(rows, "destinationError");
+	markField(m_destinationError, m_destination);
 	connect(browse, &QPushButton::clicked, this, [this]() {
 		const auto directory = QFileDialog::getExistingDirectory(this, QStringLiteral("Куда сохранить"), m_destination->text());
 		if (directory.isEmpty() == false)
@@ -374,24 +396,33 @@ QWidget* FileCollectDialog::createDestinationColumn()
 	m_layoutBox->addItems({QStringLiteral("Своя папка для каждого компьютера"),
 						   QStringLiteral("Кабинет, внутри — компьютеры"),
 						   QStringLiteral("Все файлы в одну папку")});
-	rows->addWidget(label(QStringLiteral("Как разложить"), "subheading", m_layoutBox));
-	rows->addWidget(m_layoutBox);
+	auto organization = addSection(QStringLiteral("Организация файлов"), "collectOrganization", rows);
+	connect(column->findChild<QPushButton*>(QStringLiteral("collectOrganization")), &QPushButton::toggled,
+			this, &FileCollectDialog::fitHeight);
+	organization->setContentsMargins(0, 4, 0, 4);
+	organization->addWidget(label(QStringLiteral("Как разложить файлы"), "subheading", m_layoutBox));
+	organization->addWidget(m_layoutBox);
 
 	const auto nameRequired = m_controller.collectionDirectory() == FileCollectController::CollectionDirectory::PromptUserForName;
 	m_name->setObjectName(QStringLiteral("collectName"));
 	m_name->setPlaceholderText(nameRequired ? QStringLiteral("Название сбора")
 											: QStringLiteral("Название сбора, например Работы группы"));
 	m_name->setAccessibleName(QStringLiteral("Название сбора"));
-	rows->addWidget(m_name);
-	m_nameError = addError(rows, "nameError");
-	rows->addWidget(m_dated);
+	auto nameLayout = nameRequired ? rows : organization;
+	nameLayout->addWidget(m_name);
+	m_nameError = addError(nameLayout, "nameError");
+	markField(m_nameError, m_name);
+	organization->addWidget(m_dated);
 
-	rows->addWidget(label(QStringLiteral("Пример структуры — имена файлов условные"), "muted"));
+	auto preview = addSection(QStringLiteral("Предпросмотр структуры"), "collectPreview", rows);
+	connect(column->findChild<QPushButton*>(QStringLiteral("collectPreview")), &QPushButton::toggled,
+			this, &FileCollectDialog::fitHeight);
+	preview->setContentsMargins(0, 4, 0, 4);
 	m_preview->setObjectName(QStringLiteral("preview"));
 	m_preview->setTextFormat(Qt::PlainText);
 	// длинные имена обрезаются, а не растягивают окно
 	m_preview->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
-	rows->addWidget(m_preview);
+	preview->addWidget(m_preview);
 	rows->addStretch();
 
 	return column;
@@ -449,7 +480,7 @@ void FileCollectDialog::createAdvanced(QVBoxLayout* into)
 	connect(m_content->findChild<QPushButton*>(QStringLiteral("collectOptions")), &QPushButton::toggled, this,
 			[this, content](bool open) {
 		fitHeight();
-		if (open)
+		if (open && MapTheme::motion())
 		{
 			auto animation = new QPropertyAnimation(content, "maximumHeight", content);
 			animation->setDuration(160);
@@ -695,7 +726,7 @@ void FileCollectDialog::refresh()
 	summary()->setText(problem.isEmpty() ? QStringLiteral("ПК: %1 · доступно: %2 · %3")
 											   .arg(all.size()).arg(available).arg(types.join(QStringLiteral(", ")))
 										 : problem);
-	summary()->setStyleSheet(problem.isEmpty() ? QString() : QStringLiteral("color: %1;").arg(MapTheme::Error.name()));
+	summary()->setStyleSheet(problem.isEmpty() ? QString() : QStringLiteral("color: %1;").arg(MapTheme::ErrorText.name()));
 	actionButton()->setText(available ? QStringLiteral("Собрать файлы с %1 ПК").arg(available) : QStringLiteral("Собрать файлы"));
 	actionButton()->setEnabled(problem.isEmpty());
 
@@ -790,8 +821,9 @@ void FileCollectDialog::fitHeight()
 	// всё, кроме прокручиваемой части
 	const auto chrome = std::max(0, height() - m_scroll->height());
 	const auto content = m_content->layout();
-	const auto wanted = content->hasHeightForWidth() ? content->totalHeightForWidth(m_scroll->viewport()->width())
-													 : content->totalSizeHint().height();
+	auto wanted = content->totalSizeHint().height();
+	if (content->hasHeightForWidth())
+		wanted = std::max(wanted, content->totalHeightForWidth(m_scroll->viewport()->width()));
 	const auto area = screen()->availableGeometry();
 	resize(width(), std::min(area.height() - 48, chrome + wanted));
 	if (isVisible() && frameGeometry().bottom() > area.bottom())

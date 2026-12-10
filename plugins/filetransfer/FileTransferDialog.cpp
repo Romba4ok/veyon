@@ -8,6 +8,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QProgressBar>
+#include <QStyle>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
@@ -36,10 +37,11 @@ FileTransferDialog::FileTransferDialog(const Source& source, VeyonMasterInterfac
 	m_progress(new QProgressBar)
 {
 	auto filesRow = new QHBoxLayout;
-	auto filesLabel = new QLabel(QStringLiteral("Файлы"));
+	auto filesLabel = new QLabel(QStringLiteral("1. Что передать?"));
 	filesLabel->setProperty("kind", QStringLiteral("subheading"));
 	auto add = new QPushButton(QStringLiteral("+ Добавить файлы"));
 	add->setObjectName(QStringLiteral("addFiles"));
+	add->setProperty("kind", QStringLiteral("soft"));
 	add->setAutoDefault(false);
 	filesRow->addWidget(filesLabel, 1);
 	filesRow->addWidget(add);
@@ -51,7 +53,7 @@ FileTransferDialog::FileTransferDialog(const Source& source, VeyonMasterInterfac
 	auto options = new QVBoxLayout(m_options);
 	options->setContentsMargins(0, 0, 0, 0);
 	auto directoryRow = new QHBoxLayout;
-	auto directoryLabel = new QLabel(QStringLiteral("Папка на компьютерах"));
+	auto directoryLabel = new QLabel(QStringLiteral("2. Куда сохранить на компьютерах?"));
 	directoryLabel->setProperty("kind", QStringLiteral("subheading"));
 	directoryLabel->setBuddy(m_directory);
 	auto recent = new MapTheme::MenuButton(QStringLiteral("Недавние папки      "));
@@ -83,6 +85,7 @@ FileTransferDialog::FileTransferDialog(const Source& source, VeyonMasterInterfac
 	m_directory->setPlaceholderText(QStringLiteral("Например, Desktop/Задания — пусто: папка из настроек"));
 	options->addWidget(m_directory);
 	m_directoryError = addError(options, "commandError");
+	markField(m_directoryError, m_directory);
 	connect(m_directory, &QLineEdit::textChanged, m_directoryError, &QWidget::hide);
 
 	auto section = addSection(QStringLiteral("Параметры передачи"), "transferOptions", options);
@@ -258,7 +261,14 @@ void FileTransferDialog::start()
 		// ход приёма на компьютерах Veyon не сообщает, поэтому «отправка», а не «получено»
 		m_state->setText(m_failed.isEmpty() ? QStringLiteral("Отправка завершена")
 											: QStringLiteral("Отправка завершена, не передано файлов: %1").arg(m_failed.size()));
+		m_state->setProperty("kind", m_failed.isEmpty() ? QStringLiteral("success") : QStringLiteral("error"));
+		m_state->style()->unpolish(m_state);
+		m_state->style()->polish(m_state);
 		cancelButton()->setText(QStringLiteral("Закрыть"));
+		actionButton()->hide();
+		m_progress->setProperty("result", m_failed.isEmpty() ? QStringLiteral("success") : QStringLiteral("error"));
+		m_progress->style()->unpolish(m_progress);
+		m_progress->style()->polish(m_progress);
 		showFiles();
 	});
 
@@ -271,6 +281,7 @@ void FileTransferDialog::start()
 		widget->setEnabled(false);
 	}
 	actionButton()->setEnabled(false);
+	actionButton()->setText(QStringLiteral("Передача…"));
 	m_state->setText(QStringLiteral("Идёт передача…"));
 	m_state->show();
 	m_progress->setValue(0);

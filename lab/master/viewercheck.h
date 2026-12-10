@@ -242,6 +242,7 @@ static int checkViewer(VeyonMaster& master, MainWindow* window, FakeVnc& server,
 		  "имя ПК в панели, кабинет в подсказке");
 	check(viewer->windowTitle().startsWith(QStringLiteral("ПК-04 · Удалённый просмотр")), "заголовок окна");
 	check(text("modeText") == QStringLiteral("Только просмотр") && view->viewOnly(), "из «Кабинета» открыт только просмотр");
+	check(action("adminPassword")->isVisible() == false, "в просмотре пароль админа ввести нельзя");
 	check(shown("takeControl") && action("shortcuts")->isVisible() == false && shown("screens") == false,
 		  "есть «Взять управление», нет клавиш и выбора экрана");
 
@@ -276,6 +277,23 @@ static int checkViewer(VeyonMaster& master, MainWindow* window, FakeVnc& server,
 	action("shortcuts")->menu()->actions().first()->trigger();
 	wait(500);
 	check(server.keys >= before + 6, "сочетание клавиш отправляется");
+
+	const auto typePassword = action("adminPassword")->menu()->actions().first();
+	const int beforePassword = server.keys;
+	QTimer::singleShot(300, []() {
+		if (auto dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget()))
+		{
+			dialog->setTextValue(QStringLiteral("Ab1я"));
+			dialog->accept();
+		}
+	});
+	typePassword->trigger();
+	wait(500);
+	check(server.keys == beforePassword + 8, "пароль админа набирается без Enter");
+	typePassword->trigger();
+	wait(500);
+	check(server.keys == beforePassword + 16, "второй раз пароль не спрашивается");
+	action("adminPassword")->menu()->actions().last()->trigger();
 	viewer->grab().save(shots + QStringLiteral("/10-remote-control.png"));
 
 	// выбор просмотра, пока экран не в фокусе: возврат фокуса не должен вернуть управление

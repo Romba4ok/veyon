@@ -108,6 +108,8 @@ public:
 	// скрытая подпись об ошибке под полем
 	QLabel* addError(QVBoxLayout* layout, const char* name);
 	static void showError(QLabel* label, const QString& text);
+	// красная рамка у поля, пока видна его подпись об ошибке
+	static void markField(QLabel* error, QWidget* field);
 
 	// раскрываемый блок, сначала закрыт
 	QVBoxLayout* addSection(const QString& title, const char* name, QVBoxLayout* into = nullptr);

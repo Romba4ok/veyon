@@ -319,14 +319,18 @@ static QAction* findAction(QMenu* menu, const QString& name)
 
 
 // прочитать и закрыть отказом окно, которое откроет следующее действие
-static QString rejectDialog(const std::function<void()>& action)
+static QString rejectDialog(const std::function<void()>& action, const std::function<void(QDialog*)>& inspect = {})
 {
 	QString text;
-	QTimer::singleShot(400, qApp, [&text]() {
+	QTimer::singleShot(400, qApp, [&text, inspect]() {
 		auto dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
 		if (dialog == nullptr)
 		{
 			return;
+		}
+		if (inspect)
+		{
+			inspect(dialog);
 		}
 		if (auto box = qobject_cast<QMessageBox*>(dialog))
 		{
@@ -746,6 +750,7 @@ static void checkDialogs(VeyonMaster& master, MainWindow* window, const QString&
 		value->setText(QStringLiteral("http://a b"));
 		click(dialog, "runCommand");
 		check(dialog->isVisible() && shown(dialog, "commandError"), "неверный адрес не отправляется");
+		grab(dialog, "dialog-website-error");
 		value->setText(QStringLiteral("https://cancelled.example.com"));
 		click(dialog, "runCommand");
 		check(dialog->isVisible() && shown(dialog, "targetError"), "ПК не в сети: команда не отправляется");
@@ -792,16 +797,22 @@ static void checkDialogs(VeyonMaster& master, MainWindow* window, const QString&
 		QKeyEvent remove(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
 		QApplication::sendEvent(saved, &remove);
 		check(saved->item(0)->text() == QStringLiteral("Пока пусто"), "Delete удаляет свою запись");
+		click(dialog, "recentTab");
 		click(dialog, "recentClear");
 		check(find<QListWidget>(dialog, "recent")->item(0)->text() == QStringLiteral("Пока пусто"), "историю можно очистить");
 	});
 	check(historyOf(master, "Websites").isEmpty(), "очищенная история пуста");
 
 	inDialog(command(page, QStringLiteral("StartApp")), [&](QDialog* dialog) {
+		check(dialog->height() < 490 &&
+			  find<QPushButton>(dialog, "recentClear")->isVisibleTo(dialog) == false,
+			  "пустая история запуска занимает одну строку без лишних элементов");
 		click(dialog, "runCommand");
 		check(shown(dialog, "commandError"), "без приложений не запускается");
-		find<QPlainTextEdit>(dialog, "commandValue")->setPlainText(QStringLiteral("notepad.exe\n\n  calc.exe  \n"));
+		auto value = find<QPlainTextEdit>(dialog, "commandValue");
+		value->setPlainText(QStringLiteral("notepad.exe\ncalc.exe"));
 		grab(dialog, "13-start-app");
+		value->setPlainText(QStringLiteral("notepad.exe\n\n  calc.exe  \n"));
 		click(dialog, "runCommand");
 	});
 	check(historyOf(master, "Applications") == QStringLiteral("notepad.exe\ncalc.exe"), "несколько приложений: пустые строки убраны");
@@ -813,6 +824,9 @@ static void checkDialogs(VeyonMaster& master, MainWindow* window, const QString&
 		auto text = find<QTextEdit>(dialog, "commandValue");
 		text->setPlainText(QStringLiteral("Сохраните работу"));
 		click(dialog, "saveTemplate");
+		QApplication::processEvents();
+		const auto saveLink = find<QPushButton>(dialog, "saveTemplate");
+		check(saveLink->height() >= saveLink->sizeHint().height(), "ссылка под шаблонами не сжата");
 		text->clear();
 		click(dialog, "messageTemplate");
 		check(text->toPlainText() == QStringLiteral("Сохраните работу"), "шаблон подставляет текст");
@@ -871,6 +885,7 @@ static void checkDialogs(VeyonMaster& master, MainWindow* window, const QString&
 		grab(dialog, "16-collect-files");
 		click(dialog, "collectOptions");
 		wait(500);
+		check(find<QLabel>(dialog, "preview")->font().family() == QStringLiteral("Consolas"), "свои стили окна сбора применились");
 		grab(dialog, "16-collect-options");
 		click(dialog, "runCommand");
 		wait(300);
@@ -928,8 +943,8 @@ static void checkOtherWindows(VeyonMaster& master, MainWindow* window, const QSt
 	capture("w-confirm", "окно подтверждения", [window]() {
 		QMessageBox::question(window, QStringLiteral("Перезагрузка"), QStringLiteral("Действительно перезагрузить выбранные компьютеры?"));
 	});
-	capture("w-input", "окно ввода", [window]() {
-		QInputDialog::getText(window, QStringLiteral("Этаж"), QStringLiteral("Название этажа:"), QLineEdit::Normal, QStringLiteral("1 этаж"));
+	capture("w-error", "окно ошибки", [window]() {
+		QMessageBox::critical(window, QStringLiteral("Импорт схемы"), QStringLiteral("Не удалось открыть файл схемы."));
 	});
 	capture("w-password", "окно входа Veyon", [window]() { PasswordDialog(window).exec(); });
 	capture("w-login", "окно входа пользователя", [page]() { command(page, QStringLiteral("UserLogin"))->trigger(); });
@@ -1274,21 +1289,24 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 	for (const auto key : {Qt::Key_Space, Qt::Key_Return, Qt::Key_Down})
 	{
 		bool shown = false;
-		QTimer::singleShot(400, qApp, [&shown]() {
-			if (auto popup = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
+		auto files = find<QPushButton>(page, "groupFiles");
+		auto popup = files->menu();
+		files->setFocus(Qt::TabFocusReason);
+		QTimer::singleShot(400, qApp, [popup, &shown]() {
+			shown = popup->isVisible();
+			if (shown)
 			{
-				shown = popup->objectName() == QStringLiteral("groupFilesMenu");
 				QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
 				QApplication::sendEvent(popup, &escape);
 			}
 		});
-		auto files = find<QPushButton>(page, "groupFiles");
 		QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
 		QApplication::sendEvent(files, &press);
 		QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
 		QApplication::sendEvent(files, &release);
 		wait(700);
-		check(shown && QApplication::activePopupWidget() == nullptr, "меню открывается с клавиатуры и закрывается по Esc");
+		check(shown && !popup->isVisible() && QApplication::activePopupWidget() == nullptr,
+			  "меню открывается с клавиатуры и закрывается по Esc");
 	}
 
 	// окно «Экзамена» называет число компьютеров, которым уйдёт команда
@@ -1336,7 +1354,14 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 	VeyonCore::config().setConfirmUnsafeActions(true);
 	select(view, {4});
 	auto reboot = command(page, QStringLiteral("Reboot"));
-	auto asked = rejectDialog([reboot]() { reboot->trigger(); });
+	auto asked = rejectDialog([reboot]() { reboot->trigger(); }, [](QDialog* dialog) {
+		const auto cancel = find<QPushButton>(dialog, "cancelConfirmation");
+		const auto confirm = find<QPushButton>(dialog, "confirmAction");
+		check(cancel->isDefault() && cancel->x() < confirm->x() &&
+			  confirm->property("kind").toString() == QStringLiteral("destructive"),
+			  "перезагрузка выделена как опасная, по умолчанию — отказ");
+		dialog->grab().save(QApplication::arguments().at(4) + QStringLiteral("/w-reboot-confirm.png"));
+	});
 	std::printf("      подтверждение: %s\n", asked.toUtf8().constData());
 	check(asked.isEmpty() == false, "перезагрузка спрашивает подтверждение, как в Veyon");
 	VeyonCore::config().setConfirmUnsafeActions(false);
@@ -1370,7 +1395,9 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 		});
 	};
 	const auto rowsUsed = [page]() {
-		return find<QWidget>(page, "groupTools")->y() > find<QWidget>(page, "groupLesson")->y() ? 2 : 1;
+		const auto selection = find<QWidget>(page, "clearSelection")->parentWidget();
+		const auto lesson = find<QWidget>(page, "groupLesson");
+		return lesson->y() > selection->geometry().center().y() ? 2 : 1;
 	};
 	select(view, {4});
 	auto programs = find<QMenu>(page, "groupProgramsMenu");
@@ -1381,10 +1408,11 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 	shot("computers-wide");
 	std::printf("      строк команд в широком окне: %d\n", rowsUsed());
 	check(inside(), "широкое окно: группы внутри карточки");
-	window->resize(1366, 728);
+	window->resize(1280, 728);
 	wait(500);
 	std::printf("      узкое окно %dx%d, строк команд: %d\n", window->width(), window->height(), rowsUsed());
-	check(inside() && rowsUsed() == 2 && window->height() == 728, "узкое окно: группы переносятся на вторую строку");
+	check(inside() && rowsUsed() == 2 && window->height() == 728,
+		  "узкое окно: весь ряд команд размещается под выбором компьютеров");
 	shot("computers-narrow");
 	window->resize(1586, 958);
 	wait(300);
@@ -1402,6 +1430,7 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 
 
 #include "viewercheck.h"
+#include <QWidgetAction>
 #include "collectcheck.h"
 
 
@@ -1431,6 +1460,15 @@ static int checkStyle(VeyonMaster& master, MainWindow* window, const QString& sh
 	auto automatic = window->findChild<QToolButton*>(QStringLiteral("autoAdjustComputerIconSizeButton"));
 	automatic->setChecked(true);
 	wait(1500);
+	if (window->width() <= 1360)
+	{
+		const auto lesson = find<QPushButton>(page, "groupLesson");
+		const auto tools = find<QPushButton>(page, "groupTools");
+		check(find<QWidget>(shell, "sidebar")->width() == (shell->width() < 1180 ? 74 : 224) &&
+			  (window->width() < 1200 ? tools->isVisibleTo(page) && page->rect().contains(tools->mapTo(page, tools->rect().center()))
+									 : lesson->geometry().center().y() == tools->geometry().center().y()),
+			  "в узком окне панель компактная, группы команд доступны");
+	}
 	save(window, QStringLiteral("computers-class"));
 	std::printf("      миниатюра, весь класс: %dx%d\n", view->iconSize().width(), view->iconSize().height());
 	check(view->iconSize().width() <= 320, "авторазмер всего класса не больше 320");
@@ -1455,7 +1493,18 @@ static int checkStyle(VeyonMaster& master, MainWindow* window, const QString& sh
 	// раскрытый список кабинетов
 	room->showPopup();
 	wait(500);
-	save(room->view()->window(), QStringLiteral("list-rooms"));
+	const auto fieldImage = room->grab();
+	const auto listImage = room->view()->window()->grab();
+	const auto gap = qRound(4 * fieldImage.devicePixelRatio());
+	QPixmap roomPopup(std::max(fieldImage.width(), listImage.width()), fieldImage.height() + gap + listImage.height());
+	roomPopup.fill(MapTheme::Background);
+	roomPopup.setDevicePixelRatio(fieldImage.devicePixelRatio());
+	{
+		QPainter painter(&roomPopup);
+		painter.drawPixmap(QPoint(0, 0), fieldImage);
+		painter.drawPixmap(QPointF(0, (fieldImage.height() + gap) / fieldImage.devicePixelRatio()), listImage);
+	}
+	roomPopup.save(shots + QStringLiteral("/list-rooms.png"));
 	// стрелки и Enter выбирают, как в любом списке
 	QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
 	QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
@@ -1485,11 +1534,21 @@ static int checkStyle(VeyonMaster& master, MainWindow* window, const QString& sh
 		auto button = find<QPushButton>(page, name);
 		QTimer::singleShot(500, qApp, [button, &save, shot]() {
 			auto popup = button->menu();
+			for (auto action : popup->actions())
+			{
+				if (action->isEnabled() && !action->isSeparator() && !qobject_cast<QWidgetAction*>(action))
+				{
+					popup->setActiveAction(action);
+					break;
+				}
+			}
 			save(popup, shot);
 			const auto anchor = button->mapToGlobal(QPoint(0, button->height()));
 			const auto screen = popup->screen()->availableGeometry();
-			check(screen.contains(popup->geometry()) && std::abs(popup->y() - anchor.y()) <= 2,
-				  "меню под своей кнопкой и целиком на экране");
+			const auto deltaBelow = std::abs(popup->y() - anchor.y());
+			const auto deltaAbove = std::abs(popup->geometry().bottom() + 1 - button->mapToGlobal(QPoint()).y());
+			check(screen.contains(popup->geometry()) && std::min(deltaBelow, deltaAbove) <= 2,
+				  "меню у своей кнопки и целиком на экране");
 			QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
 			QApplication::sendEvent(popup, &escape);
 		});
@@ -1500,10 +1559,15 @@ static int checkStyle(VeyonMaster& master, MainWindow* window, const QString& sh
 	window->move(0, 0);
 	wait(200);
 	menu("groupLesson", QStringLiteral("menu-lesson"));
+	menu("groupFiles", QStringLiteral("menu-files"));
 	menu("groupPrograms", QStringLiteral("menu-programs"));
+	menu("groupPower", QStringLiteral("menu-power"));
+	menu("groupSession", QStringLiteral("menu-session"));
 	menu("groupTools", QStringLiteral("menu-tools"));
 	menu("computersFilters", QStringLiteral("menu-filters"));
+	automatic->setChecked(true);
 	menu("thumbnailSize", QStringLiteral("menu-size"));
+	automatic->setChecked(false);
 
 	// длинное меню не вылезает за экран, а прокручивается
 	QMenu longMenu(window);
@@ -1527,6 +1591,20 @@ static int checkStyle(VeyonMaster& master, MainWindow* window, const QString& sh
 	};
 	inDialog(command(page, QStringLiteral("LabExam")), [&save](QDialog* dialog) {
 		save(dialog, QStringLiteral("dialog-exam-empty"));
+		const auto cancel = find<QPushButton>(dialog, "cancelCommand");
+		const auto action = find<QPushButton>(dialog, "runCommand");
+		const auto fill = [](QPushButton* button) {
+			const auto image = button->grab().toImage();
+			return image.pixelColor(8, image.height() / 2);
+		};
+		const auto enabled = action->isEnabled();
+		action->setEnabled(true);
+		check(action->palette().color(QPalette::Active, QPalette::ButtonText) == MapTheme::Surface &&
+			  fill(action) == MapTheme::ActionFill, "главное действие экзамена оранжевое с белой подписью");
+		check(fill(cancel) == MapTheme::Neutral, "отмена светло-серая");
+		action->setEnabled(false);
+		check(fill(action) == MapTheme::ActionDisabled, "недоступное действие серое");
+		action->setEnabled(enabled);
 		auto field = find<QLineEdit>(dialog, "commandValue");
 		check(dialog->focusWidget() == field, "фокус сразу в поле, а не на кнопке действия");
 		QKeyEvent tab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
@@ -1552,6 +1630,11 @@ static int checkStyle(VeyonMaster& master, MainWindow* window, const QString& sh
 	dialog("TextMessage", QStringLiteral("dialog-message"));
 	dialog("DistributeFiles", QStringLiteral("dialog-distribute"));
 	dialog("FileCollect", QStringLiteral("dialog-collect"));
+	rejectDialog([window]() {
+		MapTheme::confirmDestructive(window, QStringLiteral("Выключить компьютеры"),
+									QStringLiteral("Действительно хотите выключить выбранные компьютеры?"),
+									QStringLiteral("Выключить"));
+	}, [&save](QDialog* box) { save(box, QStringLiteral("confirmation")); });
 	view->clearSelection();
 
 	shell->showSection(MasterShell::SettingsSection);
@@ -1567,6 +1650,21 @@ static int checkStyle(VeyonMaster& master, MainWindow* window, const QString& sh
 
 	check(window->minimumSizeHint().width() <= 1280 && window->minimumSizeHint().height() <= 680,
 		  "окно можно уменьшить до 1280x680");
+
+	// появление раздела: идёт, само снимается, а без анимаций не начинается
+	auto pages = qobject_cast<QStackedWidget*>(shell->computers()->parentWidget());
+	if (MapTheme::motion())
+	{
+		shell->showSection(MasterShell::SettingsSection);
+		auto settingsPage = pages->currentWidget();
+		check(settingsPage->graphicsEffect() != nullptr, "раздел появляется с анимацией");
+		wait(900);
+		check(settingsPage->graphicsEffect() == nullptr && settingsPage->pos() == QPoint(0, 0),
+			  "после анимации эффект снят, раздел на месте");
+	}
+	qApp->setProperty("noMotion", true);
+	shell->showSection(MasterShell::ComputersSection);
+	check(pages->currentWidget()->graphicsEffect() == nullptr, "без анимаций раздел показывается сразу");
 	std::printf("ошибок: %d\n", failures);
 	return failures ? 1 : 0;
 }
@@ -1695,7 +1793,9 @@ int main(int argc, char** argv)
 	{
 		const auto scale = qEnvironmentVariable("QT_SCALE_FACTOR", QStringLiteral("1")).toDouble();
 		// логический размер окна, развёрнутого на экране 1920x1080 при этом масштабе
-		window->resize(scale >= 1.5 ? QSize(1280, 680) : scale >= 1.25 ? QSize(1536, 816) : QSize(1586, 958));
+		const auto bounds = window->screen()->availableGeometry().size() - QSize(12, 40);
+		const auto wanted = scale >= 1.5 ? QSize(1280, 680) : scale >= 1.25 ? QSize(1536, 816) : QSize(1586, 958);
+		window->resize(scale > 1.5 ? wanted.boundedTo(bounds) : wanted);
 		wait(500);
 		return checkStyle(master, window, shots);
 	}
@@ -1791,13 +1891,18 @@ int main(int argc, char** argv)
 				dialog->accept();
 			});
 		};
-		const auto press = [&answer](QMessageBox::StandardButton which) {
-			answer([which](QDialog* dialog) { qobject_cast<QMessageBox*>(dialog)->button(which)->click(); });
-		};
 		auto floors = find<QComboBox>(overview, "floorBox");
 		const auto floorName = floors->currentText();
 		const auto floorCount = floors->count();
-		typeName(QStringLiteral("Корпус Б"));
+		answer([&shots](QDialog* dialog) {
+			const auto save = find<QPushButton>(dialog, "saveInput");
+			const auto cancel = find<QPushButton>(dialog, "cancelInput");
+			check(save->text() == QStringLiteral("Сохранить") && cancel->text() == QStringLiteral("Отмена") &&
+				  save->x() > cancel->x(), "в переименовании явные действия в привычном порядке");
+			dialog->grab().save(shots + QStringLiteral("/w-input.png"));
+			dialog->findChild<QLineEdit*>()->setText(QStringLiteral("Корпус Б"));
+			save->click();
+		});
 		click(overview, "renameOverviewFloor");
 		wait(600);
 		check(floors->currentText() == QStringLiteral("Корпус Б") &&
@@ -1813,11 +1918,23 @@ int main(int argc, char** argv)
 		click(editor, "editorBack");
 		check(map->currentIndex() == MapWidget::OverviewPage && floors->currentText() == QStringLiteral("Временный"),
 			  "добавлен второй этаж");
-		press(QMessageBox::No);
+		answer([&shots](QDialog* dialog) {
+			const auto cancel = find<QPushButton>(dialog, "cancelConfirmation");
+			const auto confirm = find<QPushButton>(dialog, "confirmAction");
+			check(cancel->isDefault() && cancel->x() < confirm->x() &&
+				  confirm->property("kind").toString() == QStringLiteral("destructive"),
+				  "удаление этажа выделено как опасное, по умолчанию — отмена");
+			const auto screenshot = dialog->grab();
+			const auto image = screenshot.toImage();
+			check(image.pixelColor(image.width() - 3, image.height() - 3) == MapTheme::Surface,
+				  "окно, открытое на карте, имеет белый непрозрачный фон");
+			screenshot.save(shots + QStringLiteral("/w-delete-floor.png"));
+			cancel->click();
+		});
 		click(overview, "deleteOverviewFloor");
 		wait(600);
 		check(floors->count() == floorCount + 1, "без подтверждения этаж остаётся");
-		press(QMessageBox::Yes);
+		answer([](QDialog* dialog) { find<QPushButton>(dialog, "confirmAction")->click(); });
 		click(overview, "deleteOverviewFloor");
 		wait(600);
 		check(floors->count() == floorCount && floors->currentText() == floorName &&

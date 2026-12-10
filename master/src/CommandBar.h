@@ -40,6 +40,9 @@ public:
 	CommandBar(MapData& data, const Source& source);
 
 	void refresh();
+	// окно просмотра одного ПК: без выбора, состояние берётся у самого соединения
+	void setSingleComputer(const ComputerControlInterface::Pointer& computer, const QString& caption);
+	static QIcon iconForFeature(const Feature& feature);
 	// ещё одна кнопка после групп
 	void addButton(QPushButton* button);
 
@@ -68,4 +71,6 @@ private:
 	QLabel* m_counter;
 	FlowRow* m_commands;
 	QList<QPushButton*> m_groups;
+	ComputerControlInterface::Pointer m_single;
+	QString m_singleCaption;
 };

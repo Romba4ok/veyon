@@ -9,7 +9,11 @@
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPropertyAnimation>
+#include <QPointer>
 #include <QPushButton>
+#include <QScreen>
+#include <QScrollArea>
+#include <QStyle>
 #include <QRegularExpression>
 #include <QTextEdit>
 #include <QVBoxLayout>
@@ -27,14 +31,6 @@ namespace
 {
 
 const auto HistoryGroup = QStringLiteral("CommandDialogs");
-
-
-QFrame* separator()
-{
-	auto line = new QFrame;
-	line->setProperty("kind", QStringLiteral("separator"));
-	return line;
-}
 
 
 QPushButton* link(const QString& text, const QString& name)
@@ -82,6 +78,34 @@ QStringList CommandHistory::read(Configuration::Object& config, const QString& k
 
 
 
+namespace
+{
+
+// красная рамка поля, пока под ним видна подпись об ошибке, кто бы её ни показал или спрятал
+class FieldMark : public QObject
+{
+public:
+	FieldMark(QObject* parent, QWidget* field) : QObject(parent), m_field(field) {}
+
+	bool eventFilter(QObject*, QEvent* event) override
+	{
+		if (m_field && (event->type() == QEvent::ShowToParent || event->type() == QEvent::HideToParent))
+		{
+			m_field->setProperty("invalid", event->type() == QEvent::ShowToParent);
+			m_field->style()->unpolish(m_field);
+			m_field->style()->polish(m_field);
+		}
+		return false;
+	}
+
+private:
+	const QPointer<QWidget> m_field;
+};
+
+}
+
+
+
 void CommandHistory::add(Configuration::Object& config, const QString& key, const QString& value)
 {
 	if (value.trimmed().isEmpty() || looksSecret(value))
@@ -121,11 +145,12 @@ CommandList::CommandList(const char* name)
 void CommandList::addEntry(Icon icon, const QString& title, const QString& subtitle, const QString& value,
 						   const QString& id)
 {
-	auto item = new QListWidgetItem(MapTheme::icon(icon), title + QLatin1Char('\n') + subtitle, this);
+	auto item = new QListWidgetItem(MapTheme::icon(icon),
+								   subtitle.isEmpty() ? title : title + QLatin1Char('\n') + subtitle, this);
 	item->setData(Qt::UserRole, value);
 	item->setData(Qt::UserRole + 1, id);
 	item->setToolTip(value);
-	item->setSizeHint({0, 48});
+	item->setSizeHint({0, subtitle.isEmpty() ? 34 : 46});
 }
 
 
@@ -141,7 +166,12 @@ void CommandList::showPlaceholder()
 	if (visibleRows > 0)
 	{
 		// записи после последней строки прокручиваются; 10 px — поля и рамка списка
-		setFixedHeight(item(0)->sizeHint().height() * std::min(count(), visibleRows) + 10);
+		int height = 10;
+		for (int row = 0; row < std::min(count(), visibleRows); ++row)
+		{
+			height += item(row)->sizeHint().height();
+		}
+		setFixedHeight(height);
 	}
 }
 
@@ -204,19 +234,29 @@ CommandDialog::CommandDialog(Icon icon, const QString& title, const QString& act
 
 	auto layout = new QVBoxLayout(this);
 	m_layout = layout;
-	layout->setContentsMargins(24, 24, 24, 24);
-	layout->setSpacing(8);
+	layout->setContentsMargins(0, 0, 0, 0);
+	layout->setSpacing(0);
 
-	auto header = new QHBoxLayout;
-	header->setSpacing(8);
+	auto headerFrame = new MapTheme::HeaderBand;
+	headerFrame->setObjectName(QStringLiteral("commandHeader"));
+	auto header = new QHBoxLayout(headerFrame);
+	header->setContentsMargins(20, 16, 20, 6);
+	header->setSpacing(12);
 	auto picture = new QLabel;
-	picture->setPixmap(MapTheme::icon(icon).pixmap(24, 24));
+	picture->setPixmap(MapTheme::icon(icon, MapTheme::PrimaryText).pixmap(20, 20));
+	picture->setFixedSize(40, 40);
+	picture->setAlignment(Qt::AlignCenter);
+	// стиль — из общей таблицы: свой setStyleSheet здесь не дал бы окнам-наследникам добавить правила
+	picture->setObjectName(QStringLiteral("headerIcon"));
 	auto heading = new QLabel(title);
 	m_heading = heading;
 	heading->setProperty("kind", QStringLiteral("heading"));
 	header->addWidget(picture);
-	header->addWidget(heading, 1);
-	layout->addLayout(header);
+	auto identity = new QVBoxLayout;
+	identity->setSpacing(2);
+	identity->addWidget(heading);
+	header->addLayout(identity, 1);
+	layout->addWidget(headerFrame);
 
 	auto target = new QHBoxLayout;
 	auto targetLabel = new QLabel(targetText(computers, master.selectedComputerControlInterfaces().isEmpty()));
@@ -224,14 +264,14 @@ CommandDialog::CommandDialog(Icon icon, const QString& title, const QString& act
 	targetLabel->setTextFormat(Qt::PlainText);
 	targetLabel->setProperty("kind", QStringLiteral("muted"));
 	targetLabel->setWordWrap(true);
-	target->addWidget(targetLabel, 1);
-	layout->addLayout(target);
+	target->addWidget(targetLabel);
+	identity->addLayout(target);
 
 	if (computers.size() > 1)
 	{
 		auto show = link(QStringLiteral("Показать список"), QStringLiteral("showTargets"));
 		show->setCheckable(true);
-		target->addWidget(show, 0, Qt::AlignTop);
+		header->addWidget(show);
 
 		auto names = new QListWidget;
 		names->setObjectName(QStringLiteral("targets"));
@@ -247,8 +287,8 @@ CommandDialog::CommandDialog(Icon icon, const QString& title, const QString& act
 		connect(show, &QPushButton::toggled, names, &QWidget::setVisible);
 	}
 
-	layout->addWidget(separator());
 	m_body->setSpacing(8);
+	m_body->setContentsMargins(20, 12, 20, 12);
 	layout->addLayout(m_body, 1);
 
 	m_targetError->setObjectName(QStringLiteral("targetError"));
@@ -256,24 +296,27 @@ CommandDialog::CommandDialog(Icon icon, const QString& title, const QString& act
 	m_targetError->setWordWrap(true);
 	m_targetError->hide();
 	layout->addWidget(m_targetError);
-	layout->addWidget(separator());
-
-	auto footer = new QHBoxLayout;
+	auto footerFrame = new QFrame;
+	footerFrame->setObjectName(QStringLiteral("commandFooter"));
+	auto footer = new QHBoxLayout(footerFrame);
+	footer->setContentsMargins(20, 10, 20, 12);
 	m_footer = footer;
 	footer->setSpacing(8);
 	footer->addStretch();
 	m_cancel->setObjectName(QStringLiteral("cancelCommand"));
+	m_cancel->setProperty("kind", QStringLiteral("cancel"));
 	m_cancel->setAutoDefault(false);
 	m_action->setObjectName(QStringLiteral("runCommand"));
 	m_action->setProperty("kind", QStringLiteral("primary"));
 	m_action->setDefault(true);
+	m_cancel->setMinimumWidth(96);
+	m_action->setMinimumWidth(124);
 	for (auto button : {m_cancel, m_action})
 	{
-		button->setMinimumWidth(150);
 		button->setCursor(Qt::PointingHandCursor);
 		footer->addWidget(button);
 	}
-	layout->addLayout(footer);
+	layout->addWidget(footerFrame);
 
 	connect(m_cancel, &QPushButton::clicked, this, &CommandDialog::reject);
 	connect(m_action, &QPushButton::clicked, this, &CommandDialog::accept);
@@ -286,6 +329,7 @@ void CommandDialog::setSubtitle(const QString& text)
 	auto label = new QLabel(text);
 	label->setObjectName(QStringLiteral("subtitle"));
 	label->setWordWrap(true);
+	label->setContentsMargins(20, 9, 20, 0);
 	m_layout->insertWidget(1, label);
 }
 
@@ -386,6 +430,13 @@ QLabel* CommandDialog::addError(QVBoxLayout* layout, const char* name)
 
 
 
+void CommandDialog::markField(QLabel* error, QWidget* field)
+{
+	error->installEventFilter(new FieldMark(error, field));
+}
+
+
+
 void CommandDialog::showError(QLabel* label, const QString& text)
 {
 	label->setText(text);
@@ -404,8 +455,9 @@ QVBoxLayout* CommandDialog::addSection(const QString& title, const char* name, Q
 	header->setCursor(Qt::PointingHandCursor);
 	// раскрытый блок — не «выбранная» кнопка, поэтому без оранжевой заливки
 	header->setStyleSheet(QStringLiteral("QPushButton { text-align: left; }"
-										 "QPushButton:checked { background: #FFFFFF; border-color: #D8DBE0; color: #111318; }"
-										 "QPushButton:focus { border-color: #C2410C; }"));
+										 "QPushButton:checked { background: %3; border-color: %1; color: %2; }"
+										 "QPushButton:focus { border-color: %3; }")
+						  .arg(MapTheme::Border.name(), MapTheme::TextPrimary.name(), MapTheme::Surface.name()));
 
 	auto content = new QWidget;
 	auto rows = new QVBoxLayout(content);
@@ -438,23 +490,29 @@ QWidget* CommandDialog::createRecent(const QString& heading, const QString& key,
 	auto clear = link(QStringLiteral("Очистить"), QLatin1String(name) + QStringLiteral("Clear"));
 	top->addWidget(label, 1);
 	top->addWidget(clear);
-	rows->addLayout(top);
+	auto tools = new QWidget;
+	tools->setLayout(top);
+	top->setContentsMargins(0, 0, 0, 0);
+	rows->addWidget(tools);
 
 	auto list = new CommandList(name);
 	list->picked = fill;
 	list->visibleRows = 3;
 	rows->addWidget(list);
+	rows->addStretch();
 
-	const auto refresh = [this, list, clear, key, icon]() {
+	const auto refresh = [this, list, clear, tools, heading, key, icon]() {
 		list->clear();
 		const auto values = CommandHistory::read(userConfig(), key);
 		for (const auto& value : values)
 		{
 			const auto lines = value.split(QLatin1Char('\n'));
-			list->addEntry(icon, lines.first(), lines.size() > 1 ? QStringLiteral("и ещё строк: %1").arg(lines.size() - 1)
-																 : QStringLiteral("недавнее"), value);
+			list->addEntry(icon, lines.first(),
+						   lines.size() > 1 ? QStringLiteral("и ещё строк: %1").arg(lines.size() - 1) : QString(), value);
 		}
 		clear->setEnabled(values.isEmpty() == false);
+		clear->setVisible(values.isEmpty() == false);
+		tools->setVisible(heading.isEmpty() == false || values.isEmpty() == false);
 		list->showPlaceholder();
 	};
 	connect(clear, &QPushButton::clicked, this, [this, key, refresh]() {
@@ -473,6 +531,28 @@ void CommandDialog::setVisible(bool visible)
 {
 	if (visible && isVisible() == false)
 	{
+		ensurePolished();
+		const auto available = screen()->availableGeometry().size() - QSize(16, 44);
+		const auto wanted = layout()->sizeHint();
+		if (wanted.height() > available.height() &&
+			!findChild<QScrollArea*>(QStringLiteral("collectScroll")) &&
+			!findChild<QScrollArea*>(QStringLiteral("commandScroll")))
+		{
+			auto scroll = new QScrollArea;
+			scroll->setObjectName(QStringLiteral("commandScroll"));
+			scroll->setFrameShape(QFrame::NoFrame);
+			scroll->setWidgetResizable(true);
+			scroll->setFocusPolicy(Qt::NoFocus);
+			auto contents = new QWidget;
+			contents->setAutoFillBackground(false);
+			const int index = m_layout->indexOf(m_body);
+			m_layout->removeItem(m_body);
+			m_body->setParent(nullptr);
+			contents->setLayout(m_body);
+			scroll->setWidget(contents);
+			m_layout->insertWidget(index, scroll, 1);
+			resize(QSize(wanted.width() + style()->pixelMetric(QStyle::PM_ScrollBarExtent), wanted.height()).boundedTo(available));
+		}
 		// «Отмена» и действие созданы раньше полей: без этого Tab начинал бы с них
 		QWidget* last = nullptr;
 		QWidget* input = nullptr;
@@ -500,11 +580,14 @@ void CommandDialog::setVisible(bool visible)
 		}
 
 		// короткое проявление окна; закрывается сразу, чтобы не задерживать
-		auto fade = new QPropertyAnimation(this, "windowOpacity", this);
-		fade->setDuration(140);
-		fade->setStartValue(0.0);
-		fade->setEndValue(1.0);
-		fade->start(QAbstractAnimation::DeleteWhenStopped);
+		if (MapTheme::motion())
+		{
+			auto fade = new QPropertyAnimation(this, "windowOpacity", this);
+			fade->setDuration(140);
+			fade->setStartValue(0.0);
+			fade->setEndValue(1.0);
+			fade->start(QAbstractAnimation::DeleteWhenStopped);
+		}
 	}
 
 	QDialog::setVisible(visible);

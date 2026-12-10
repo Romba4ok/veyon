@@ -33,6 +33,7 @@ public:
 
 private:
 	void updateScreens();
+	void typeAdminPassword();
 
 	RemoteAccessWidget* m_parent;
 
@@ -43,6 +44,7 @@ private:
 	QLabel* m_statusText{nullptr};
 	QPushButton* m_screenButton{nullptr};
 	QAction* m_shortcuts{nullptr};
+	QAction* m_password{nullptr};
 	QPushButton* m_fullScreenButton{nullptr};
 	QPushButton* m_controlButton{nullptr};
 

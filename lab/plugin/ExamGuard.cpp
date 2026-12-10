@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include <algorithm>
+
 #include <QDir>
 #include <QFile>
 #include <QSettings>
@@ -48,9 +50,14 @@ static QString processName(DWORD pid)
 }
 
 
-// Ctrl+Alt+Del перехватить нельзя, поэтому диспетчер задач закрываем сразу после запуска
-static void closeTaskManager()
+// Ctrl+Alt+Del перехватить нельзя, поэтому диспетчер задач закрываем сразу после запуска.
+// Так же закрываются любые браузеры, кроме Edge экзамена: политика ограничивает только Edge
+static void closeForbiddenProcesses()
 {
+	static const wchar_t* const forbidden[] = {
+		L"Taskmgr.exe", L"chrome.exe", L"firefox.exe", L"opera.exe", L"brave.exe", L"vivaldi.exe",
+		L"browser.exe", L"iexplore.exe", L"waterfox.exe", L"chromium.exe", L"tor.exe", L"yandex.exe"};
+
 	const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
 	if (snapshot == INVALID_HANDLE_VALUE)
 	{
@@ -61,7 +68,8 @@ static void closeTaskManager()
 	entry.dwSize = sizeof(entry);
 	for (auto ok = Process32FirstW(snapshot, &entry); ok; ok = Process32NextW(snapshot, &entry))
 	{
-		if (_wcsicmp(entry.szExeFile, L"Taskmgr.exe") == 0)
+		if (std::any_of(std::begin(forbidden), std::end(forbidden),
+						[&entry](const wchar_t* name) { return _wcsicmp(entry.szExeFile, name) == 0; }))
 		{
 			const auto process = OpenProcess(PROCESS_TERMINATE, FALSE, entry.th32ProcessID);
 			if (process)
@@ -171,6 +179,67 @@ bool ExamGuard::isBlockedKey(unsigned int vk, bool ctrl, bool alt)
 
 
 
+static const auto PolicyKey = QStringLiteral("HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge");
+
+
+ExamGuard::PolicyValues ExamGuard::policyValues(const QUrl& url)
+{
+	// узел и узел без «www.»: сайт может отвечать на оба; поддомены разрешены самим правилом
+	auto host = url.host().toLower();
+	QStringList hosts{host};
+	if (host.startsWith(QStringLiteral("www.")))
+	{
+		hosts.append(host.mid(4));
+	}
+
+	PolicyValues values;
+	int number = 1;
+	for (const auto& blocked : {QStringLiteral("*"), QStringLiteral("edge://*"), QStringLiteral("chrome://*"),
+								QStringLiteral("file://*"), QStringLiteral("view-source:*"), QStringLiteral("javascript:*")})
+	{
+		values.append({QStringLiteral("URLBlocklist/%1").arg(number++), blocked});
+	}
+	number = 1;
+	for (const auto& allowed : std::as_const(hosts))
+	{
+		values.append({QStringLiteral("URLAllowlist/%1").arg(number++), allowed});
+	}
+	values.append({QStringLiteral("ExtensionInstallBlocklist/1"), QStringLiteral("*")});
+	values.append({QStringLiteral("DeveloperToolsAvailability"), 2});
+	values.append({QStringLiteral("InPrivateModeAvailability"), 1});
+	values.append({QStringLiteral("BrowserGuestModeEnabled"), 0});
+	values.append({QStringLiteral("BrowserSignin"), 0});
+	values.append({QStringLiteral("AllowFileSelectionDialogs"), 0});
+	return values;
+}
+
+
+
+void ExamGuard::applyPolicy(const QUrl& url)
+{
+	clearPolicy();
+	QSettings policy(PolicyKey, QSettings::NativeFormat);
+	for (const auto& [key, value] : policyValues(url))
+	{
+		policy.setValue(key, value);
+	}
+	policy.sync();
+}
+
+
+
+void ExamGuard::clearPolicy()
+{
+	QSettings policy(PolicyKey, QSettings::NativeFormat);
+	for (const auto& [key, value] : policyValues(QUrl()))
+	{
+		policy.remove(key.section(QLatin1Char('/'), 0, 0));
+	}
+	policy.sync();
+}
+
+
+
 bool ExamGuard::start(const QUrl& url)
 {
 	if (isAllowedUrl(url) == false)
@@ -244,7 +313,7 @@ void ExamGuard::launchBrowser()
 
 void ExamGuard::enforce()
 {
-	closeTaskManager();
+	closeForbiddenProcesses();
 
 	if (m_browser.state() == QProcess::NotRunning)
 	{

@@ -11,7 +11,8 @@
 #include <QSplitter>
 #include <QStyleHints>
 
-#include "AboutDialog.h"
+#include "MasterAboutDialog.h"
+#include "CommandBar.h"
 #include "AccessControlProvider.h"
 #include "AuthenticationCredentials.h"
 #include "BuiltinFeatures.h"
@@ -20,6 +21,7 @@
 #include "ComputerSelectPanel.h"
 #include "FeatureManager.h"
 #include "MainWindow.h"
+#include "MapTheme.h"
 #include "MasterShell.h"
 #include "MonitoringMode.h"
 #include "NetworkObjectDirectory.h"
@@ -120,7 +122,7 @@ MainWindow::MainWindow(VeyonMaster& masterCore, QWidget* parent) :
 	for (auto* splitter : {slideshowSpotlightSplitter, monitoringSplitter, mainSplitter})
 	{
 		splitter->setHandleWidth(7);
-		splitter->setStyleSheet(QStringLiteral("QSplitter::handle:hover{background-color:#66a0b3;}"));
+		splitter->setStyleSheet(MapTheme::resolve(QStringLiteral("QSplitter::handle:hover{background-color:@BorderStrong;}")));
 
 		splitter->installEventFilter(this);
 
@@ -489,7 +491,7 @@ void MainWindow::keyPressEvent(QKeyEvent* event)
 
 void MainWindow::showAboutDialog()
 {
-	AboutDialog(this).exec();
+	MasterAboutDialog(this).exec();
 }
 
 
@@ -553,7 +555,7 @@ void MainWindow::addSubFeaturesToToolButton(QToolButton* button, const Feature& 
 
 	for (const auto& subFeature : subFeatures)
 	{
-		auto action = menu->addAction(QIcon(subFeature.iconUrl()), subFeature.displayName(),
+		auto action = menu->addAction(CommandBar::iconForFeature(subFeature), subFeature.displayName(),
 #if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
 									  subFeature.shortcut(),
 #endif

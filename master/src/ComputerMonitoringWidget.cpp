@@ -8,6 +8,7 @@
 #include <QTimer>
 
 #include "ComputerControlListModel.h"
+#include "CommandBar.h"
 #include "ComputerItemDelegate.h"
 #include "ComputerMonitoringModel.h"
 #include "ComputerMonitoringWidget.h"
@@ -262,7 +263,7 @@ void ComputerMonitoringWidget::populateFeatureMenu(const ComputerControlInterfac
 
 void ComputerMonitoringWidget::addFeatureToMenu(const Feature& feature, const QString& label)
 {
-	m_featureMenu->addAction(QIcon(feature.iconUrl()),
+	m_featureMenu->addAction(CommandBar::iconForFeature(feature),
 							 label,
 							 this, [=, this]() { runFeature(feature); });
 }
@@ -271,11 +272,11 @@ void ComputerMonitoringWidget::addFeatureToMenu(const Feature& feature, const QS
 
 void ComputerMonitoringWidget::addSubFeaturesToMenu(const Feature& parentFeature, const FeatureList& subFeatures, const QString& label)
 {
-	auto menu = m_featureMenu->addMenu(QIcon(parentFeature.iconUrl()), label);
+	auto menu = m_featureMenu->addMenu(CommandBar::iconForFeature(parentFeature), label);
 
 	for (const auto& subFeature : subFeatures)
 	{
-		menu->addAction(QIcon(subFeature.iconUrl()), subFeature.displayName(),
+		menu->addAction(CommandBar::iconForFeature(subFeature), subFeature.displayName(),
 #if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
 						subFeature.shortcut(),
 #endif

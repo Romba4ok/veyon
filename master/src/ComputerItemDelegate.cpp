@@ -7,6 +7,7 @@
 #include "ComputerControlListModel.h"
 #include "ComputerItemDelegate.h"
 #include "FeatureManager.h"
+#include "MapTheme.h"
 
 
 ComputerItemDelegate::ComputerItemDelegate(bool fullLengthLabels, QObject* parent) :
@@ -93,8 +94,10 @@ void ComputerItemDelegate::drawFeatureIcons(QPainter* painter, const QPoint& pos
 		const int y = pos.y() + OverlayIconsPadding;
 
 		painter->setRenderHint(QPainter::Antialiasing);
-		painter->setBrush(QColor(255, 255, 255, 192));
-		painter->setPen(QColor(25, 140, 179));
+		auto back = MapTheme::Surface;
+		back.setAlpha(192);
+		painter->setBrush(back);
+		painter->setPen(MapTheme::BorderStrong);
 		painter->drawRoundedRect(QRect(x, y, count * (OverlayIconSize + OverlayIconSpacing), OverlayIconSize),
 								 OverlayIconsRadius, OverlayIconsRadius);
 

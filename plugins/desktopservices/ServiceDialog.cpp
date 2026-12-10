@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <QButtonGroup>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
-#include <QStackedWidget>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -43,8 +43,9 @@ ServiceDialog::ServiceDialog(DesktopServiceObject::Type type, const Presets& pre
 	{
 		m_apps = new QPlainTextEdit;
 		m_apps->setObjectName(QStringLiteral("commandValue"));
+		m_apps->setPlaceholderText(QStringLiteral("Например, notepad.exe"));
 		m_apps->setTabChangesFocus(true);
-		m_apps->setFixedHeight(92);
+		m_apps->setFixedHeight(84);
 		label->setBuddy(m_apps);
 		body()->addWidget(m_apps);
 		auto hint = new QLabel(QStringLiteral("Одно приложение на строку"));
@@ -52,6 +53,7 @@ ServiceDialog::ServiceDialog(DesktopServiceObject::Type type, const Presets& pre
 		body()->addWidget(hint);
 	}
 	m_error = addError(body(), "commandError");
+	markField(m_error, m_address ? static_cast<QWidget*>(m_address) : m_apps);
 	if (m_address)
 	{
 		connect(m_address, &QLineEdit::textChanged, m_error, &QWidget::hide);
@@ -61,28 +63,33 @@ ServiceDialog::ServiceDialog(DesktopServiceObject::Type type, const Presets& pre
 		connect(m_apps, &QPlainTextEdit::textChanged, m_error, &QWidget::hide);
 	}
 
+	auto history = new QFrame;
+	history->setObjectName(QStringLiteral("commandHistory"));
+	auto historyLayout = new QVBoxLayout(history);
+	historyLayout->setContentsMargins(8, 8, 8, 8);
+	historyLayout->setSpacing(6);
 	auto tabs = new QHBoxLayout;
-	tabs->setSpacing(8);
+	tabs->setSpacing(4);
 	auto group = new QButtonGroup(this);
-	auto pages = new QStackedWidget;
 	const auto names = {QStringLiteral("recentTab"), QStringLiteral("savedTab")};
 	int index = 0;
 	for (const auto& name : names)
 	{
 		auto tab = new QPushButton(index == 0 ? QStringLiteral("Недавние") : QStringLiteral("Сохранённые"));
 		tab->setObjectName(name);
+		tab->setProperty("kind", QStringLiteral("historyTab"));
 		tab->setCheckable(true);
 		tab->setAutoDefault(false);
-		tab->setMinimumWidth(150);
 		group->addButton(tab, index++);
 		tabs->addWidget(tab);
 	}
 	tabs->addStretch();
-	body()->addLayout(tabs);
+	historyLayout->addLayout(tabs);
+	body()->addWidget(history);
 
-	pages->addWidget(createRecent(isWebsite() ? QStringLiteral("Недавние сайты") : QStringLiteral("Недавние запуски"),
-								  historyKey(), "recent", isWebsite() ? Icon::Globe : Icon::Window,
-								  [this](const QString& value) { setText(value); }));
+	auto recent = createRecent({}, historyKey(), "recent", isWebsite() ? Icon::Globe : Icon::Window,
+							   [this](const QString& value) { setText(value); });
+	historyLayout->addWidget(recent);
 
 	m_saved = new CommandList("saved");
 	m_saved->visibleRows = 3;
@@ -92,17 +99,22 @@ ServiceDialog::ServiceDialog(DesktopServiceObject::Type type, const Presets& pre
 		showSaved();
 	};
 	m_saved->setToolTip(QStringLiteral("Delete — удалить свою запись"));
-	pages->addWidget(m_saved);
-	body()->addWidget(pages);
-	connect(group, &QButtonGroup::idClicked, pages, &QStackedWidget::setCurrentIndex);
+	historyLayout->addWidget(m_saved);
+	m_saved->hide();
+	const auto showHistory = [this, recent](int index) {
+		recent->setVisible(index == 0);
+		m_saved->setVisible(index == 1);
+		adjustSize();
+	};
+	connect(group, &QButtonGroup::idClicked, this, showHistory);
 	group->button(0)->setChecked(true);
 
 	auto save = new QPushButton(isWebsite() ? QStringLiteral("Сохранить сайт") : QStringLiteral("Сохранить набор"));
 	save->setObjectName(QStringLiteral("savePreset"));
-	save->setProperty("kind", QStringLiteral("link"));
+	save->setProperty("kind", QStringLiteral("soft"));
 	save->setCheckable(true);
 	save->setAutoDefault(false);
-	body()->addWidget(save, 0, Qt::AlignLeft);
+	historyLayout->addWidget(save, 0, Qt::AlignLeft);
 
 	auto form = new QWidget;
 	auto row = new QHBoxLayout(form);
@@ -112,21 +124,28 @@ ServiceDialog::ServiceDialog(DesktopServiceObject::Type type, const Presets& pre
 	name->setPlaceholderText(QStringLiteral("Название"));
 	auto store = new QPushButton(QStringLiteral("Сохранить"));
 	store->setObjectName(QStringLiteral("storePreset"));
+	store->setProperty("kind", QStringLiteral("outline"));
 	store->setAutoDefault(false);
 	row->addWidget(name, 1);
 	row->addWidget(store);
 	form->hide();
-	body()->addWidget(form);
-	auto nameError = addError(body(), "presetError");
-	connect(save, &QPushButton::toggled, this, [form, name](bool open) {
+	historyLayout->addWidget(form);
+	auto nameError = addError(historyLayout, "presetError");
+	markField(nameError, name);
+	connect(save, &QPushButton::toggled, this, [this, form, name, nameError](bool open) {
 		form->setVisible(open);
 		if (open)
 		{
 			name->setFocus();
 		}
+		else
+		{
+			showError(nameError, {});
+		}
+		adjustSize();
 	});
 
-	const auto storePreset = [this, name, nameError, save, group, pages]() {
+	const auto storePreset = [this, name, nameError, save, group, showHistory]() {
 		showError(nameError, {});
 		if (check() == false)
 		{
@@ -142,7 +161,7 @@ ServiceDialog::ServiceDialog(DesktopServiceObject::Type type, const Presets& pre
 		save->setChecked(false);
 		showSaved();
 		group->button(1)->setChecked(true);
-		pages->setCurrentIndex(1);
+		showHistory(1);
 	};
 	connect(store, &QPushButton::clicked, this, storePreset);
 

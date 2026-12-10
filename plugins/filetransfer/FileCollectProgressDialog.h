@@ -48,6 +48,8 @@ private:
 	void refresh();
 	void showResult();
 	void updateRow(Row& row);
+	// цвет полосы по итогу: "success", "error" или пусто (идёт)
+	void setResult(const QString& result);
 	ComputerControlInterfaceList failedComputers() const;
 
 	// контроллер удаляет выключение функции (в том числе при закрытии Master)

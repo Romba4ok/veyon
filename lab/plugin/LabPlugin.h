@@ -102,4 +102,5 @@ private:
 	// на ученическом ПК
 	ExamGuard* m_guard = nullptr;
 	QTimer* m_examTimeout = nullptr;
+	QTimer* m_policyTimeout = nullptr;
 };

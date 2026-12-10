@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <QCoreApplication>
 #include <QDesktopServices>
+#include <QDateTime>
+#include <QHBoxLayout>
 #include <QDialog>
 #include <QDir>
 #include <QFile>
@@ -62,6 +64,11 @@ LabPlugin::LabPlugin(QObject* parent) :
 								QStringLiteral(":/distribute-files.png"))),
 	m_features({m_examFeature, m_recordFeature, m_updateFeature, m_installFeature})
 {
+	// после перезагрузки посреди экзамена политика не должна остаться; преподаватель повторит команду сам
+	if (VeyonCore::component() == VeyonCore::Component::Server)
+	{
+		ExamGuard::clearPolicy();
+	}
 }
 
 
@@ -151,6 +158,7 @@ void LabPlugin::startExam(VeyonMasterInterface& master, const ComputerControlInt
 	dialog.body()->addWidget(label);
 	dialog.body()->addWidget(address);
 	auto error = dialog.addError(dialog.body(), "commandError");
+	CommandDialog::markField(error, address);
 	connect(address, &QLineEdit::textChanged, error, &QWidget::hide);
 	auto hint = new QLabel(computers.size() == 1 ? QStringLiteral("На этом ПК откроется режим экзамена и начнётся запись экрана.")
 												 : QStringLiteral("На этих ПК откроется режим экзамена и начнётся запись экранов."));
@@ -183,11 +191,46 @@ void LabPlugin::startExam(VeyonMasterInterface& master, const ComputerControlInt
 	auto status = statusWindow(master, MapTheme::Icon::Shield, QStringLiteral("Идёт экзамен"),
 							   QStringLiteral("Закончить экзамен"), computers);
 	m_examDialog = status;
+	// таймер, «запись включена» и сколько ПК на связи
+	auto clockRow = new QHBoxLayout;
+	auto clock = new QLabel(QStringLiteral("00:00:00"));
+	clock->setObjectName(QStringLiteral("examClock"));
+	clock->setStyleSheet(QStringLiteral("font-family: Manrope; font-size: 40px; font-weight: 800;"));
+	auto recording = new QLabel(QStringLiteral("Запись включена"));
+	recording->setProperty("kind", QStringLiteral("online"));
+	clockRow->addWidget(clock);
+	clockRow->addWidget(recording, 0, Qt::AlignVCenter);
+	clockRow->addStretch();
+	status->body()->addLayout(clockRow);
 	auto site = new QLabel(m_examUrl);
 	site->setTextFormat(Qt::PlainText);
 	site->setWordWrap(true);
 	status->body()->addWidget(site);
-	status->body()->addWidget(new QLabel(QStringLiteral("Окно можно закрыть, экзамен продолжится.")));
+	auto online = new QLabel;
+	online->setObjectName(QStringLiteral("examOnline"));
+	online->setProperty("kind", QStringLiteral("subheading"));
+	status->body()->addWidget(online);
+	auto hide = new QLabel(QStringLiteral("Окно можно скрыть, экзамен продолжится. Не закрывайте Veyon Master, пока идёт запись."));
+	hide->setProperty("kind", QStringLiteral("muted"));
+	hide->setWordWrap(true);
+	status->body()->addWidget(hide);
+	auto since = QDateTime::currentDateTime();
+	auto refresh = [clock, online, since, computers]() {
+		const auto seconds = since.secsTo(QDateTime::currentDateTime());
+		clock->setText(QStringLiteral("%1:%2:%3").arg(seconds / 3600, 2, 10, QLatin1Char('0'))
+						   .arg(seconds / 60 % 60, 2, 10, QLatin1Char('0')).arg(seconds % 60, 2, 10, QLatin1Char('0')));
+		int connected = 0;
+		for (const auto& computer : computers)
+		{
+			connected += computer->state() == ComputerControlInterface::State::Connected;
+		}
+		online->setText(QStringLiteral("На связи: %1 из %2").arg(connected).arg(computers.size()));
+	};
+	auto tick = new QTimer(status);
+	connect(tick, &QTimer::timeout, status, refresh);
+	tick->start(1000);
+	refresh();
+	status->actionButton()->setProperty("kind", QStringLiteral("destructive"));
 	connect(status->actionButton(), &QPushButton::clicked, this, [this]() { stopExam(); });
 
 	const auto send = [this]() {
@@ -233,6 +276,26 @@ bool LabPlugin::handleFeatureMessage(VeyonServerInterface& server, const Message
 	if (message.featureUid() != m_examFeature.uid())
 	{
 		return false;
+	}
+
+	// политика Edge ставится здесь, с правами системы, до запуска браузера; без повторов команды
+	// от преподавателя она сама снимается, как и режим экзамена на ПК
+	if (message.command<FeatureCommand>() == FeatureCommand::StopExam)
+	{
+		ExamGuard::clearPolicy();
+		delete m_policyTimeout;
+		m_policyTimeout = nullptr;
+	}
+	else if (const QUrl url(message.argument(Argument::Url).toString()); ExamGuard::isAllowedUrl(url))
+	{
+		ExamGuard::applyPolicy(url);
+		if (m_policyTimeout == nullptr)
+		{
+			m_policyTimeout = new QTimer(this);
+			m_policyTimeout->setSingleShot(true);
+			connect(m_policyTimeout, &QTimer::timeout, this, []() { ExamGuard::clearPolicy(); });
+		}
+		m_policyTimeout->start(ExamTimeoutMs);
 	}
 
 	// обработчик работает с правами ученика: браузер нельзя запускать от имени системы

@@ -62,6 +62,7 @@ protected:
 	void mouseDoubleClickEvent(QMouseEvent* event) override;
 	void wheelEvent(QWheelEvent* event) override;
 	void keyPressEvent(QKeyEvent* event) override;
+	void leaveEvent(QEvent* event) override;
 	void resizeEvent(QResizeEvent* event) override;
 
 private:
@@ -84,5 +85,6 @@ private:
 	int m_handle = -1;
 	QPointF m_dragStart;
 	QPointF m_panStart;
+	int m_hover = -1;
 	QRectF m_rectStart;
 };

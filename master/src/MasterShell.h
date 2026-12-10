@@ -53,6 +53,9 @@ public:
 	// соединения карты, по которым уходили команды
 	ComputerControlInterfaceList keptComputers() const;
 
+protected:
+	void resizeEvent(QResizeEvent* event) override;
+
 private:
 	QWidget* createSidebar();
 
@@ -63,4 +66,5 @@ private:
 	SettingsPage* m_settings;
 	QStackedWidget* m_pages;
 	QButtonGroup* m_navigation;
+	QWidget* m_sidebar = nullptr;
 };

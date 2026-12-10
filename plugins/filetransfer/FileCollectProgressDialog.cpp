@@ -8,6 +8,7 @@
 #include <QLabel>
 #include <QLocale>
 #include <QProgressBar>
+#include <QStyle>
 #include <QPropertyAnimation>
 #include <QPushButton>
 #include <QTreeWidget>
@@ -161,6 +162,7 @@ void FileCollectProgressDialog::run(const ComputerControlInterfaceList& computer
 
 	m_stopped = false;
 	m_running = true;
+	setResult({});
 	m_earlierDuration += m_duration;
 	m_duration = 0;
 	m_samples.clear();
@@ -205,6 +207,15 @@ void FileCollectProgressDialog::retry()
 		return;
 	}
 	run(computers);
+}
+
+
+
+void FileCollectProgressDialog::setResult(const QString& result)
+{
+	m_bar->setProperty("result", result);
+	m_bar->style()->unpolish(m_bar);
+	m_bar->style()->polish(m_bar);
 }
 
 
@@ -309,9 +320,10 @@ void FileCollectProgressDialog::refresh()
 			updateRow(row);
 		}
 
-		const auto color = row.failed ? MapTheme::Error : row.finished ? MapTheme::OnlineText : MapTheme::Text;
+		const auto color = row.failed ? MapTheme::ErrorText : row.finished ? MapTheme::SuccessText : MapTheme::TextPrimary;
 		// значок и слова: состояние читается и без цвета
-		row.item->setIcon(1, MapTheme::icon(row.failed ? Icon::Info : row.finished ? Icon::Shield : Icon::Refresh, color));
+		row.item->setIcon(1, MapTheme::icon(row.failed ? Icon::Info : row.finished ? Icon::Shield : Icon::Refresh,
+										  row.failed || row.finished ? color : MapTheme::PrimaryText));
 		row.item->setText(1, row.status);
 		row.item->setForeground(1, color);
 		row.item->setToolTip(1, row.status);
@@ -403,6 +415,7 @@ void FileCollectProgressDialog::showResult()
 					files == 0 ? QStringLiteral("В выбранной папке нет подходящих файлов или её нет на этих ПК.") :
 								 QStringLiteral("Все выбранные ПК обработаны."));
 	m_stop->hide();
+	setResult(failed > 0 ? QStringLiteral("error") : m_stopped || files == 0 ? QString() : QStringLiteral("success"));
 	m_retry->setVisible(failed > 0);
 	m_retry->setText(QStringLiteral("Повторить для %1 ПК").arg(failed));
 	cancelButton()->setText(QStringLiteral("Закрыть"));

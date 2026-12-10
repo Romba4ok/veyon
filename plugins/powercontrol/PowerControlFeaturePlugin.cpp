@@ -12,6 +12,7 @@
 #include "Computer.h"
 #include "ComputerControlInterface.h"
 #include "FeatureWorkerManager.h"
+#include "MapTheme.h"
 #include "NetworkObjectDirectoryManager.h"
 #include "PlatformCoreFunctions.h"
 #include "PlatformUserFunctions.h"
@@ -317,9 +318,9 @@ bool PowerControlFeaturePlugin::confirmFeatureExecution(const Feature& feature, 
 
 	if (feature == m_rebootFeature)
 	{
-		return QMessageBox::question(parent, tr("Confirm reboot"),
-									 all ? tr("Do you really want to reboot <b>ALL</b> computers?") : tr("Do you really want to reboot the selected computers?")) ==
-			QMessageBox::Yes;
+		return MapTheme::confirmDestructive(parent, tr("Confirm reboot"),
+					   all ? tr("Do you really want to reboot <b>ALL</b> computers?") : tr("Do you really want to reboot the selected computers?"),
+					   tr("Reboot"));
 	}
 	else if (feature == m_powerDownFeature ||
 			 feature == m_powerDownNowFeature ||
@@ -327,9 +328,9 @@ bool PowerControlFeaturePlugin::confirmFeatureExecution(const Feature& feature, 
 			 feature == m_powerDownConfirmedFeature ||
 			 feature == m_powerDownDelayedFeature)
 	{
-		return QMessageBox::question(parent, tr("Confirm power down"),
-									 all ? tr("Do you really want to power down <b>ALL</b> computers?") : tr("Do you really want to power down the selected computers?")) ==
-			QMessageBox::Yes;
+		return MapTheme::confirmDestructive(parent, tr("Confirm power down"),
+					   all ? tr("Do you really want to power down <b>ALL</b> computers?") : tr("Do you really want to power down the selected computers?"),
+					   tr("Power down"));
 	}
 
 	return true;

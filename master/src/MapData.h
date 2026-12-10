@@ -57,6 +57,8 @@ public:
 	void selectLocation(QUuid location);
 
 	static QString stateText(ComputerControlInterface::State state);
+	// вид статуса для MapTheme::status()
+	static QString stateKind(ComputerControlInterface::State state);
 
 	// пусто, если функция отключена в настройках Veyon
 	Feature remoteFeature(bool control) const;

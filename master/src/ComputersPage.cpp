@@ -8,6 +8,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
 #include <QShortcut>
 #include <QSignalBlocker>
@@ -69,26 +70,36 @@ public:
 		const auto state = m_data.state(uid);
 		const auto online = state == ComputerControlInterface::State::Connected;
 		const auto selected = option.state.testFlag(QStyle::State_Selected);
-		const auto card = QRectF(option.rect).adjusted(2, 2, -2, -2);
+		const auto card = QRectF(option.rect).adjusted(4, 5, -4, -5);
 
 		p->save();
 		p->setRenderHint(QPainter::Antialiasing);
 		p->setRenderHint(QPainter::SmoothPixmapTransform);
-		p->setPen(QPen(selected ? MapTheme::Accent : MapTheme::Line, selected ? 2.5 : 1));
-		p->setBrush(Qt::white);
-		p->drawRoundedRect(card, 10, 10);
 
-		const auto area = card.adjusted(12, 12, -12, -102);
+		// под курсором карточка приподнимается; выбранная стоит на месте, чтобы не разъехаться с кнопками
+		const auto view = qobject_cast<const QAbstractItemView*>(option.widget);
+		const auto lift = MapTheme::ease(m_lift[uid], option.state.testFlag(QStyle::State_MouseOver) && selected == false,
+										 view ? view->viewport() : nullptr);
+		const auto body = card.translated(0, -2 * lift);
+		MapTheme::paintShadow(*p, body, 10, 0.7 + lift * 0.5);
+		p->setPen(QPen(selected ? MapTheme::Primary : lift > 0 ? MapTheme::BorderStrong : MapTheme::Border, selected ? 1.5 : 1));
+		p->setBrush(selected ? MapTheme::SelectedBackground : MapTheme::Surface);
+		p->drawRoundedRect(body, 10, 10);
+
+		const auto area = body.adjusted(9, 9, -9, -100);
 		const auto image = online ? m_data.screenImage(uid, index.data(Qt::DecorationRole).value<QImage>()) : QImage{};
 		const auto size = QSizeF(image.isNull() ? QSizeF(16, 9) : QSizeF(image.size())).scaled(area.size(), Qt::KeepAspectRatio);
 		const QRectF screen(area.center() - QPointF(size.width() / 2, size.height() / 2), size);
 
-		p->setPen(Qt::NoPen);
-		p->setBrush(QColor(0xEC, 0xEE, 0xF2));
-		p->drawRoundedRect(screen, 6, 6);
+		QPainterPath clip;
+		clip.addRoundedRect(screen, 11, 11);
+		p->fillPath(clip, MapTheme::Neutral);
 		if (image.isNull() == false)
 		{
+			p->save();
+			p->setClipPath(clip);
 			p->drawImage(screen, image);
+			p->restore();
 		}
 		else
 		{
@@ -96,32 +107,21 @@ public:
 			MapTheme::paintIcon(*p, online ? Icon::Monitor : Icon::MonitorOff,
 								{screen.center().x() - side / 2, screen.center().y() - side / 2, side, side}, MapTheme::Offline);
 		}
-		// корпус и подставка монитора
-		p->setPen(QPen(QColor(0x4B, 0x4F, 0x58), 2, Qt::SolidLine, Qt::RoundCap));
+		p->setPen(MapTheme::Border);
 		p->setBrush(Qt::NoBrush);
-		p->drawRoundedRect(screen, 6, 6);
-		const QPointF foot(screen.center().x(), screen.bottom());
-		p->drawLine(foot, foot + QPointF(0, 8));
-		p->drawLine(foot + QPointF(-16, 9), foot + QPointF(16, 9));
+		p->drawPath(clip);
 
-		const auto top = card.bottom() - 82;
-		p->setPen(Qt::NoPen);
-		p->setBrush(online ? MapTheme::Online : MapTheme::Offline);
-		p->drawEllipse(QPointF(card.left() + 17, top + 11), 4.5, 4.5);
-
-		auto font = option.font;
-		font.setPixelSize(15);
-		font.setBold(true);
-		p->setFont(font);
-		p->setPen(MapTheme::Text);
-		const QRectF title(card.left() + 28, top, card.width() - 36, 22);
+		const auto top = body.bottom() - 94;
+		p->setFont(MapTheme::headingFont(option.font, 16));
+		p->setPen(MapTheme::TextPrimary);
+		const QRectF title(body.left() + 14, top, body.width() - 28, 24);
 		p->drawText(title, Qt::AlignLeft | Qt::AlignVCenter,
 					p->fontMetrics().elidedText(index.data(Qt::DisplayRole).toString(), Qt::ElideMiddle, int(title.width())));
 
-		font.setBold(false);
-		font.setPixelSize(14);
+		auto font = option.font;
+		font.setPixelSize(13);
+		font.setWeight(QFont::DemiBold);
 		p->setFont(font);
-		p->setPen(online ? MapTheme::OnlineText : MapTheme::OfflineText);
 		auto status = MapData::stateText(state);
 		const auto user = controlInterface->userFullName().isEmpty() ? controlInterface->userLoginName()
 																	 : controlInterface->userFullName();
@@ -129,19 +129,27 @@ public:
 		{
 			status += QStringLiteral(" · ") + user;
 		}
-		const QRectF line(card.left() + 28, top + 22, card.width() - 36, 20);
-		p->drawText(line, Qt::AlignLeft | Qt::AlignVCenter,
-					p->fontMetrics().elidedText(status, Qt::ElideRight, int(line.width())));
+		status = p->fontMetrics().elidedText(status, Qt::ElideRight, int(body.width() - 52));
+		const QRectF pill(body.left() + 12, top + 27, p->fontMetrics().horizontalAdvance(status) + 28, 24);
+		p->setPen(Qt::NoPen);
+		const auto colors = MapTheme::status(MapData::stateKind(state));
+		// на выбранной карточке пилюля белая, иначе сливается с подсветкой
+		p->setBrush(selected && online == false ? MapTheme::Surface : colors.back);
+		p->drawRoundedRect(pill, 12, 12);
+		p->setBrush(colors.dot);
+		p->drawEllipse(QPointF(pill.left() + 11, pill.center().y()), 3.5, 3.5);
+		p->setPen(colors.text);
+		p->drawText(pill.adjusted(19, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, status);
 
 		if (selected)
 		{
-			const QRectF box(card.right() - 32, card.top() + 9, 22, 22);
+			const QRectF box(body.right() - 34, body.top() + 12, 24, 24);
 			p->setPen(Qt::NoPen);
-			p->setBrush(MapTheme::Accent);
-			p->drawRoundedRect(box, 5, 5);
-			p->setPen(QPen(Qt::white, 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-			p->drawPolyline(QPolygonF{box.topLeft() + QPointF(5, 11), box.topLeft() + QPointF(9, 15),
-									  box.topLeft() + QPointF(17, 7)});
+			p->setBrush(MapTheme::PrimaryPressed);
+			p->drawEllipse(box);
+			p->setPen(QPen(MapTheme::Surface, 2.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+			p->drawPolyline(QPolygonF{box.topLeft() + QPointF(6, 12), box.topLeft() + QPointF(10, 16),
+									  box.topLeft() + QPointF(18, 8)});
 		}
 
 		p->restore();
@@ -150,6 +158,7 @@ public:
 
 private:
 	MapData& m_data;
+	mutable QHash<QUuid, double> m_lift;
 };
 
 
@@ -205,9 +214,11 @@ ComputersPage::ComputersPage(MapData& data, ComputerMonitoringWidget* view, QWid
 	setAttribute(Qt::WA_StyledBackground);
 
 	m_view->setItemDelegate(new CardDelegate(data, this));
-	m_view->setSpacing(8);
-	m_view->setStyleSheet(QStringLiteral("QListView { background: %1; border: 1px solid %2; border-radius: 12px; }")
-						  .arg(MapTheme::Canvas.name(), MapTheme::Line.name()));
+	m_view->setSpacing(6);
+	m_view->setMouseTracking(true);
+	m_view->viewport()->setAttribute(Qt::WA_Hover);
+	m_view->setStyleSheet(QStringLiteral("QListView { background: %1; border: 1px solid %2; border-radius: 12px; padding: 6px; }")
+						  .arg(MapTheme::Surface.name(), MapTheme::Border.name()));
 
 	auto rows = new QVBoxLayout(this);
 	rows->setContentsMargins(24, 24, 24, 16);
@@ -242,7 +253,6 @@ ComputersPage::ComputersPage(MapData& data, ComputerMonitoringWidget* view, QWid
 	m_stack->addWidget(m_empty);
 	m_stack->addWidget(m_noResults);
 	m_stack->addWidget(m_content);
-	m_content->show();
 	rows->addWidget(m_stack, 1);
 	m_bottom = createBottomBar();
 	rows->addWidget(m_bottom);
@@ -340,7 +350,7 @@ QWidget* ComputersPage::createFilterRow()
 
 	m_roomBox = new MapTheme::ComboBox;
 	m_roomBox->setObjectName(QStringLiteral("computersRoom"));
-	m_roomBox->setMinimumWidth(230);
+	m_roomBox->setMinimumWidth(200);
 	m_roomBox->setPlaceholderText(QStringLiteral("Выберите кабинет"));
 
 	m_search = new QLineEdit;
@@ -348,7 +358,7 @@ QWidget* ComputersPage::createFilterRow()
 	m_search->setPlaceholderText(QStringLiteral("Найти ПК"));
 	m_search->setToolTip(QStringLiteral("Поиск по имени ПК или пользователя"));
 	m_search->setClearButtonEnabled(true);
-	m_search->addAction(MapTheme::icon(Icon::Search, MapTheme::Muted), QLineEdit::LeadingPosition);
+	m_search->addAction(MapTheme::icon(Icon::Search), QLineEdit::LeadingPosition);
 
 	m_filterButton = new MenuButton(QStringLiteral("Фильтры"));
 	m_filterButton->setObjectName(QStringLiteral("computersFilters"));
@@ -394,18 +404,19 @@ QWidget* ComputersPage::createFilterRow()
 	connect(m_search, &QLineEdit::textChanged, control<QLineEdit>("filterLineEdit"), &QLineEdit::setText);
 
 	// первые два фильтра — те же кнопки, что переключаются в «Настройках»
-	const auto add = [this, filterMenu](const QString& text, const char* name) {
-		auto action = filterMenu->addAction(text);
+	const auto add = [this, filterMenu](const QString& text, const char* name, Icon icon) {
+		auto action = filterMenu->addAction(MapTheme::menuIcon(icon), text);
 		action->setObjectName(QLatin1String(name));
 		action->setCheckable(true);
 		m_filters.append(action);
 		return action;
 	};
-	auto powered = add(QStringLiteral("Только включённые ПК"), "filterPoweredOn");
-	auto users = add(QStringLiteral("Только ПК с вошедшими пользователями"), "filterWithUsers");
-	auto offline = add(QStringLiteral("Только не в сети"), "filterOffline");
+	auto powered = add(QStringLiteral("Только включённые ПК"), "filterPoweredOn", Icon::MonitorCheck);
+	auto users = add(QStringLiteral("Только ПК с вошедшими пользователями"), "filterWithUsers", Icon::MonitorUser);
 	filterMenu->addSeparator();
-	filterMenu->addAction(QStringLiteral("Сбросить фильтры"), this, [this]() {
+	auto offline = add(QStringLiteral("Только не в сети"), "filterOffline", Icon::MonitorSlash);
+	filterMenu->addSeparator();
+	filterMenu->addAction(MapTheme::menuIcon(Icon::Refresh), QStringLiteral("Сбросить фильтры"), this, [this]() {
 		for (auto action : std::as_const(m_filters))
 		{
 			action->setChecked(false);
@@ -483,30 +494,30 @@ void ComputersPage::fillSizeMenu(QMenu* menu)
 		slider->setValue(value);
 	});
 
-	const auto mirror = [this, menu](const QString& text, const char* name) {
+	const auto mirror = [this, menu](const QString& text, const char* name, Icon icon) {
 		auto target = control<QToolButton>(name);
-		auto action = menu->addAction(text);
+		auto action = menu->addAction(MapTheme::menuIcon(icon), text);
 		action->setCheckable(true);
 		action->setChecked(target->isChecked());
 		connect(action, &QAction::toggled, target, &QAbstractButton::setChecked);
 		connect(target, &QAbstractButton::toggled, action, &QAction::setChecked);
 	};
-	mirror(QStringLiteral("Подбирать автоматически"), "autoAdjustComputerIconSizeButton");
+	mirror(QStringLiteral("Подбирать автоматически"), "autoAdjustComputerIconSizeButton", Icon::AutoSize);
 	auto automatic = control<QToolButton>("autoAdjustComputerIconSizeButton");
 	slider->setDisabled(automatic->isChecked());
 	connect(automatic, &QAbstractButton::toggled, slider, &QWidget::setDisabled);
-	menu->addSeparator();
-	mirror(QStringLiteral("Своя расстановка карточек"), "useCustomComputerPositionsButton");
-	menu->addAction(QStringLiteral("Выровнять по сетке"), this, [this]() {
+	mirror(QStringLiteral("Своя расстановка карточек"), "useCustomComputerPositionsButton", Icon::Grid);
+	menu->addAction(MapTheme::menuIcon(Icon::Align), QStringLiteral("Выровнять по сетке"), this, [this]() {
 		control<QToolButton>("alignComputersButton")->click();
 	});
 	// «Загрузить» и «Сохранить расстановку» из прежнего меню
 	if (auto positions = control<QToolButton>("useCustomComputerPositionsButton")->menu())
 	{
+		menu->addSeparator();
 		const auto actions = positions->actions();
 		for (int i = 0; i < actions.size(); ++i)
 		{
-			actions[i]->setIcon(MapTheme::icon(i == 0 ? Icon::Folder : Icon::Download));
+			actions[i]->setIcon(MapTheme::menuIcon(i == 0 ? Icon::Folder : Icon::Download));
 		}
 		menu->addActions(actions);
 	}
@@ -528,9 +539,9 @@ static QFrame* messagePage(const char* name, Icon icon, const QString& title, co
 		QPainter painter(&picture);
 		painter.setRenderHint(QPainter::Antialiasing);
 		painter.setPen(Qt::NoPen);
-		painter.setBrush(MapTheme::AccentSoft);
-		painter.drawEllipse(picture.rect());
-		MapTheme::paintIcon(painter, icon, {26, 26, 60, 60}, MapTheme::Accent);
+		painter.setBrush(MapTheme::PrimaryLight);
+		painter.drawRoundedRect(picture.rect(), 34, 34);
+		MapTheme::paintIcon(painter, icon, {28, 28, 56, 56}, MapTheme::PrimaryText);
 	}
 	auto image = new QLabel;
 	image->setPixmap(picture);
@@ -606,11 +617,11 @@ void ComputersPage::createCardActions()
 	m_cardActions = new QWidget(m_view->viewport());
 	m_cardActions->setObjectName(QStringLiteral("cardActions"));
 	// компактные: по высоте укладываются в низ карточки
-	m_cardActions->setStyleSheet(QStringLiteral("QPushButton { font-size: 14px; padding: 5px 3px; min-height: 20px; }"
-												"QPushButton:focus { padding: 4px 2px; }"));
+	m_cardActions->setStyleSheet(QStringLiteral("QPushButton { font-size: 13px; padding: 5px 2px; min-height: 20px; border-radius: 8px; }"
+												"QPushButton:focus { padding: 4px 1px; }"));
 	auto row = new QHBoxLayout(m_cardActions);
 	row->setContentsMargins(0, 0, 0, 0);
-	row->setSpacing(8);
+	row->setSpacing(4);
 
 	m_viewButton = button(QStringLiteral("Просмотр"), "viewScreen", Icon::Monitor, "primary");
 	m_controlButton = button(QStringLiteral("Управление"), "control", Icon::Cursor);
@@ -655,11 +666,11 @@ void ComputersPage::placeCardActions()
 	}
 
 	const auto card = m_view->visualRect(selected.first());
-	const QRect area(card.left() + 10, card.bottom() - CardActionsHeight - 8, card.width() - 20, CardActionsHeight);
+	const QRect area(card.left() + 9, card.bottom() - CardActionsHeight - 10, card.width() - 18, CardActionsHeight);
 
 	// на узкой карточке остаются одни подписи, значки не помещаются
 	const auto wide = area.width() >= 230;
-	m_viewButton->setIcon(wide ? MapTheme::icon(Icon::Monitor) : QIcon());
+	m_viewButton->setIcon(wide ? MapTheme::icon(Icon::Monitor, MapTheme::TextPrimary) : QIcon());
 	m_controlButton->setIcon(wide ? MapTheme::icon(Icon::Cursor) : QIcon());
 	m_viewButton->setText(wide ? QStringLiteral("  Просмотр") : QStringLiteral("Просмотр"));
 	m_controlButton->setText(wide ? QStringLiteral("  Управление") : QStringLiteral("Управление"));
@@ -745,10 +756,10 @@ void ComputersPage::refreshRooms()
 	m_roomBox->clear();
 	for (const auto& item : locations)
 	{
-		m_roomBox->addItem(item.name, item.uid);
+		m_roomBox->addItem(MapTheme::icon(Icon::Monitor, MapTheme::Primary), item.name, item.uid);
 	}
 	m_roomBox->insertSeparator(m_roomBox->count());
-	m_roomBox->addItem(panelOpen ? QStringLiteral("Скрыть список ПК") : QStringLiteral("Выбрать ПК вручную…"), QUuid());
+	m_roomBox->addItem(MapTheme::menuIcon(Icon::Gear), panelOpen ? QStringLiteral("Скрыть список ПК") : QStringLiteral("Выбрать ПК вручную…"), QUuid());
 	if (current.isNull() == false)
 	{
 		m_roomBox->setCurrentIndex(m_roomBox->findData(current));

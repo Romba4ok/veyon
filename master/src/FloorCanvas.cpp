@@ -18,6 +18,7 @@ static constexpr double MinimumRoomHeight = 30;
 FloorCanvas::FloorCanvas(QWidget* parent) :
 	QWidget(parent)
 {
+	setMouseTracking(true);
 	setMinimumSize(360, 260);
 	setFocusPolicy(Qt::StrongFocus);
 	setMouseTracking(true);
@@ -165,9 +166,9 @@ void FloorCanvas::paintEvent(QPaintEvent*)
 	p.setRenderHint(QPainter::Antialiasing);
 	p.setRenderHint(QPainter::SmoothPixmapTransform);
 
-	p.setPen(MapTheme::Line);
-	p.setBrush(MapTheme::Canvas);
-	p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+	p.setPen(MapTheme::Border);
+	p.setBrush(MapTheme::Surface);
+	p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 22, 22);
 
 	if (m_floor == nullptr)
 	{
@@ -176,7 +177,7 @@ void FloorCanvas::paintEvent(QPaintEvent*)
 
 	if (m_mode != Mode::View && m_snap)
 	{
-		p.setPen(QPen(QColor(0xC9, 0xCC, 0xD2), 2));
+		p.setPen(QPen(MapTheme::Wall, 2));
 		const auto step = GridStep * scale();
 		for (double x = std::fmod(origin().x(), step); x < width(); x += step)
 		{
@@ -204,21 +205,23 @@ void FloorCanvas::paintEvent(QPaintEvent*)
 		const auto r = toWidget(room.rect);
 		const auto selected = i == m_selected;
 
-		if (selected)
+		if (selected || i == m_hover)
 		{
-			p.setPen(QPen(MapTheme::Accent, 2.5));
-			p.setBrush(QColor(255, 121, 0, 34));
+			auto fill = selected ? MapTheme::Primary : MapTheme::TextSecondary;
+			fill.setAlpha(selected ? 28 : 18);
+			p.setPen(QPen(selected ? MapTheme::Primary : MapTheme::Offline, 2));
+			p.setBrush(fill);
 		}
 		else
 		{
 			p.setPen(QPen(MapTheme::Wall, hasBackground ? 1 : 2.5));
-			p.setBrush(hasBackground ? QColor(255, 255, 255, 40) : QColor(Qt::white));
+			auto fill = MapTheme::Surface;
+			fill.setAlpha(hasBackground ? 40 : 255);
+			p.setBrush(fill);
 		}
-		p.drawRect(r);
+		p.drawRoundedRect(r, 10, 10);
 
-		auto font = this->font();
-		font.setBold(true);
-		font.setPixelSize(qBound(11, int(r.height() / 6), 24));
+		const auto font = MapTheme::headingFont(this->font(), qBound(11, int(r.height() / 6), 24));
 
 		// на карте номер занимает полосу сверху, значки компьютеров — всё остальное
 		auto label = r;
@@ -229,18 +232,18 @@ void FloorCanvas::paintEvent(QPaintEvent*)
 		}
 
 		p.setFont(font);
-		p.setPen(MapTheme::Text);
+		p.setPen(MapTheme::TextPrimary);
 		p.drawText(label, Qt::AlignCenter, room.number);
 	}
 
 	if (m_mode != Mode::View && m_selected >= 0 && m_selected < m_floor->rooms.size())
 	{
-		p.setPen(Qt::NoPen);
-		p.setBrush(MapTheme::Accent);
+		p.setPen(QPen(MapTheme::Primary, 2));
+		p.setBrush(MapTheme::Surface);
 		const auto points = handles(toWidget(m_floor->rooms[m_selected].rect));
 		for (const auto& point : points)
 		{
-			p.drawRect(QRectF(point - QPointF(5, 5), QSizeF(10, 10)));
+			p.drawEllipse(point, 5.5, 5.5);
 		}
 	}
 }
@@ -301,8 +304,25 @@ void FloorCanvas::mousePressEvent(QMouseEvent* event)
 
 
 
+void FloorCanvas::leaveEvent(QEvent* event)
+{
+	m_hover = -1;
+	update();
+	QWidget::leaveEvent(event);
+}
+
+
+
 void FloorCanvas::mouseMoveEvent(QMouseEvent* event)
 {
+	const auto hover = m_floor && m_mode == Mode::View && m_drag == Drag::None ? roomAt(toPlan(event->position())) : -1;
+	if (hover != m_hover)
+	{
+		m_hover = hover;
+		setCursor(hover < 0 ? Qt::ArrowCursor : Qt::PointingHandCursor);
+		update();
+	}
+
 	if (m_floor == nullptr || m_drag == Drag::None)
 	{
 		return;

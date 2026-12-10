@@ -51,13 +51,13 @@ const QList<CommandGroup>& commandGroups()
 		{QStringLiteral("Урок"), "groupLesson", Icon::Monitor,
 		 {{QStringLiteral("Demo"), QStringLiteral("ScreenLock"), QStringLiteral("TextMessage")}, {QStringLiteral("LabExam")}}},
 		{QStringLiteral("Файлы"), "groupFiles", Icon::Folder,
-		 {{QStringLiteral("DistributeFiles"), QStringLiteral("FileCollect")}}},
+		 {{QStringLiteral("DistributeFiles")}, {QStringLiteral("FileCollect")}}},
 		{QStringLiteral("Программы"), "groupPrograms", Icon::Window,
-		 {{QStringLiteral("StartApp"), QStringLiteral("OpenWebsite")}, {QStringLiteral("LabInstall"), QStringLiteral("LabUpdate")}}},
+		 {{QStringLiteral("StartApp"), QStringLiteral("OpenWebsite")}, {QStringLiteral("LabInstall")}, {QStringLiteral("LabUpdate")}}},
 		{QStringLiteral("Питание"), "groupPower", Icon::Power,
-		 {{QStringLiteral("PowerOn"), QStringLiteral("Reboot"), QStringLiteral("PowerDown")}}},
+		 {{QStringLiteral("PowerOn"), QStringLiteral("Reboot")}, {QStringLiteral("PowerDown")}}},
 		{QStringLiteral("Сеанс"), "groupSession", Icon::Person,
-		 {{QStringLiteral("UserLogin"), QStringLiteral("UserLogoff")}}},
+		 {{QStringLiteral("UserLogin")}, {QStringLiteral("UserLogoff")}}},
 		{QStringLiteral("Инструменты"), "groupTools", Icon::Briefcase, {}}};
 	return groups;
 }
@@ -83,7 +83,18 @@ QIcon featureIcon(const Feature& item, Icon fallback = Icon::Briefcase)
 		{QStringLiteral("PowerDownConfirmed"), Icon::Info}, {QStringLiteral("PowerDownDelayed"), Icon::Rotate},
 		{QStringLiteral("InputDevicesLock"), Icon::Keyboard}};
 
-	return MapTheme::icon(icons.value(item.name(), fallback));
+	if (item.name() == QLatin1String("PowerOn"))
+		return QIcon(MapTheme::badge(Icon::Power, MapTheme::SuccessText, MapTheme::SuccessLight));
+	if (item.name() == QLatin1String("Reboot"))
+		return QIcon(MapTheme::badge(Icon::Refresh, MapTheme::InfoText, MapTheme::InfoLight));
+	if (item.name() == QLatin1String("PowerDown") || item.name() == QLatin1String("UserLogoff"))
+		return QIcon(MapTheme::badge(icons.value(item.name()), MapTheme::Error, MapTheme::ErrorLight));
+	if (item.name() == QLatin1String("UserLogin") || item.name() == QLatin1String("LabRecord"))
+		return QIcon(MapTheme::badge(icons.value(item.name()), MapTheme::PrimaryPressed, MapTheme::SelectedBackground));
+
+	const auto dangerous = item.name().startsWith(QLatin1String("PowerDown")) || item.name() == QLatin1String("Reboot") ||
+						   item.name() == QLatin1String("InstallUpdatesAndPowerDown") || item.name() == QLatin1String("UserLogoff");
+	return MapTheme::menuIcon(icons.value(item.name(), fallback), dangerous ? MapTheme::Error : MapTheme::TextSecondary);
 }
 
 }
@@ -118,6 +129,15 @@ public:
 	void reflow()
 	{
 		constexpr int Spacing = 8;
+		int total = 0;
+		for (auto item : m_items)
+		{
+			if (!item->isHidden())
+			{
+				total += item->sizeHint().width() + Spacing;
+			}
+		}
+		const bool separateSelection = total - Spacing > width();
 		QList<QList<QWidget*>> lines{{}};
 		int x = 0;
 		for (auto item : m_items)
@@ -127,7 +147,9 @@ public:
 				continue;
 			}
 			const auto itemWidth = item->sizeHint().width();
-			if (x > 0 && x + itemWidth > width())
+			const bool afterSelection = separateSelection && lines.size() == 1 &&
+										lines.first().size() == 1 && lines.first().first() == m_items.first();
+			if (x > 0 && (afterSelection || x + itemWidth > width()))
 			{
 				lines.append(QList<QWidget*>{});
 				x = 0;
@@ -250,12 +272,24 @@ void CommandBar::addButton(QPushButton* button)
 
 
 
+void CommandBar::setSingleComputer(const ComputerControlInterface::Pointer& computer, const QString& caption)
+{
+	m_single = computer;
+	m_singleCaption = caption;
+	m_selection->hide();
+	m_selectAll->hide();
+	refresh();
+}
+
+
+
 void CommandBar::refresh()
 {
 	const auto selected = m_source.selected();
 	const auto shown = m_source.shown();
 	const auto& target = selected.isEmpty() ? shown : selected;
-	const auto online = connectedCount(m_data, target);
+	const auto online = m_single ? int(m_single->state() == ComputerControlInterface::State::Connected)
+								 : connectedCount(m_data, target);
 
 	{
 		const QSignalBlocker blocker(m_selection);
@@ -265,7 +299,7 @@ void CommandBar::refresh()
 	m_selectAll->setEnabled(selected.size() < shown.size());
 
 	const auto n = int(selected.size());
-	m_counter->setText(n == 0 ? m_source.idleText(int(shown.size())) :
+	m_counter->setText(m_single ? m_singleCaption : n == 0 ? m_source.idleText(int(shown.size())) :
 					   n % 10 == 1 && n % 100 != 11 ? QStringLiteral("Выбран %1 ПК").arg(n) :
 													  QStringLiteral("Выбрано %1 ПК").arg(n));
 
@@ -303,6 +337,11 @@ void CommandBar::refresh()
 }
 
 
+
+QIcon CommandBar::iconForFeature(const Feature& feature)
+{
+	return featureIcon(feature);
+}
 
 int CommandBar::connectedCount(const MapData& data, const ComputerControlInterfaceList& computers)
 {

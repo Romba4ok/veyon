@@ -4,12 +4,12 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
 #include <QDir>
 #include <QDrag>
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QImageReader>
-#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -84,18 +84,57 @@ static QPushButton* button(const QString& text, const char* name, const char* ki
 
 
 // пустая строка — переименование отменено
-static QString askFloorName(QWidget* parent, const QString& current)
+static QString askFloorName(QWidget* parent, const QString& current, bool creating = false)
 {
-	return QInputDialog::getText(parent, QStringLiteral("Этаж"), QStringLiteral("Название этажа:"),
-								 QLineEdit::Normal, current).trimmed();
+	QDialog dialog(parent);
+	dialog.setObjectName(QStringLiteral("textInputDialog"));
+	dialog.setWindowTitle(creating ? QStringLiteral("Новый этаж") : QStringLiteral("Переименовать этаж"));
+	dialog.setMinimumWidth(410);
+	auto layout = new QVBoxLayout(&dialog);
+	layout->setContentsMargins(20, 18, 20, 18);
+	layout->setSpacing(14);
+	auto band = new MapTheme::HeaderBand;
+	auto head = new QHBoxLayout(band);
+	head->setContentsMargins(0, 0, 0, 0);
+	auto mark = new QLabel;
+	mark->setPixmap(MapTheme::badge(MapTheme::Icon::Layers, MapTheme::PrimaryPressed, MapTheme::PrimaryLight));
+	head->addWidget(mark);
+	auto titles = new QVBoxLayout;
+	head->addLayout(titles, 1);
+	auto input = new QLineEdit(current);
+	input->addAction(MapTheme::icon(MapTheme::Icon::Building, MapTheme::Primary), QLineEdit::LeadingPosition);
+	auto caption = label(QStringLiteral("Название этажа"), "heading");
+	caption->setBuddy(input);
+	titles->addWidget(caption);
+	titles->addWidget(label(QStringLiteral("Введите название для этажа"), "muted"));
+	layout->addWidget(band);
+	layout->addWidget(input);
+	auto divider = new QFrame;
+	divider->setProperty("kind", QStringLiteral("separator"));
+	layout->addWidget(divider);
+
+	auto actions = new QHBoxLayout;
+	actions->addStretch();
+	auto cancel = button(QStringLiteral("Отмена"), "cancelInput", "cancel");
+	auto save = button(creating ? QStringLiteral("Добавить этаж") : QStringLiteral("Сохранить"),
+					   "saveInput", "primary");
+	actions->addWidget(cancel);
+	actions->addWidget(save);
+	layout->addLayout(actions);
+	QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+	QObject::connect(save, &QPushButton::clicked, &dialog, &QDialog::accept);
+	save->setDefault(true);
+	input->setFocus();
+	input->selectAll();
+	return dialog.exec() == QDialog::Accepted ? input->text().trimmed() : QString();
 }
 
 
 static bool confirmFloorRemoval(QWidget* parent, const QString& name)
 {
-	return QMessageBox::question(parent, QStringLiteral("Удалить этаж"),
-								 QStringLiteral("Удалить «%1» вместе с границами кабинетов? Расстановка ПК сохранится.").arg(name),
-								 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+	const auto title = QStringLiteral("Удалить этаж");
+	return MapTheme::confirmDestructive(parent, title,
+		QStringLiteral("Удалить «%1» вместе с границами кабинетов? Расстановка ПК сохранится.").arg(name), title);
 }
 
 
@@ -191,6 +230,10 @@ public:
 
 		m_tip = anchor.center().x() - x;
 		setGeometry(QRect(QPoint(int(x), int(y)), size));
+		if (isHidden())
+		{
+			MapTheme::reveal(this, false);
+		}
 		show();
 		raise();
 		update();
@@ -205,12 +248,10 @@ protected:
 		p.setRenderHint(QPainter::Antialiasing);
 		const auto body = QRectF(rect()).adjusted(2, Arrow, -2, -Arrow);
 
-		p.setPen(Qt::NoPen);
-		p.setBrush(QColor(0, 0, 0, 14));
-		p.drawRoundedRect(body.translated(0, 3).adjusted(-1, 0, 1, 1), 13, 13);
+		MapTheme::paintShadow(p, body, 18, 1.4);
 
 		QPainterPath shape;
-		shape.addRoundedRect(body, 12, 12);
+		shape.addRoundedRect(body, 18, 18);
 		if (m_arrow)
 		{
 			const auto tip = qBound(20.0, m_tip, width() - 20.0);
@@ -220,8 +261,8 @@ protected:
 			arrow.addPolygon(QPolygonF{{tip - Arrow, edge}, {tip, point}, {tip + Arrow, edge}});
 			shape = shape.united(arrow);
 		}
-		p.setPen(MapTheme::Line);
-		p.setBrush(Qt::white);
+		p.setPen(MapTheme::Border);
+		p.setBrush(MapTheme::Surface);
 		p.drawPath(shape);
 	}
 
@@ -476,6 +517,7 @@ QWidget* MapWidget::createOverviewPage()
 	setPicture(m_editFloorButton, Icon::Pencil);
 	m_renameFloorButton = button(QStringLiteral("Переименовать этаж"), "renameOverviewFloor");
 	m_deleteFloorButton = button(QStringLiteral("Удалить этаж"), "deleteOverviewFloor");
+	m_deleteFloorButton->setProperty("kind", QStringLiteral("danger"));
 	setPicture(m_deleteFloorButton, Icon::Close);
 	connect(m_renameFloorButton, &QPushButton::clicked, this, &MapWidget::renameCurrentFloor);
 	connect(m_deleteFloorButton, &QPushButton::clicked, this, &MapWidget::deleteCurrentFloor);
@@ -493,11 +535,11 @@ QWidget* MapWidget::createOverviewPage()
 	m_search->setObjectName(QStringLiteral("search"));
 	m_search->setPlaceholderText(QStringLiteral("Найти кабинет или ПК"));
 	m_search->setMaximumWidth(480);
-	m_search->addAction(MapTheme::icon(Icon::Search, MapTheme::Muted), QLineEdit::LeadingPosition);
+	m_search->addAction(MapTheme::icon(Icon::Search), QLineEdit::LeadingPosition);
 	controls->addWidget(m_floorBox);
 	controls->addWidget(m_search, 1);
 	controls->addWidget(divider());
-	for (const auto& [icon, color, text] : {std::tuple{Icon::Monitor, MapTheme::Online, QStringLiteral("В сети")},
+	for (const auto& [icon, color, text] : {std::tuple{Icon::Monitor, MapTheme::Success, QStringLiteral("В сети")},
 											std::tuple{Icon::MonitorOff, MapTheme::Offline, QStringLiteral("Не в сети")}})
 	{
 		auto picture = new QLabel;
@@ -699,7 +741,7 @@ QWidget* MapWidget::createFloorEditorPage()
 	m_openPlacementButton = button(QStringLiteral("Открыть схему ПК"), "openPlacement");
 	setPicture(m_openPlacementButton, Icon::Monitor);
 	fields->addWidget(m_openPlacementButton);
-	m_deleteRoomButton = button(QStringLiteral("Удалить кабинет"), "deleteRoom");
+	m_deleteRoomButton = button(QStringLiteral("Удалить кабинет"), "deleteRoom", "danger");
 	fields->addWidget(m_deleteRoomButton);
 	side->addWidget(m_roomFields);
 	side->addStretch();
@@ -1159,8 +1201,8 @@ void MapWidget::refreshOverview()
 	m_roomName->setText(QStringLiteral("Кабинет %1").arg(room->number));
 	m_roomSummary->setText(linked ? QStringLiteral("<span style='color:%1'>%2 в сети</span> · "
 												   "<span style='color:%3'>%4 не в сети</span>")
-										.arg(MapTheme::Online.name()).arg(online)
-										.arg(MapTheme::Muted.name()).arg(location.computers.size() - online)
+										.arg(MapTheme::SuccessText.name()).arg(online)
+										.arg(MapTheme::TextSecondary.name()).arg(location.computers.size() - online)
 								  : QStringLiteral("Не связан с Veyon"));
 	m_openRoomButton->setEnabled(linked);
 	m_roomCallout->pointAt(m_floorCanvas->selectedRect(), false);
@@ -1188,7 +1230,7 @@ void MapWidget::refreshRoom()
 
 	const auto state = m_data.state(selected);
 	const auto connected = name.isEmpty() == false && state == ComputerControlInterface::State::Connected;
-	const auto kind = connected ? QStringLiteral("online") : QStringLiteral("offline");
+	const auto kind = name.isEmpty() ? QStringLiteral("offline") : MapData::stateKind(state);
 	if (m_computerState->property("kind").toString() != kind)
 	{
 		m_computerState->setProperty("kind", kind);
@@ -1269,7 +1311,7 @@ void MapWidget::refreshUnplaced()
 		{
 			const auto online = m_data.state(uid) == ComputerControlInterface::State::Connected;
 			auto item = new QListWidgetItem(MapTheme::icon(online ? Icon::Monitor : Icon::MonitorOff,
-														   online ? MapTheme::Online : MapTheme::Offline),
+														   online ? MapTheme::Success : MapTheme::Offline),
 											computer.displayName(), m_unplaced);
 			item->setData(Qt::UserRole, uid);
 		}
@@ -1393,8 +1435,7 @@ void MapWidget::deleteCurrentFloor()
 
 void MapWidget::addFloor()
 {
-	const auto name = QInputDialog::getText(this, QStringLiteral("Новый этаж"), QStringLiteral("Название этажа:"),
-											QLineEdit::Normal, QStringLiteral("%1 этаж").arg(m_plan.floors.size() + 1)).trimmed();
+	const auto name = askFloorName(this, QStringLiteral("%1 этаж").arg(m_plan.floors.size() + 1), true);
 	if (name.isEmpty())
 	{
 		setFloorIndex(m_floor);
@@ -1558,6 +1599,6 @@ void MapWidget::paintRoomComputers(QPainter& painter, const FloorRoom& room, con
 		const auto online = m_data.state(it.key()) == ComputerControlInterface::State::Connected;
 		MapTheme::paintIcon(painter, online ? Icon::Monitor : Icon::MonitorOff,
 							{center.x() - size / 2, center.y() - size / 2, size, size},
-							online ? MapTheme::Online : MapTheme::Offline);
+							online ? MapTheme::Success : MapTheme::Offline);
 	}
 }

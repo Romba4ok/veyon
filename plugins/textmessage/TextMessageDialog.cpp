@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
@@ -46,23 +47,26 @@ TextMessageDialog::TextMessageDialog(VeyonMasterInterface& master, const Compute
 	};
 	m_title->setObjectName(QStringLiteral("messageTitle"));
 	m_text->setObjectName(QStringLiteral("commandValue"));
+	m_text->setPlaceholderText(QStringLiteral("Введите текст сообщения"));
 	m_text->setTabChangesFocus(true);
 	m_text->setMinimumHeight(120);
 	addField(QStringLiteral("Заголовок"), m_title);
 	addField(QStringLiteral("Сообщение"), m_text);
 	auto error = addError(body(), "commandError");
+	markField(error, m_text);
 	connect(m_text, &QTextEdit::textChanged, error, &QWidget::hide);
-
-	auto heading = new QLabel(QStringLiteral("Шаблоны"));
-	heading->setProperty("kind", QStringLiteral("subheading"));
-	body()->addWidget(heading);
-	body()->addLayout(m_templates);
 
 	auto save = new QPushButton(QStringLiteral("Сохранить шаблон"));
 	save->setObjectName(QStringLiteral("saveTemplate"));
-	save->setProperty("kind", QStringLiteral("link"));
+	save->setProperty("kind", QStringLiteral("soft"));
 	save->setAutoDefault(false);
-	body()->addWidget(save, 0, Qt::AlignLeft);
+	auto heading = new QLabel(QStringLiteral("Шаблоны"));
+	heading->setProperty("kind", QStringLiteral("subheading"));
+	auto templateHeader = new QHBoxLayout;
+	templateHeader->addWidget(heading, 1);
+	templateHeader->addWidget(save);
+	body()->addLayout(templateHeader);
+	body()->addLayout(m_templates);
 
 	const auto checkText = [this, error]() {
 		const auto empty = m_text->toPlainText().trimmed().isEmpty();
@@ -125,6 +129,10 @@ void TextMessageDialog::setTemplates(const QStringList& templates)
 
 void TextMessageDialog::showTemplates()
 {
+	// новый ряд шаблонов не должен срезать ссылку под ним: окно подрастает после раскладки
+	// не adjustSize(): он не даёт окну стать выше 2/3 экрана и ссылка сжимается в ноль
+	QMetaObject::invokeMethod(this, [this]() { resize(width(), std::max(height(), sizeHint().height())); }, Qt::QueuedConnection);
+
 	while (auto item = m_templates->takeAt(0))
 	{
 		if (item->widget())
@@ -173,6 +181,7 @@ void TextMessageDialog::showTemplates()
 		shortcut->setContext(Qt::WidgetShortcut);
 		connect(shortcut, &QShortcut::activated, this, [this, text]() { removeTemplate(text); });
 		m_templates->addWidget(chip, index / 3, index % 3);
+		chip->show(); // иначе Qt покажет его позже и размер окна посчитается без него
 		++index;
 	}
 }
