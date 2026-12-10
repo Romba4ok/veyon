@@ -49,8 +49,12 @@ $results = foreach ($computer in $computers) {
 				Invoke-Command -Session $session -ArgumentList "$dir\$(Split-Path $Plugin -Leaf)" {
 					param($path)
 					$ErrorActionPreference = 'Stop'
+					# Veyon может стоять не в Program Files — папку берём из пути службы
+					$service = (Get-CimInstance Win32_Service -Filter "Name='VeyonService'").PathName
+					if (-not $service) { throw 'служба VeyonService не найдена' }
+					$veyon = Split-Path ($service -replace '^"([^"]+)".*$', '$1')
 					Stop-Service VeyonService -Force
-					try { Copy-Item -LiteralPath $path -Destination "$env:ProgramFiles\Veyon\plugins\" -Force }
+					try { Copy-Item -LiteralPath $path -Destination "$veyon\plugins\" -Force }
 					finally { Start-Service VeyonService }
 				}
 			}
