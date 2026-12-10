@@ -311,14 +311,9 @@ bool PowerControlFeaturePlugin::eventFilter(QObject* watched, QEvent* event)
 
 bool PowerControlFeaturePlugin::confirmFeatureExecution(const Feature& feature, bool all, QWidget* parent)
 {
-	if (VeyonCore::config().confirmUnsafeActions() == false)
-	{
-		return true;
-	}
-
 	if (feature == m_rebootFeature)
 	{
-		return MapTheme::confirmDestructive(parent, tr("Confirm reboot"),
+		return MapTheme::confirmDestructive(parent, QStringLiteral("Подтверждение перезагрузки") /* в переводе Veyon опечатка */,
 					   all ? tr("Do you really want to reboot <b>ALL</b> computers?") : tr("Do you really want to reboot the selected computers?"),
 					   tr("Reboot"));
 	}
@@ -328,7 +323,7 @@ bool PowerControlFeaturePlugin::confirmFeatureExecution(const Feature& feature, 
 			 feature == m_powerDownConfirmedFeature ||
 			 feature == m_powerDownDelayedFeature)
 	{
-		return MapTheme::confirmDestructive(parent, tr("Confirm power down"),
+		return MapTheme::confirmDestructive(parent, QStringLiteral("Подтверждение выключения"),
 					   all ? tr("Do you really want to power down <b>ALL</b> computers?") : tr("Do you really want to power down the selected computers?"),
 					   tr("Power down"));
 	}

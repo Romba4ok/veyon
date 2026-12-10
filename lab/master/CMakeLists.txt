@@ -50,11 +50,11 @@ target_link_libraries(remoteaccess PRIVATE Qt6::Network Qt6::Widgets ${VEYON_DIR
 
 # плагины с окнами команд: те же исходники, что в их CMakeLists.txt, плюс общий вид окна
 set(DIALOG ${SOURCE}/master/src/CommandDialog.cpp ${SOURCE}/master/src/CommandDialog.h ${SOURCE}/master/src/MapTheme.cpp)
-foreach(PLUGIN desktopservices textmessage filetransfer powercontrol)
+foreach(PLUGIN desktopservices textmessage filetransfer powercontrol usersessioncontrol)
 	file(GLOB PLUGIN_SOURCES ${SOURCE}/plugins/${PLUGIN}/*.cpp ${SOURCE}/plugins/${PLUGIN}/*.h
 		${SOURCE}/plugins/${PLUGIN}/*.qrc)
 	add_library(${PLUGIN} MODULE ${PLUGIN_SOURCES} ${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp)
-	if(PLUGIN STREQUAL "powercontrol")
+	if(PLUGIN MATCHES "^(powercontrol|usersessioncontrol)$")
 		target_sources(${PLUGIN} PRIVATE ${SOURCE}/master/src/MapTheme.cpp)
 	else()
 		target_sources(${PLUGIN} PRIVATE ${DIALOG})
@@ -64,6 +64,8 @@ foreach(PLUGIN desktopservices textmessage filetransfer powercontrol)
 		${SOURCE}/master/src ${SOURCE}/core/src ${QCA_INCLUDE_DIR})
 	target_link_libraries(${PLUGIN} PRIVATE Qt6::Concurrent Qt6::Network Qt6::Widgets ${VEYON_DIR}/veyon-core.dll)
 endforeach()
+# окно входа пользователя хранит пароль в QCA::SecureArray
+target_link_libraries(usersessioncontrol PRIVATE ${VEYON_DIR}/libqca-qt6.dll)
 # штатная сборка Veyon подключает эти заголовки общим precompiled header
 target_precompile_headers(filetransfer PRIVATE <QApplication> <QUuid>)
 

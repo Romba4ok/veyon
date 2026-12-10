@@ -948,7 +948,22 @@ static void checkOtherWindows(VeyonMaster& master, MainWindow* window, const QSt
 	});
 	capture("w-password", "окно входа Veyon", [window]() { PasswordDialog(window).exec(); });
 	capture("w-login", "окно входа пользователя", [page]() { command(page, QStringLiteral("UserLogin"))->trigger(); });
+	// спрашивают всегда, хотя в настройках Veyon подтверждения по умолчанию выключены
+	for (const auto& [name, what] : {std::pair{"Reboot", "перезагрузка спрашивает подтверждение"},
+									 std::pair{"PowerDownNow", "выключение спрашивает подтверждение"},
+									 std::pair{"UserLogoff", "выход из системы спрашивает подтверждение"}})
+	{
+		capture(("w-confirm-" + QByteArray(name)).constData(), what, [page, name = name]() {
+			command(page, QLatin1String(name))->trigger();
+		});
+	}
 	capture("w-powerdown", "окно выключения с задержкой", [page]() {
+		QTimer::singleShot(300, qApp, []() {
+			if (auto dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
+			{
+				click(dialog, "confirmAction");
+			}
+		});
 		command(page, QStringLiteral("PowerDownDelayed"))->trigger();
 	});
 

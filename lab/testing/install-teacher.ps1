@@ -18,7 +18,7 @@ if (Get-Process veyon-master -ErrorAction SilentlyContinue) { throw 'Снача�
 
 # путь внутри папки Veyon -> файл сборки
 $files = [ordered]@{ 'veyon-master.exe' = 'veyon-master.exe'; 'ffmpeg.exe' = 'ffmpeg.exe' }
-foreach ($name in 'lab', 'remoteaccess', 'desktopservices', 'textmessage', 'filetransfer', 'powercontrol') {
+foreach ($name in 'lab', 'remoteaccess', 'desktopservices', 'textmessage', 'filetransfer', 'powercontrol', 'usersessioncontrol') {
 	$files["plugins\$name.dll"] = "$name.dll"
 }
 

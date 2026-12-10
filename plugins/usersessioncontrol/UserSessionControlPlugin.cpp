@@ -3,6 +3,7 @@
 
 #include <QMessageBox>
 
+#include "MapTheme.h"
 #include "PlatformSessionFunctions.h"
 #include "PlatformUserFunctions.h"
 #include "UserLoginDialog.h"
@@ -150,16 +151,11 @@ bool UserSessionControlPlugin::handleFeatureMessage(VeyonServerInterface& server
 
 bool UserSessionControlPlugin::confirmFeatureExecution(const Feature& feature, bool all, QWidget* parent)
 {
-	if (VeyonCore::config().confirmUnsafeActions() == false)
-	{
-		return true;
-	}
-
 	if (feature == m_userLogoffFeature)
 	{
-		return QMessageBox::question(parent, tr("Confirm user logoff"),
-									 all ? tr("Do you really want to log off <b>ALL</b> users?") : tr("Do you really want to log off the selected users?")) ==
-			QMessageBox::Yes;
+		return MapTheme::confirmDestructive(parent, QStringLiteral("Подтверждение выхода пользователя"),
+									 all ? tr("Do you really want to log off <b>ALL</b> users?") : tr("Do you really want to log off the selected users?"),
+									 QStringLiteral("Разлогинить"));
 	}
 
 	return true;

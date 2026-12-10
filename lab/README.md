@@ -15,12 +15,13 @@
 ## Карта кабинетов (изменённый Veyon Master)
 
 Это не плагин, а свой `veyon-master.exe` (`dist\veyon-master.exe`, макеты — `design-mockups/simplified/`)
-и свои версии пяти плагинов Veyon: `remoteaccess.dll` (удалённый просмотр), `desktopservices.dll`
+и свои версии шести плагинов Veyon: `remoteaccess.dll` (удалённый просмотр), `desktopservices.dll`
 («Открыть сайт», «Запустить приложение»), `textmessage.dll` (сообщение), `filetransfer.dll` (раздача и сбор),
-`powercontrol.dll` (подтверждения перезагрузки и выключения).
+`powercontrol.dll` и `usersessioncontrol.dll` (подтверждения перезагрузки, выключения и выхода из
+системы — спрашивают всегда, даже если в Veyon подтверждения выключены).
 Установка (PowerShell от админа), на ПК преподавателя:
 1. закрыть Veyon Master, `Stop-Service VeyonService` (иначе плагины заняты);
-2. сохранить копии `C:\Program Files\Veyon\veyon-master.exe` и этих пяти файлов из `plugins`;
+2. сохранить копии `C:\Program Files\Veyon\veyon-master.exe` и этих шести файлов из `plugins`;
 3. скопировать из `dist` поверх них (вместе с `lab.dll`, чтобы окно экзамена было новым);
 4. `Start-Service VeyonService`.
 
