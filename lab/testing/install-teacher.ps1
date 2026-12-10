@@ -6,7 +6,7 @@
 param([string]$Restore)
 $ErrorActionPreference = 'Stop'
 
-$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)	# имя группы на русской Windows другое
 if (-not $admin -and -not $WhatIfPreference) { throw 'Нужен PowerShell «от имени администратора».' }
 
 $service = (Get-CimInstance Win32_Service -Filter "Name='VeyonService'").PathName

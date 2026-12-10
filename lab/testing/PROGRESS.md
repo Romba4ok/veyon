@@ -2,6 +2,7 @@
 
 - Ветка: `test/veyon-pk-604-23`. Задание: редакция 2 (E2E через интерфейс), `TEST_PLAN.md`.
 - Всё доступное без участия человека пройдено: PASS — 24, FIXED — 1, PARTIAL — 12, BLOCKED — 9, MANUAL — 2, NOT TESTED — 2. Подробности — `TEST_REPORT.md`.
+- **Сначала:** на PK-604-23 после установки `lab.dll` Veyon не отвечает (B15) — нужен человек у ПК.
 - Дальше: `MANUAL_TESTS.md`; открытые ошибки B8, B11, B12, B13; B2 не проверен на ученическом ПК.
 - Запуск: `. lab\testing\scripts\gui.ps1`, `Start-TestMaster` (отмечает только `604-pk-23`, копирует настройки);
   после тестов вернуть `VeyonMaster.json` из копии. После пересборки скопировать `lab/dist` в `%LOCALAPPDATA%\Veyon-e2e`.
