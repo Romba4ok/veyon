@@ -5,6 +5,8 @@ param(
 	[Parameter(Mandatory = $true)][string]$ComputersFile,
 	# lab.dll: копируется в Veyon после успешной установки
 	[string]$Plugin,
+	# версия Veyon, под которую собран lab.dll; на любой другой он роняет службу
+	[string]$PluginVersion,
 	# пароль зашифрован DPAPI: прочитать может только тот же пользователь на этом же ПК
 	[string]$CredentialFile = "$env:APPDATA\lab-admin.xml"
 )
@@ -18,14 +20,23 @@ if (-not $Installer) {
 }
 $file = Get-Item -LiteralPath $Installer
 if ($Plugin) { $Plugin = (Get-Item -LiteralPath $Plugin).FullName }
+# при запуске вручную — версия Veyon этого ПК: под неё lab.dll здесь и работает
+if ($Plugin -and -not $PluginVersion) {
+	$local = (Get-CimInstance Win32_Service -Filter "Name='VeyonService'").PathName
+	if (-not $local) { throw 'Не удалось узнать версию Veyon: укажите -PluginVersion' }
+	$PluginVersion = (Get-Item (Join-Path (Split-Path ($local -replace '^"([^"]+)".*$', '$1')) 'veyon-server.exe')).VersionInfo.FileVersion
+}
 
 $computers = @(Get-Content -LiteralPath $ComputersFile -Encoding UTF8 | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notlike '#*' })
 if (-not $computers) { throw "Впишите имена компьютеров в $ComputersFile" }
 
-if (-not (Test-Path -LiteralPath $CredentialFile)) {
-	Get-Credential -Message 'Админ на ученических ПК (.\имя и пароль)' | Export-Clixml -LiteralPath $CredentialFile
+$credential = if (Test-Path -LiteralPath $CredentialFile) { Import-Clixml -LiteralPath $CredentialFile }
+# после «Отмены» в окне пароля нельзя ничего запоминать: иначе пароль больше не спросят
+if ($credential -isnot [pscredential]) {
+	$credential = Get-Credential -Message 'Админ на ученических ПК: имя (без «.\») и пароль'
+	if (-not $credential) { Write-Host 'Пароль не введён, установка отменена.'; return }
+	$credential | Export-Clixml -LiteralPath $CredentialFile
 }
-$credential = Import-Clixml -LiteralPath $CredentialFile
 
 $results = foreach ($computer in $computers) {
 	Write-Host "$computer ..."
@@ -46,13 +57,15 @@ $results = foreach ($computer in $computers) {
 			}
 			if ($Plugin -and $code -in 0, 3010) {
 				Copy-Item -LiteralPath $Plugin -Destination $dir -ToSession $session
-				Invoke-Command -Session $session -ArgumentList "$dir\$(Split-Path $Plugin -Leaf)" {
-					param($path)
+				Invoke-Command -Session $session -ArgumentList "$dir\$(Split-Path $Plugin -Leaf)", $PluginVersion {
+					param($path, $expected)
 					$ErrorActionPreference = 'Stop'
 					# Veyon может стоять не в Program Files — папку берём из пути службы
 					$service = (Get-CimInstance Win32_Service -Filter "Name='VeyonService'").PathName
 					if (-not $service) { throw 'служба VeyonService не найдена' }
 					$veyon = Split-Path ($service -replace '^"([^"]+)".*$', '$1')
+					$found = (Get-Item "$veyon\veyon-server.exe").VersionInfo.FileVersion
+					if ($found -ne $expected) { throw "на компьютере Veyon $found, а lab.dll собран для $expected — плагин не скопирован" }
 					Stop-Service VeyonService -Force
 					try { Copy-Item -LiteralPath $path -Destination "$veyon\plugins\" -Force }
 					finally { Start-Service VeyonService }

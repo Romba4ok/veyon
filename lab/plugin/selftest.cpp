@@ -39,12 +39,16 @@ static bool keysOk()
 		   blocked(VK_F11, false, false) &&
 		   blocked('C', true, false) == false &&
 		   blocked('V', true, false) == false &&
+		   blocked(VK_LEFT, false, true) == false &&		// Alt+← — назад по сайту
 		   blocked(VK_TAB, false, false) == false &&
 		   blocked(VK_LSHIFT, false, true) == false &&	// смена раскладки
 		   blocked('E', true, true) == false &&			// AltGr
 		   ExamGuard::isAllowedUrl(QUrl(QStringLiteral("https://example.com/test"))) &&
 		   ExamGuard::isAllowedUrl(QUrl(QStringLiteral("file:///C:/Windows"))) == false &&
 		   ExamGuard::isAllowedUrl(QUrl(QStringLiteral("--no-sandbox"))) == false &&
+		   // без разделителей политика уходит мимо Edge, и сайты не ограничены
+		   ExamGuard::policyKey().split(QLatin1Char('\\')) == QStringList{QStringLiteral("HKEY_LOCAL_MACHINE"), QStringLiteral("SOFTWARE"),
+			   QStringLiteral("Policies"), QStringLiteral("Microsoft"), QStringLiteral("Edge")} &&
 		   policyOk();
 }
 

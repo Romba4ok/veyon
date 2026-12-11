@@ -25,6 +25,7 @@ public:
 	// поэтому applyPolicy() и clearPolicy() вызывает veyon-server (права системы), а не ученический worker.
 	using PolicyValues = QList<QPair<QString, QVariant>>;
 	static PolicyValues policyValues(const QUrl& url);
+	static QString policyKey();
 	static void applyPolicy(const QUrl& url);
 	static void clearPolicy();
 

@@ -10,6 +10,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QProcess>
 #include <QPushButton>
 #include <QStandardPaths>
 #include <QSettings>
@@ -28,6 +29,10 @@
 #include "VeyonMasterInterface.h"
 #include "VeyonServerInterface.h"
 #include "VeyonWorkerInterface.h"
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 
 // преподаватель повторяет команду раз в HeartbeatMs; без неё ученический ПК сам выходит из режима
@@ -585,10 +590,20 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 	}
 	if (updateVeyon)
 	{
-		command << QStringLiteral("-Plugin") << QDir::toNativeSeparators(plugin);
+		command << QStringLiteral("-Plugin") << QDir::toNativeSeparators(plugin)
+				<< QStringLiteral("-PluginVersion") << VeyonCore::versionString();
 	}
 
-	if (QProcess::startDetached(QStringLiteral("powershell.exe"), command) == false)
+	QProcess process;
+	process.setProgram(QStringLiteral("powershell.exe"));
+	process.setArguments(command);
+#ifdef Q_OS_WIN
+	// из оконной программы Qt запускает консольные без окна — тогда не видно ни хода установки, ни ошибок
+	process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* arguments) {
+		arguments->flags = (arguments->flags & ~DWORD(CREATE_NO_WINDOW)) | CREATE_NEW_CONSOLE;
+	});
+#endif
+	if (process.startDetached() == false)
 	{
 		QMessageBox::critical(window, title, QStringLiteral("Не удалось запустить PowerShell."));
 	}

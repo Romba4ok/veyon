@@ -12,6 +12,8 @@ if (-not $admin -and -not $WhatIfPreference) { throw 'Нужен PowerShell «о
 $service = (Get-CimInstance Win32_Service -Filter "Name='VeyonService'").PathName
 if (-not $service) { throw 'Служба VeyonService не найдена.' }
 $veyon = Split-Path ($service -replace '^"([^"]+)".*$', '$1')
+$version = (Get-Item (Join-Path $veyon 'veyon-server.exe')).VersionInfo.FileVersion
+if (-not $Restore -and $version -ne '4.11.6') { throw "Сборка рассчитана на Veyon 4.11.6, а установлен $version." }
 $dist = Join-Path (Split-Path $PSScriptRoot) 'dist'
 
 if (Get-Process veyon-master -ErrorAction SilentlyContinue) { throw 'Сначала закройте Veyon Master.' }

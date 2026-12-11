@@ -155,6 +155,12 @@ bool ExamGuard::isBlockedKey(unsigned int vk, bool ctrl, bool alt)
 		return false;
 	}
 
+	// Alt+← и Alt+→ — вперёд и назад по сайту: со страницы блокировки иначе не вернуться (адресной строки нет)
+	if (alt && ctrl == false && (vk == VK_LEFT || vk == VK_RIGHT))
+	{
+		return false;
+	}
+
 	if (alt)
 	{
 		// Ctrl+Alt (AltGr) нужен некоторым раскладкам для набора символов
@@ -179,7 +185,13 @@ bool ExamGuard::isBlockedKey(unsigned int vk, bool ctrl, bool alt)
 
 
 
-static const auto PolicyKey = QStringLiteral("HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge");
+static const auto PolicyKey = QStringLiteral(R"(HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge)");
+
+
+QString ExamGuard::policyKey()
+{
+	return PolicyKey;
+}
 
 
 ExamGuard::PolicyValues ExamGuard::policyValues(const QUrl& url)
