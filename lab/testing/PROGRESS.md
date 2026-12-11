@@ -1,9 +1,8 @@
-# Состояние (2026-12-10)
+# Состояние (2026-12-11)
 
-- Ветка: `test/veyon-pk-604-23`. Задание: редакция 2 (E2E через интерфейс), `TEST_PLAN.md`.
-- Всё доступное без участия человека пройдено: PASS — 24, FIXED — 1, PARTIAL — 12, BLOCKED — 9, MANUAL — 2, NOT TESTED — 2. Подробности — `TEST_REPORT.md`.
-- **Сначала:** B15 — `lab.dll` ломает сервер на PK-604-23 (убран, Veyon работает). Узнать версию Veyon там (`veyon-cli about`).
-- Дальше: `MANUAL_TESTS.md`; открытые ошибки B8, B11, B12, B13; B2 не проверен на ученическом ПК.
-- Запуск: `. lab\testing\scripts\gui.ps1`, `Start-TestMaster` (отмечает только `604-pk-23`, копирует настройки);
-  после тестов вернуть `VeyonMaster.json` из копии. После пересборки скопировать `lab/dist` в `%LOCALAPPDATA%\Veyon-e2e`.
-- Карта: без выбора команда идёт всему кабинету — тестовый кабинет делать с одним ПК.
+- Ветка: `test/veyon-pk-604-23`. Задание: `TEST_PLAN.md`. Итог: PASS — 34, FIXED — 1, PARTIAL — 10, BLOCKED — 1, MANUAL — 2, NOT TESTED — 2. Подробности — `TEST_REPORT.md`.
+- PK-604-23: Veyon 4.11.6 + `lab.dll`. Копия прежнего 4.11.4 там же: `C:\\ProgramData\\VeyonE2E-backup`.
+- Временный доступ (убрать после тестов): на PK-604-23 `Documents\\VeyonE2E-setup\\setup.ps1 -Restore` (от администратора),
+  на этом ПК WinRM и TrustedHosts — прежние значения в `%LOCALAPPDATA%\\Veyon-e2e-backup\\teacher-winrm.json`.
+- Настройки Master вернуть из `%LOCALAPPDATA%\\Veyon-e2e-backup\\20261211-114814`.
+- Открытые: B8, B11, B12, B13. Дальше — `MANUAL_TESTS.md`.

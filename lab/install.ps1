@@ -38,11 +38,20 @@ if ($credential -isnot [pscredential]) {
 	$credential | Export-Clixml -LiteralPath $CredentialFile
 }
 
+# по имени Windows сначала пробует IPv6-адрес fe80:: и ждёт его около минуты на каждом ПК.
+# Берём IPv4, если он тоже разрешён в TrustedHosts; иначе подключаемся по имени, как раньше
+$trusted = @(try { (Get-Item WSMan:\localhost\Client\TrustedHosts -ErrorAction Stop).Value -split ',' } catch {}) | Where-Object { $_ }
+function Get-Target([string]$name) {
+	$ip = try { [Net.Dns]::GetHostAddresses($name) | Where-Object AddressFamily -eq 'InterNetwork' | Select-Object -First 1 } catch {}
+	if ($ip -and @($trusted | Where-Object { "$ip" -like $_.Trim() })) { return "$ip" }
+	$name
+}
+
 $results = foreach ($computer in $computers) {
 	Write-Host "$computer ..."
 	$session = $null
 	try {
-		$session = New-PSSession -ComputerName $computer -Credential $credential
+		$session = New-PSSession -ComputerName (Get-Target $computer) -Credential $credential
 		# своя новая папка: пользователь ПК не сможет подменить файл перед запуском от админа
 		$dir = Invoke-Command -Session $session { (New-Item -ItemType Directory -Path "$env:ProgramFiles\lab-install-$([guid]::NewGuid())").FullName }
 		try {
@@ -84,4 +93,5 @@ $results = foreach ($computer in $computers) {
 }
 
 $results | Format-Table -AutoSize -Wrap
-if ($results.Status -like 'ОШИБКА*') { Write-Host "Если неверен пароль, удалите $CredentialFile и запустите снова." }
+# код установщика — не про пароль; подсказываем только когда не удалось само подключение или копирование
+if ($results.Status -like 'ОШИБКА:*') { Write-Host "Если неверен пароль, удалите $CredentialFile и запустите снова." }
