@@ -2,6 +2,8 @@
 param(
 	[string]$Installer,
 	[string]$Arguments = '/S',
+	# Inno Setup: пройти установку здесь и повторить те же ответы на остальных
+	[switch]$Record,
 	[Parameter(Mandatory = $true)][string]$ComputersFile,
 	# lab.dll: копируется в Veyon после успешной установки
 	[string]$Plugin,
@@ -33,9 +35,22 @@ if (-not $computers) { throw "Впишите имена компьютеров �
 $credential = if (Test-Path -LiteralPath $CredentialFile) { Import-Clixml -LiteralPath $CredentialFile }
 # после «Отмены» в окне пароля нельзя ничего запоминать: иначе пароль больше не спросят
 if ($credential -isnot [pscredential]) {
-	$credential = Get-Credential -Message 'Админ на ученических ПК: имя (без «.\») и пароль'
+	$credential = Get-Credential -Message 'Пароль не сохранён в «Настройках» Veyon. Админ на ученических ПК: имя (без «.\») и пароль'
 	if (-not $credential) { Write-Host 'Пароль не введён, установка отменена.'; return }
 	$credential | Export-Clixml -LiteralPath $CredentialFile
+}
+
+if ($Record) {
+	$answers = Join-Path $env:TEMP "lab-answers-$([guid]::NewGuid()).inf"
+	Write-Host 'Пройдите установку в открывшемся окне — те же ответы повторятся на выбранных компьютерах.'
+	$setup = Start-Process -FilePath $file.FullName -ArgumentList "/SAVEINF=`"$answers`"" -PassThru
+	$null = $setup.Handle   # без этого PowerShell 5.1 не отдаёт код выхода
+	# именно WaitForExit: -Wait ждал бы и программу, запущенную из последнего окна установки
+	$setup.WaitForExit()
+	if ($setup.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $answers)) {
+		Write-Host "Установка на этом компьютере не завершена (код $($setup.ExitCode)), на остальные ничего не отправлено."
+		return
+	}
 }
 
 # по имени Windows сначала пробует IPv6-адрес fe80:: и ждёт его около минуты на каждом ПК.
@@ -56,7 +71,12 @@ $results = foreach ($computer in $computers) {
 		$dir = Invoke-Command -Session $session { (New-Item -ItemType Directory -Path "$env:ProgramFiles\lab-install-$([guid]::NewGuid())").FullName }
 		try {
 			Copy-Item -LiteralPath $file.FullName -Destination $dir -ToSession $session
-			$code = Invoke-Command -Session $session -ArgumentList "$dir\$($file.Name)", $Arguments {
+			$run = $Arguments
+			if ($Record) {
+				Copy-Item -LiteralPath $answers -Destination "$dir\answers.inf" -ToSession $session
+				$run = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOADINF=`"$dir\answers.inf`""
+			}
+			$code = Invoke-Command -Session $session -ArgumentList "$dir\$($file.Name)", $run {
 				param($path, $arguments)
 				if ($path -like '*.msi') {
 					(Start-Process msiexec.exe -ArgumentList "/i `"$path`" /qn /norestart" -Wait -PassThru).ExitCode
@@ -92,6 +112,7 @@ $results = foreach ($computer in $computers) {
 	[pscustomobject]@{ Computer = $computer; Status = $status }
 }
 
+if ($Record) { Remove-Item -LiteralPath $answers -ErrorAction SilentlyContinue }
 $results | Format-Table -AutoSize -Wrap
 # код установщика — не про пароль; подсказываем только когда не удалось само подключение или копирование
-if ($results.Status -like 'ОШИБКА:*') { Write-Host "Если неверен пароль, удалите $CredentialFile и запустите снова." }
+if ($results.Status -like 'ОШИБКА:*') { Write-Host 'Если неверен пароль, сохраните его заново: «Настройки» → «Установка программ».' }

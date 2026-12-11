@@ -11,6 +11,7 @@
 // В режиме viewer соединение настоящее: с тестовым VNC-сервером на этом же компьютере.
 // Все режимы, кроме demo, ждут новый plugins/remoteaccess.dll рядом с копией Veyon.
 
+#include <QTemporaryDir>
 #include <QApplication>
 #include <QBuffer>
 #include <QDirIterator>
@@ -52,6 +53,7 @@
 
 #include <cstdio>
 
+#include "AdminCredential.h"
 #include "../../plugins/filetransfer/CollectOptions.h"
 #include "CommandBar.h"
 #include "CommandDialog.h"
@@ -598,6 +600,17 @@ static void checkSettingsFeatures(VeyonMaster& master, MainWindow* window, const
 	{
 		check(find<QPushButton>(page, name)->isVisibleTo(page), name);
 	}
+
+	// настоящий файл пароля пользователя не трогаем
+	const auto appData = qgetenv("APPDATA");
+	QTemporaryDir folder;
+	qputenv("APPDATA", folder.path().toLocal8Bit());
+	find<QLineEdit>(page, "adminPassword")->setText(QStringLiteral("Пароль_123"));
+	click(page, "changePassword");
+	check(AdminCredential::password() == QStringLiteral("Пароль_123") && AdminCredential::userName() == QStringLiteral("admin") &&
+		  find<QLineEdit>(page, "adminPassword")->text().isEmpty(),
+		  "общий пароль админа сохраняется из «Настроек» и читается обратно");
+	qputenv("APPDATA", appData);
 }
 
 

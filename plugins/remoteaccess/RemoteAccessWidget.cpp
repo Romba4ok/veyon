@@ -14,6 +14,7 @@
 
 #include "Computer.h"
 #include "ComputerControlInterface.h"
+#include "AdminCredential.h"
 #include "MapTheme.h"
 #include "PlatformCoreFunctions.h"
 #include "RemoteAccessWidget.h"
@@ -31,7 +32,7 @@ using MapTheme::Icon;
 namespace
 {
 
-// только в памяти: на диск не пишется и забывается при закрытии Master
+// если в «Настройках» пароль не сохранён: только в памяти, забывается при закрытии Master
 QString adminPassword;
 
 void applyTheme(QWidget* widget, const QString& extra)
@@ -151,7 +152,7 @@ RemoteAccessWidgetToolBar::RemoteAccessWidgetToolBar(RemoteAccessWidget* parent,
 	auto passwordMenu = toolsMenu->addMenu(MapTheme::icon(Icon::Keyboard), QStringLiteral("Пароль админа"));
 	m_password = passwordMenu->menuAction();
 	m_password->setObjectName(QStringLiteral("adminPassword"));
-	passwordMenu->addAction(QStringLiteral("Ввести в окно на ПК"), this, &RemoteAccessWidgetToolBar::typeAdminPassword);
+	passwordMenu->addAction(QStringLiteral("Ввести и нажать Enter"), this, &RemoteAccessWidgetToolBar::typeAdminPassword);
 	passwordMenu->addAction(QStringLiteral("Забыть пароль"), this, []() { adminPassword.clear(); });
 	tools->setMenu(toolsMenu);
 	layout->addWidget(tools);
@@ -210,7 +211,8 @@ void RemoteAccessWidgetToolBar::showMode(bool viewOnly)
 
 void RemoteAccessWidgetToolBar::typeAdminPassword()
 {
-	if (adminPassword.isEmpty())
+	auto password = AdminCredential::password();
+	if (password.isEmpty() && adminPassword.isEmpty())
 	{
 		adminPassword = QInputDialog::getText(this, QStringLiteral("Пароль админа"),
 											  QStringLiteral("Пароль админа ученических ПК (запомнится до закрытия Veyon):"),
@@ -223,14 +225,21 @@ void RemoteAccessWidgetToolBar::typeAdminPassword()
 		return;
 	}
 
-	// Enter не нажимаем: преподаватель сначала видит, что пароль попал в нужное поле
-	for (const auto character : std::as_const(adminPassword))
+	if (password.isEmpty())
+	{
+		password = adminPassword;
+	}
+	for (const auto character : std::as_const(password))
 	{
 		const VncConnection::KeyCode code = character.unicode();
 		const auto key = code <= 0xFF ? code : 0x01000000 | code;
 		connection->keyEvent(key, true);
 		connection->keyEvent(key, false);
 	}
+	// сразу подтверждаем окно, чтобы не нажимать Enter на каждом ПК
+	constexpr VncConnection::KeyCode Return = 0xff0d;
+	connection->keyEvent(Return, true);
+	connection->keyEvent(Return, false);
 }
 
 

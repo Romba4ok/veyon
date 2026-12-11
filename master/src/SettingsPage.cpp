@@ -30,6 +30,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
+#include "AdminCredential.h"
 #include "MasterAboutDialog.h"
 #include "ComputerControlListModel.h"
 #include "ComputersPage.h"
@@ -212,13 +213,6 @@ QString sizeText(qint64 bytes)
 {
 	return bytes < 1024 * 1024 * 1024 ? QStringLiteral("%1 МБ").arg(bytes / 1024.0 / 1024.0, 0, 'f', 1)
 									  : QStringLiteral("%1 ГБ").arg(bytes / 1024.0 / 1024.0 / 1024.0, 0, 'f', 1);
-}
-
-
-QString credentialFile()
-{
-	// тот же файл читает lab/install.ps1
-	return qEnvironmentVariable("APPDATA") + QStringLiteral("/lab-admin.xml");
 }
 
 
@@ -963,45 +957,54 @@ QWidget* SettingsPage::createExam()
 
 
 
-QString SettingsPage::credentialScript()
-{
-	// пароль не проходит через Veyon Master: окно ввода и шифрование — средствами Windows
-	return QStringLiteral("$c = Get-Credential -Message 'Администратор на ученических ПК (.\\имя и пароль)'; "
-						  "if ($c) { $c | Export-Clixml -LiteralPath (Join-Path $env:APPDATA 'lab-admin.xml') }");
-}
-
-
-
 QWidget* SettingsPage::createInstall()
 {
 	const auto [widget, rows] = section(int(Icon::Lock), QStringLiteral("Установка программ"), "sectionInstall");
 
 	m_passwordState = text({});
 	m_passwordState->setObjectName(QStringLiteral("passwordState"));
-	m_passwordButton = button({}, "changePassword");
-	auto first = new QHBoxLayout;
-	first->addWidget(m_passwordState, 1);
-	first->addWidget(m_passwordButton);
-	rows->addLayout(first);
-	rows->addWidget(text(QStringLiteral("Пароль администратора ученических ПК хранится зашифрованным "
+	rows->addWidget(m_passwordState);
+
+	m_adminUser = new QLineEdit;
+	m_adminUser->setObjectName(QStringLiteral("adminUser"));
+	m_adminUser->setAccessibleName(QStringLiteral("Имя админа на ученических ПК"));
+	m_adminUser->setMaximumWidth(160);
+	m_adminPassword = new QLineEdit;
+	m_adminPassword->setObjectName(QStringLiteral("adminPassword"));
+	m_adminPassword->setAccessibleName(QStringLiteral("Общий пароль админа"));
+	m_adminPassword->setPlaceholderText(QStringLiteral("Общий пароль админа"));
+	m_adminPassword->setEchoMode(QLineEdit::Password);
+	auto save = button(QStringLiteral("Сохранить"), "changePassword");
+
+	auto fields = new QHBoxLayout;
+	fields->addWidget(m_adminUser);
+	fields->addWidget(m_adminPassword, 1);
+	fields->addWidget(save);
+	rows->addLayout(fields);
+	rows->addWidget(text(QStringLiteral("Подставляется при установке программ и в окне удалённого доступа "
+										"(«Инструменты» → «Пароль админа»). Хранится зашифрованным "
 										"только для вашей учётной записи."), "muted"));
 
-	connect(m_passwordButton, &QPushButton::clicked, this, [this]() {
-		auto process = new QProcess(this);
-		connect(process, &QProcess::finished, this, [this, process]() {
-			process->deleteLater();
-			m_passwordButton->setEnabled(true);
-			refresh();
-		});
-		m_passwordButton->setEnabled(false);
-		process->start(QStringLiteral("powershell.exe"), {QStringLiteral("-NoProfile"), QStringLiteral("-Command"), credentialScript()});
-		if (process->waitForStarted(5000) == false)
+	const auto store = [this]() {
+		const auto user = m_adminUser->text().trimmed();
+		const auto password = m_adminPassword->text();
+		if (user.isEmpty() || password.isEmpty())
 		{
-			process->deleteLater();
-			m_passwordButton->setEnabled(true);
-			QMessageBox::warning(this, QStringLiteral("Пароль"), QStringLiteral("Не удалось запустить PowerShell."));
+			m_passwordState->setText(QStringLiteral("Введите имя админа и пароль."));
 		}
-	});
+		else if (AdminCredential::save(user, password))
+		{
+			m_adminPassword->clear();
+			refresh();
+		}
+		else
+		{
+			QMessageBox::warning(this, QStringLiteral("Пароль"),
+								 QStringLiteral("Не удалось сохранить %1").arg(QDir::toNativeSeparators(AdminCredential::filePath())));
+		}
+	};
+	connect(save, &QPushButton::clicked, this, store);
+	connect(m_adminPassword, &QLineEdit::returnPressed, this, store);
 
 	return widget;
 }
@@ -1034,9 +1037,13 @@ void SettingsPage::refresh()
 
 	if (m_passwordState)
 	{
-		const QFileInfo file(credentialFile());
-		m_passwordState->setText(file.exists() ? QStringLiteral("Пароль сохранён %1.").arg(file.lastModified().toString(QStringLiteral("dd.MM.yyyy")))
-											   : QStringLiteral("Пароль ещё не задан."));
-		m_passwordButton->setText(file.exists() ? QStringLiteral("Сменить пароль") : QStringLiteral("Задать пароль"));
+		const QFileInfo file(AdminCredential::filePath());
+		m_passwordState->setText(AdminCredential::password().isEmpty()
+									 ? QStringLiteral("Пароль ещё не задан.")
+									 : QStringLiteral("Пароль сохранён %1.").arg(file.lastModified().toString(QStringLiteral("dd.MM.yyyy"))));
+		if (m_adminUser->hasFocus() == false)
+		{
+			m_adminUser->setText(AdminCredential::userName());
+		}
 	}
 }

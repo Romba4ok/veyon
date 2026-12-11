@@ -35,7 +35,6 @@ public:
 	void setRecordingsFolder(const QString& folder);
 	QStringList oldRecordings(int days) const;
 	static QString importParameters(const QString& file);
-	static QString credentialScript();
 	static QString labSettingsFile();
 
 private:
@@ -64,5 +63,6 @@ private:
 	QComboBox* m_recordingsAge{nullptr};
 	QLineEdit* m_examUrl{nullptr};
 	QLabel* m_passwordState{nullptr};
-	QPushButton* m_passwordButton{nullptr};
+	QLineEdit* m_adminUser{nullptr};
+	QLineEdit* m_adminPassword{nullptr};
 };

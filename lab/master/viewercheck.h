@@ -278,6 +278,11 @@ static int checkViewer(VeyonMaster& master, MainWindow* window, FakeVnc& server,
 	wait(500);
 	check(server.keys >= before + 6, "сочетание клавиш отправляется");
 
+	// настоящий сохранённый пароль пользователя проверка не трогает и не набирает
+	const auto appData = qgetenv("APPDATA");
+	QTemporaryDir passwords;
+	qputenv("APPDATA", passwords.path().toLocal8Bit());
+
 	const auto typePassword = action("adminPassword")->menu()->actions().first();
 	const int beforePassword = server.keys;
 	QTimer::singleShot(300, []() {
@@ -289,11 +294,18 @@ static int checkViewer(VeyonMaster& master, MainWindow* window, FakeVnc& server,
 	});
 	typePassword->trigger();
 	wait(500);
-	check(server.keys == beforePassword + 8, "пароль админа набирается без Enter");
+	check(server.keys == beforePassword + 10, "пароль админа набирается и подтверждается Enter");
 	typePassword->trigger();
 	wait(500);
-	check(server.keys == beforePassword + 16, "второй раз пароль не спрашивается");
+	check(server.keys == beforePassword + 20, "второй раз пароль не спрашивается");
 	action("adminPassword")->menu()->actions().last()->trigger();
+
+	AdminCredential::save(QStringLiteral("admin"), QStringLiteral("Zz9"));
+	const int beforeSaved = server.keys;
+	typePassword->trigger();
+	wait(500);
+	check(server.keys == beforeSaved + 8, "пароль из «Настроек» вводится без окна ввода");
+	qputenv("APPDATA", appData);
 	viewer->grab().save(shots + QStringLiteral("/10-remote-control.png"));
 
 	// выбор просмотра, пока экран не в фокусе: возврат фокуса не должен вернуть управление

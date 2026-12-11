@@ -17,3 +17,8 @@ build_veyon_application(veyon-master
 if(VEYON_BUILD_LINUX)
 	xdg_install(${CMAKE_CURRENT_BINARY_DIR}/data/veyon-master.desktop ${CMAKE_CURRENT_SOURCE_DIR}/data/veyon-master.xpm ${CMAKE_CURRENT_SOURCE_DIR}/data/veyon-master.png ${CMAKE_CURRENT_SOURCE_DIR}/data/veyon-master.svg)
 endif()
+
+# общий пароль админа шифруется DPAPI
+if(VEYON_BUILD_WINDOWS)
+	target_link_libraries(veyon-master PRIVATE crypt32)
+endif()

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <QCoreApplication>
+#include <QCheckBox>
 #include <QDesktopServices>
 #include <QDateTime>
 #include <QHBoxLayout>
@@ -547,12 +548,33 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 	if (updateVeyon == false && installer.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive))
 	{
 		auto label = new QLabel(QStringLiteral("Ключ тихой установки"));
+		label->setObjectName(QStringLiteral("keyLabel"));
 		label->setProperty("kind", QStringLiteral("subheading"));
 		key = new QLineEdit(arguments);
 		key->setObjectName(QStringLiteral("commandValue"));
 		label->setBuddy(key);
 		dialog.body()->addWidget(label);
 		dialog.body()->addWidget(key);
+	}
+	// Inno Setup умеет записать ответы окна установки (/SAVEINF) и повторить их без окон (/LOADINF)
+	QCheckBox* record = nullptr;
+	if (key)
+	{
+		QFile setup(installer);
+		if (setup.open(QIODevice::ReadOnly) && setup.read(2 * 1024 * 1024).contains("JR.Inno.Setup"))
+		{
+			record = new MapTheme::CheckBox(QStringLiteral("Пройти установку здесь и повторить на выбранных"));
+			record->setObjectName(QStringLiteral("recordInstall"));
+			// ключ /S такой установщик не понимает: окно открылось бы на ученическом ПК невидимым и ждало вечно
+			key->setText(QStringLiteral("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"));
+			dialog.body()->addWidget(record);
+			const auto keyLabel = dialog.findChild<QLabel*>(QStringLiteral("keyLabel"));
+			QObject::connect(record, &QCheckBox::toggled, &dialog, [key, keyLabel](bool on) {
+				key->setVisible(on == false);
+				keyLabel->setVisible(on == false);
+			});
+			record->setChecked(true);
+		}
 	}
 	auto hint = new QLabel(QStringLiteral("Ход установки покажет окно PowerShell."));
 	hint->setProperty("kind", QStringLiteral("muted"));
@@ -584,7 +606,11 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 						QStringLiteral("-File"), script,
 						QStringLiteral("-Installer"), QDir::toNativeSeparators(installer),
 						QStringLiteral("-ComputersFile"), list};
-	if (arguments.trimmed().isEmpty() == false)
+	if (record && record->isChecked())
+	{
+		command << QStringLiteral("-Record");
+	}
+	else if (arguments.trimmed().isEmpty() == false)
 	{
 		command << QStringLiteral("-Arguments") << arguments.trimmed();
 	}
