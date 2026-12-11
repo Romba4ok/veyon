@@ -222,6 +222,21 @@ QString plain(const QJsonValue& value)
 	{
 		return QString::number(value.toDouble());
 	}
+	// прежние значения, запомненные по пользователям
+	if (value.isObject())
+	{
+		const auto users = value.toObject().value(QStringLiteral("perUser")).toObject();
+		QStringList values;
+		for (const auto& item : users)
+		{
+			const auto text = plain(item);
+			if (values.contains(text) == false)
+			{
+				values.append(text);
+			}
+		}
+		return values.size() == 1 ? values.first() : QStringLiteral("у каждого своё: ") + values.join(QStringLiteral(", "));
+	}
 	return value.toString();
 }
 
@@ -1734,7 +1749,10 @@ void RemoteSettingsDialog::exportHistory()
 		QStringList cells;
 		for (const auto key : {"time", "who", "name", "host", "title", "previous", "value", "ok", "message"})
 		{
-			cells.append(csv(plain(entry.value(QLatin1String(key)))));
+			const auto value = entry.value(QLatin1String(key));
+				// «Успех» — да или нет, а не «включено», как у настроек
+				cells.append(csv(qstrcmp(key, "ok") == 0 ? (value.toBool() ? QStringLiteral("да") : QStringLiteral("нет"))
+														: plain(value)));
 		}
 		data += cells.join(QLatin1Char(';')).toUtf8() + "\r\n";
 	}

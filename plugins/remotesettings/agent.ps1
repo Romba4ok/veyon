@@ -37,7 +37,9 @@ function Get-AdminSids {
 # Кусты реестра, к которым применяется настройка: user — вошедший, all — все профили и будущие,
 # students — все, кроме администраторов, и будущие. Незагруженные кусты подключаются на время запроса.
 $script:loaded = @()
+$script:only = $null	# один куст: чтение и возврат значения у конкретного пользователя
 function Get-Hives([string]$scope) {
+	if ($script:only) { return @($script:only) }
 	if ($scope -eq 'user') { return @("Registry::HKEY_USERS\$((Get-ActiveUser).Sid)") }
 	$admins = if ($scope -eq 'students') { Get-AdminSids } else { @() }
 	$profiles = @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' |
@@ -78,7 +80,7 @@ function Remove-Reg([string]$path, [string]$name) {
 
 # значение в реестре пользователей: читается у вошедшего (или из профиля по умолчанию), пишется по области
 function Get-UserReg([string]$sub, [string]$name, $default = $null) {
-	$root = if ($script:scope -eq 'user') { @(Get-Hives 'user')[0] } else {
+	$root = if ($script:only -or $script:scope -eq 'user') { @(Get-Hives 'user')[0] } else {
 		try { "Registry::HKEY_USERS\$((Get-ActiveUser).Sid)" } catch { @(Get-Hives $script:scope)[-1] }
 	}
 	Get-Reg "$root\$sub" $name $default
@@ -650,7 +652,7 @@ Add-Table updates 'pending' 'Доступные обновления (поиск
 $Policies = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies'
 function Add-Restriction([string]$id, [string]$title, [object[]]$values) {
 	Add-Setting restrictions 'Для учеников (администраторов не касается)' $id $title 'bool' @{
-		values = $values
+		students = $true; values = $values
 		get = {
 			param($s)
 			$roots = @(Get-Hives 'students')
@@ -676,6 +678,7 @@ Add-Restriction 'lim.taskmgr' 'Запретить диспетчер задач'
 Add-Restriction 'lim.regedit' 'Запретить редактор реестра' @(, @("$Policies\System", 'DisableRegistryTools'))
 Add-Restriction 'lim.cmd' 'Запретить командную строку' @(, @('SOFTWARE\Policies\Microsoft\Windows\System', 'DisableCMD'))
 Add-Setting restrictions 'Для учеников (администраторов не касается)' 'lim.apps' 'Запретить запуск программ (имена .exe через запятую)' 'text' @{
+	students = $true
 	get = {
 		$root = @(Get-Hives 'students')[0]
 		$list = "$root\$Policies\Explorer\DisallowRun"
@@ -806,6 +809,36 @@ function Test-Value($s, $value) {
 	}
 }
 
+# Если пишется сразу нескольким пользователям, прежнее значение запоминается у каждого своё:
+# иначе возврат записал бы всем то, что было у одного.
+function Get-SharedScope($s) {
+	if ($s.students) { 'students' } elseif ($s.user -and $script:scope -eq 'all') { 'all' }
+}
+
+function Read-PerUser($s, [string]$hives) {
+	$values = @{}
+	foreach ($root in Get-Hives $hives) {
+		$script:only = $root
+		try { $values[($root -split '\\')[-1]] = Read-Setting $s } finally { $script:only = $null }
+	}
+	$values
+}
+
+# возвращает пользователей, которым значение записать не удалось
+function Write-PerUser($s, [string]$hives, $values) {
+	foreach ($root in Get-Hives $hives) {
+		$key = ($root -split '\\')[-1]
+		$item = $values.PSObject.Properties[$key]
+		if (-not $item) { continue }
+		$script:only = $root
+		try {
+			Test-Value $s $item.Value
+			$null = & $s.set $s $item.Value
+			if ("$(Read-Setting $s)" -ne "$($item.Value)") { $key }
+		} catch { $key } finally { $script:only = $null }
+	}
+}
+
 function Invoke-Query($category) {
 	$settings = foreach ($s in $Settings.Values) {
 		if ($s.category -ne $category) { continue }
@@ -847,11 +880,23 @@ function Invoke-Apply($changes) {
 				$result.title = $s.title
 				if ($s.check) { & $s.check }
 				$value = $change.value
-				Test-Value $s $value
-				if ($s.type -ne 'action') { try { $result.previous = Read-Setting $s } catch { $result.previous = $null } }
-				$written = & $s.set $s $value
-				if ($s.type -eq 'action') { $result.ok = $true }
+				$each = $value.perUser		# возврат прежних значений по пользователям
+				$hives = Get-SharedScope $s
+				if ($each) { $hives = if ($s.students) { 'students' } elseif ($s.user) { 'all' } else { throw 'эта настройка общая для компьютера' } }
+				else { Test-Value $s $value }
+				if ($s.type -ne 'action') {
+					try { $result.previous = if ($hives) { @{ perUser = Read-PerUser $s $hives } } else { Read-Setting $s } }
+					catch { $result.previous = $null }
+				}
+				if ($each) {
+					$failed = @(Write-PerUser $s $hives $each)
+					$result.value = @{ perUser = Read-PerUser $s $hives }
+					$result.ok = $failed.Count -eq 0
+					if (-not $result.ok) { $result.status = 'error'; $result.message = "не вернулось у пользователей: $($failed.Count)" }
+				}
+				elseif ($s.type -eq 'action') { $null = & $s.set $s $value; $result.ok = $true }
 				else {
+					$written = & $s.set $s $value
 					$result.value = Read-Setting $s
 					$expected = if ($s.type -eq 'image' -or $s.type -eq 'text' -and $null -ne $written) { "$written" } elseif ($s.type -eq 'color') { "$value".ToUpper() } else { $value }
 					# имя компьютера меняется только после перезагрузки
