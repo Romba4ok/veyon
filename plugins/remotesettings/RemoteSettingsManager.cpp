@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QSaveFile>
+#include <QTimer>
+
+#include "FeatureMessage.h"
+#include "RemoteSettingsManager.h"
+#include "RemoteSettingsPlugin.h"
+#include "VeyonMasterInterface.h"
+
+
+namespace
+{
+
+constexpr int Parallel = 6;
+constexpr int HistoryLimit = 2000;
+
+QJsonDocument readJson(const QString& path)
+{
+	QFile file(path);
+	return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()) : QJsonDocument{};
+}
+
+
+bool writeJson(const QString& path, const QJsonDocument& document)
+{
+	QDir().mkpath(QFileInfo(path).absolutePath());
+	QSaveFile file(path);
+	return file.open(QIODevice::WriteOnly) && file.write(document.toJson()) >= 0 && file.commit();
+}
+
+
+// картинки в журнал не пишутся: только то, что она была
+QJsonValue forHistory(const QJsonValue& value)
+{
+	return value.toString().size() > 300 ? QJsonValue(QStringLiteral("(новая картинка)")) : value;
+}
+
+}
+
+
+
+RemoteSettingsManager::RemoteSettingsManager(Feature::Uid featureUid, VeyonMasterInterface& master, QObject* parent) :
+	QObject(parent),
+	m_featureUid(featureUid),
+	m_master(master),
+	m_history(readJson(directory() + QStringLiteral("/history.json")).array()),
+	m_postponed(readJson(directory() + QStringLiteral("/queue.json")).array())
+{
+	auto timer = new QTimer(this);
+	connect(timer, &QTimer::timeout, this, &RemoteSettingsManager::runPostponed);
+	timer->start(15000);
+}
+
+
+
+QString RemoteSettingsManager::directory()
+{
+	return qEnvironmentVariable("APPDATA", QDir::homePath()) + QStringLiteral("/Veyon/RemoteSettings");
+}
+
+
+
+void RemoteSettingsManager::query(const ComputerControlInterface::Pointer& computer, const QString& category)
+{
+	enqueue({QUuid::createUuid(), computer,
+			 {{QStringLiteral("op"), QStringLiteral("query")}, {QStringLiteral("category"), category}}, {}});
+}
+
+
+
+void RemoteSettingsManager::apply(const ComputerControlInterface::Pointer& computer, const QJsonArray& changes,
+								  const QString& scope, const QUuid& batch)
+{
+	enqueue({QUuid::createUuid(), computer,
+			 {{QStringLiteral("op"), QStringLiteral("apply")},
+			  {QStringLiteral("scope"), scope},
+			  {QStringLiteral("changes"), changes}}, batch});
+}
+
+
+
+void RemoteSettingsManager::postpone(const ComputerControlInterface::Pointer& computer, const QJsonArray& changes,
+									 const QString& scope, int hours)
+{
+	m_postponed.append(QJsonObject{
+		{QStringLiteral("host"), computer->computer().hostName()},
+		{QStringLiteral("name"), computer->computerName()},
+		{QStringLiteral("changes"), changes},
+		{QStringLiteral("scope"), scope},
+		{QStringLiteral("expires"), QDateTime::currentDateTime().addSecs(hours * 3600).toString(Qt::ISODate)}});
+	writeJson(directory() + QStringLiteral("/queue.json"), QJsonDocument(m_postponed));
+	Q_EMIT historyChanged();
+}
+
+
+
+void RemoteSettingsManager::dropPostponed()
+{
+	m_postponed = {};
+	writeJson(directory() + QStringLiteral("/queue.json"), QJsonDocument(m_postponed));
+	Q_EMIT historyChanged();
+}
+
+
+
+void RemoteSettingsManager::runPostponed()
+{
+	if (m_postponed.isEmpty())
+	{
+		return;
+	}
+
+	QJsonArray left;
+	for (const auto& value : std::as_const(m_postponed))
+	{
+		const auto task = value.toObject();
+		const auto host = task.value(QStringLiteral("host")).toString();
+		const auto expired = QDateTime::fromString(task.value(QStringLiteral("expires")).toString(), Qt::ISODate) <
+							 QDateTime::currentDateTime();
+
+		ComputerControlInterface::Pointer computer;
+		const auto& all = m_master.allComputerControlInterfaces();
+		for (const auto& item : all)
+		{
+			if (item->computer().hostName() == host && isOnline(item))
+			{
+				computer = item;
+			}
+		}
+
+		if (expired)
+		{
+			const Request request{QUuid::createUuid(), computer, {}, QUuid::createUuid()};
+			const auto changes = task.value(QStringLiteral("changes")).toArray();
+			for (const auto& change : changes)
+			{
+				auto entry = change.toObject();
+				entry.insert(QStringLiteral("name"), task.value(QStringLiteral("name")));
+				addHistory(request, entry, {{QStringLiteral("message"), QStringLiteral("срок ожидания в очереди истёк")}});
+			}
+		}
+		else if (computer)
+		{
+			// из очереди убирается до отправки: одна и та же операция дважды не уйдёт
+			apply(computer, task.value(QStringLiteral("changes")).toArray(),
+				  task.value(QStringLiteral("scope")).toString(), QUuid::createUuid());
+		}
+		else
+		{
+			left.append(task);
+		}
+	}
+
+	if (left.size() != m_postponed.size())
+	{
+		m_postponed = left;
+		writeJson(directory() + QStringLiteral("/queue.json"), QJsonDocument(m_postponed));
+		Q_EMIT historyChanged();
+	}
+}
+
+
+
+void RemoteSettingsManager::enqueue(Request request)
+{
+	m_waiting.append(std::move(request));
+	sendNext();
+	Q_EMIT progressChanged();
+}
+
+
+
+void RemoteSettingsManager::sendNext()
+{
+	while (m_waiting.isEmpty() == false && m_running.size() < Parallel)
+	{
+		auto request = m_waiting.takeFirst();
+		if (isOnline(request.computer) == false)
+		{
+			complete(request, QStringLiteral("компьютер недоступен"), {});
+			continue;
+		}
+
+		const auto apply = request.body.value(QStringLiteral("op")).toString() == QStringLiteral("apply");
+		request.deadline = new QTimer(this);
+		request.deadline->setSingleShot(true);
+		const auto id = request.id;
+		connect(request.deadline, &QTimer::timeout, this, [this, id]() {
+			const auto expired = m_running.take(id);
+			expired.deadline->deleteLater();
+			complete(expired, QStringLiteral("нет ответа (на компьютере старая версия Veyon без панели или он занят)"), {});
+			sendNext();
+			Q_EMIT progressChanged();
+		});
+		request.deadline->start(apply ? 16 * 60 * 1000 : 150 * 1000);
+		m_running.insert(id, request);
+
+		FeatureMessage message{m_featureUid, RemoteSettingsPlugin::FeatureCommand::Request};
+		message.addArgument(RemoteSettingsPlugin::Argument::RequestId, id)
+			.addArgument(RemoteSettingsPlugin::Argument::Version, RemoteSettingsPlugin::ProtocolVersion)
+			.addArgument(RemoteSettingsPlugin::Argument::Data,
+						 QJsonDocument(request.body).toJson(QJsonDocument::Compact));
+		request.computer->sendFeatureMessage(message);
+	}
+}
+
+
+
+void RemoteSettingsManager::receive(const ComputerControlInterface::Pointer& computer, const QUuid& id,
+									const QByteArray& data)
+{
+	if (m_running.contains(id) == false || m_running.value(id).computer != computer)
+	{
+		return;
+	}
+
+	const auto request = m_running.take(id);
+	request.deadline->stop();
+	request.deadline->deleteLater();
+
+	const auto answer = QJsonDocument::fromJson(data).object();
+	auto error = answer.value(QStringLiteral("error")).toString();
+	if (answer.isEmpty())
+	{
+		error = QStringLiteral("непонятный ответ");
+	}
+	complete(request, error, answer);
+	sendNext();
+	Q_EMIT progressChanged();
+}
+
+
+
+void RemoteSettingsManager::cancelPending()
+{
+	const auto waiting = std::exchange(m_waiting, {});
+	for (const auto& request : waiting)
+	{
+		complete(request, QStringLiteral("отменено до отправки"), {});
+	}
+	Q_EMIT progressChanged();
+}
+
+
+
+void RemoteSettingsManager::complete(const Request& request, const QString& error, const QJsonObject& answer)
+{
+	if (request.body.value(QStringLiteral("op")).toString() == QStringLiteral("query"))
+	{
+		Q_EMIT queried(request.computer->computer().hostName(),
+					   request.body.value(QStringLiteral("category")).toString(), error, answer);
+		return;
+	}
+
+	const auto changes = request.body.value(QStringLiteral("changes")).toArray();
+	const auto results = answer.value(QStringLiteral("results")).toArray();
+	for (int i = 0; i < changes.size(); ++i)
+	{
+		// ответ идёт в том же порядке, что и запрос
+		auto result = i < results.size() ? results.at(i).toObject() : QJsonObject{};
+		if (error.isEmpty() == false)
+		{
+			result = {{QStringLiteral("message"), error}};
+		}
+		addHistory(request, changes.at(i).toObject(), result);
+	}
+}
+
+
+
+void RemoteSettingsManager::addHistory(const Request& request, const QJsonObject& change, const QJsonObject& result)
+{
+	auto title = change.value(QStringLiteral("title")).toString();
+	if (title.isEmpty())
+	{
+		title = change.value(QStringLiteral("id")).toString();
+	}
+
+	QJsonObject entry{
+		{QStringLiteral("time"), QDateTime::currentDateTime().toString(Qt::ISODate)},
+		{QStringLiteral("who"), qEnvironmentVariable("USERNAME")},
+		{QStringLiteral("batch"), request.batch.toString()},
+		{QStringLiteral("host"), request.computer ? request.computer->computer().hostName() : QString{}},
+		{QStringLiteral("name"), request.computer ? request.computer->computerName()
+												  : change.value(QStringLiteral("name")).toString()},
+		{QStringLiteral("id"), change.value(QStringLiteral("id"))},
+		{QStringLiteral("key"), change.value(QStringLiteral("key"))},
+		{QStringLiteral("title"), title},
+		{QStringLiteral("scope"), request.body.value(QStringLiteral("scope"))},
+		{QStringLiteral("value"), forHistory(change.value(QStringLiteral("value")))},
+		{QStringLiteral("ok"), result.value(QStringLiteral("ok")).toBool()},
+		{QStringLiteral("reboot"), result.value(QStringLiteral("reboot")).toBool()},
+		{QStringLiteral("message"), result.value(QStringLiteral("message"))}};
+	if (result.contains(QStringLiteral("previous")))
+	{
+		entry.insert(QStringLiteral("previous"), result.value(QStringLiteral("previous")));
+	}
+
+	m_history.append(entry);
+	while (m_history.size() > HistoryLimit)
+	{
+		m_history.removeFirst();
+	}
+	writeJson(directory() + QStringLiteral("/history.json"), QJsonDocument(m_history));
+	Q_EMIT historyChanged();
+}
+
+
+
+void RemoteSettingsManager::clearHistory()
+{
+	m_history = {};
+	writeJson(directory() + QStringLiteral("/history.json"), QJsonDocument(m_history));
+	Q_EMIT historyChanged();
+}
+
+
+
+QStringList RemoteSettingsManager::profiles()
+{
+	auto names = QDir(directory() + QStringLiteral("/profiles"))
+					 .entryList({QStringLiteral("*.json")}, QDir::Files, QDir::Name);
+	for (auto& name : names)
+	{
+		name.chop(5);
+	}
+	return names;
+}
+
+
+
+QJsonObject RemoteSettingsManager::readProfile(const QString& name)
+{
+	return readJson(directory() + QStringLiteral("/profiles/") + name + QStringLiteral(".json")).object();
+}
+
+
+
+bool RemoteSettingsManager::writeProfile(const QString& name, const QJsonObject& profile)
+{
+	// имя профиля — имя файла: разделители путей не пропускаются
+	if (name.isEmpty() || name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\')) ||
+		name.contains(QLatin1Char(':')) || name.startsWith(QLatin1Char('.')))
+	{
+		return false;
+	}
+	return writeJson(directory() + QStringLiteral("/profiles/") + name + QStringLiteral(".json"),
+					 QJsonDocument(profile));
+}
+
+
+
+void RemoteSettingsManager::removeProfile(const QString& name)
+{
+	QFile::remove(directory() + QStringLiteral("/profiles/") + name + QStringLiteral(".json"));
+}

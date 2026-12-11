@@ -530,10 +530,17 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 		return;
 	}
 
-	// установщик Veyon очищает папку plugins, поэтому плагин (нужен для экзамена) кладём после него
-	const auto plugin = QCoreApplication::applicationDirPath() + QStringLiteral("/plugins/lab.dll");
+	// официальный установщик Veyon очищает папку plugins, поэтому наши модули кладутся после него;
+	// у своего установщика (veyon-lab-…) они внутри
+	const auto own = updateVeyon && QFileInfo(installer).fileName().startsWith(QStringLiteral("veyon-lab-"), Qt::CaseInsensitive);
+	const auto pluginDirectory = QDir::toNativeSeparators(QCoreApplication::applicationDirPath() + QStringLiteral("/plugins/"));
+	QStringList plugins{pluginDirectory + QStringLiteral("lab.dll")};
+	if (QFile::exists(pluginDirectory + QStringLiteral("remotesettings.dll")))
+	{
+		plugins.append(pluginDirectory + QStringLiteral("remotesettings.dll"));
+	}
 
-	auto arguments = updateVeyon ? QStringLiteral("/S /NoMaster") : QStringLiteral("/S");
+	auto arguments = own ? QStringLiteral("/S /UPDATEONLY") : QStringLiteral("/S");
 
 	CommandDialog dialog(updateVeyon ? MapTheme::Icon::Refresh : MapTheme::Icon::Download, title,
 						 updateVeyon ? QStringLiteral("Обновить") : QStringLiteral("Установить"), master, computers);
@@ -576,7 +583,10 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 			record->setChecked(true);
 		}
 	}
-	auto hint = new QLabel(QStringLiteral("Ход установки покажет окно PowerShell."));
+	auto hint = new QLabel(updateVeyon ? QStringLiteral("Обновится только там, где Veyon уже стоит; приложение преподавателя появится "
+														"только там, где оно было. Ход покажет окно PowerShell.")
+										: QStringLiteral("Ход установки покажет окно PowerShell."));
+	hint->setWordWrap(true);
 	hint->setProperty("kind", QStringLiteral("muted"));
 	dialog.body()->addWidget(hint);
 	if (dialog.exec() != QDialog::Accepted)
@@ -616,8 +626,12 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 	}
 	if (updateVeyon)
 	{
-		command << QStringLiteral("-Plugin") << QDir::toNativeSeparators(plugin)
-				<< QStringLiteral("-PluginVersion") << VeyonCore::versionString();
+		command << QStringLiteral("-UpdateVeyon");
+		if (own == false)
+		{
+			command << QStringLiteral("-Plugin") << plugins.join(QLatin1Char(';'))
+					<< QStringLiteral("-PluginVersion") << VeyonCore::versionString();
+		}
 	}
 
 	QProcess process;

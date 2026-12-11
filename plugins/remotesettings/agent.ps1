@@ -1,0 +1,885 @@
+﻿# Исполнитель «Панели управления» на ученическом ПК. Запускается службой Veyon (SYSTEM), текст и запрос
+# приходят через stdin, на диск не пишутся. Выполняются только операции из списков ниже: значения из запроса —
+# данные, в код они не подставляются.
+#
+# Запрос:  { op: "query", category: "power", scope: "user" }
+#          { op: "apply", scope: "user", changes: [ { id, value, key } ] }
+# Ответ:   { settings: [...], tables: [...], results: [...] }
+param($Request)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$WarningPreference = 'SilentlyContinue'
+
+class Unsupported : System.Exception { Unsupported([string]$m) : base($m) {} }
+function Unsupported([string]$why) { throw [Unsupported]::new($why) }
+
+$Settings = [ordered]@{}
+$Tables = [ordered]@{}
+
+# --- пользователь и его реестр ----------------------------------------------------------------------------
+
+$script:user = $null
+function Get-ActiveUser {
+	if ($null -eq $script:user) {
+		$name = (Get-CimInstance Win32_ComputerSystem).UserName
+		$script:user = if ($name) {
+			[pscustomobject]@{ Name = $name; Sid = ([Security.Principal.NTAccount]$name).Translate([Security.Principal.SecurityIdentifier]).Value }
+		} else { $false }
+	}
+	if (-not $script:user) { Unsupported 'на компьютере никто не вошёл' }
+	$script:user
+}
+
+function Get-AdminSids {
+	@(Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction SilentlyContinue | ForEach-Object { $_.SID.Value })
+}
+
+# Кусты реестра, к которым применяется настройка: user — вошедший, all — все профили и будущие,
+# students — все, кроме администраторов, и будущие. Незагруженные кусты подключаются на время запроса.
+$script:loaded = @()
+function Get-Hives([string]$scope) {
+	if ($scope -eq 'user') { return @("Registry::HKEY_USERS\$((Get-ActiveUser).Sid)") }
+	$admins = if ($scope -eq 'students') { Get-AdminSids } else { @() }
+	$profiles = @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' |
+		Where-Object { $_.PSChildName -match '^S-1-(5-21|12-1)-' -and $admins -notcontains $_.PSChildName } |
+		ForEach-Object { [pscustomobject]@{ Key = $_.PSChildName; File = Join-Path $_.GetValue('ProfileImagePath') 'NTUSER.DAT' } })
+	$profiles += [pscustomobject]@{ Key = 'VeyonDefault'; File = "$env:SystemDrive\Users\Default\NTUSER.DAT" }
+	foreach ($p in $profiles) {
+		if (-not (Test-Path "Registry::HKEY_USERS\$($p.Key)")) {
+			if (-not (Test-Path -LiteralPath $p.File)) { continue }
+			$null = & reg.exe load "HKU\$($p.Key)" $p.File 2>&1
+			if ($LASTEXITCODE -ne 0) { continue }
+			$script:loaded += $p.Key
+		}
+		"Registry::HKEY_USERS\$($p.Key)"
+	}
+}
+
+function Close-Hives {
+	[GC]::Collect(); [GC]::WaitForPendingFinalizers()
+	foreach ($key in $script:loaded) { $null = & reg.exe unload "HKU\$key" 2>&1 }
+	$script:loaded = @()
+}
+
+function Get-Reg([string]$path, [string]$name, $default = $null) {
+	$item = Get-ItemProperty -LiteralPath $path -Name $name -ErrorAction SilentlyContinue
+	if ($null -eq $item) { return $default }
+	$item.$name
+}
+
+function Set-Reg([string]$path, [string]$name, $value, [string]$type = 'String') {
+	if (-not (Test-Path -LiteralPath $path)) { New-Item -Path $path -Force | Out-Null }
+	New-ItemProperty -LiteralPath $path -Name $name -Value $value -PropertyType $type -Force | Out-Null
+}
+
+function Remove-Reg([string]$path, [string]$name) {
+	Remove-ItemProperty -LiteralPath $path -Name $name -ErrorAction SilentlyContinue
+}
+
+# значение в реестре пользователей: читается у вошедшего (или из профиля по умолчанию), пишется по области
+function Get-UserReg([string]$sub, [string]$name, $default = $null) {
+	$root = if ($script:scope -eq 'user') { @(Get-Hives 'user')[0] } else {
+		try { "Registry::HKEY_USERS\$((Get-ActiveUser).Sid)" } catch { @(Get-Hives $script:scope)[-1] }
+	}
+	Get-Reg "$root\$sub" $name $default
+}
+
+function Set-UserReg([string]$sub, [string]$name, $value, [string]$type = 'String', [string]$scope = $script:scope) {
+	foreach ($root in Get-Hives $scope) { Set-Reg "$root\$sub" $name $value $type }
+}
+
+# обновить рабочий стол вошедшего пользователя: из SYSTEM это не сделать, поэтому разовая задача от его имени
+function Update-Desktop {
+	$user = try { Get-ActiveUser } catch { return }
+	$code = @'
+Add-Type -Namespace Veyon -Name Shell -MemberDefinition '
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(int action, int param, string value, int flags);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, string l, uint flags, uint timeout, out IntPtr result);'
+$wallpaper = (Get-ItemProperty 'HKCU:\Control Panel\Desktop').WallPaper
+[Veyon.Shell]::SystemParametersInfo(20, 0, $wallpaper, 3) | Out-Null
+rundll32.exe user32.dll,UpdatePerUserSystemParameters 1, True
+$r = [IntPtr]::Zero
+foreach ($area in 'ImmersiveColorSet', 'Policy', 'Environment') { [Veyon.Shell]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [IntPtr]::Zero, $area, 2, 3000, [ref]$r) | Out-Null }
+'@
+	$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
+	$task = "VeyonRemoteSettings-$([guid]::NewGuid().ToString('N'))"
+	try {
+		$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $encoded"
+		$principal = New-ScheduledTaskPrincipal -UserId $user.Name -LogonType Interactive
+		Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Force | Out-Null
+		Start-ScheduledTask -TaskName $task
+		$timer = [Diagnostics.Stopwatch]::StartNew()
+		do { Start-Sleep -Milliseconds 300 } while ((Get-ScheduledTask -TaskName $task).State -eq 'Running' -and $timer.Elapsed.TotalSeconds -lt 20)
+	} finally {
+		Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+	}
+}
+
+# --- описание настроек ------------------------------------------------------------------------------------
+
+function Add-Setting([string]$category, [string]$group, [string]$id, [string]$title, [string]$type, [hashtable]$more) {
+	$more.category = $category; $more.group = $group; $more.id = $id; $more.title = $title; $more.type = $type
+	$Settings[$id] = $more
+}
+
+function Add-Table([string]$category, [string]$id, [string]$title, [string[]]$columns, [scriptblock]$rows, [hashtable]$actions = @{}) {
+	$Tables[$id] = @{ category = $category; id = $id; title = $title; columns = $columns; rows = $rows; actions = $actions }
+}
+
+function New-Options([System.Collections.IDictionary]$map) {
+	@($map.GetEnumerator() | ForEach-Object { @{ value = "$($_.Key)"; label = "$($_.Value)" } })
+}
+
+# переключатель в реестре пользователя: $on / $off — значения реестра для «включено» и «выключено»
+function Add-UserSwitch([string]$category, [string]$group, [string]$id, [string]$title, [string]$sub, [string]$name, $on, $off, $default) {
+	Add-Setting $category $group $id $title 'bool' @{
+		user = $true; sub = $sub; name = $name; on = $on; off = $off; default = $default
+		get = { param($s) (Get-UserReg $s.sub $s.name $s.default) -eq $s.on }
+		set = { param($s, $v) Set-UserReg $s.sub $s.name $(if ($v) { $s.on } else { $s.off }) 'DWord' }
+	}
+}
+
+# --- персонализация ---------------------------------------------------------------------------------------
+
+$store = "$env:ProgramData\VeyonRemoteSettings"
+function Initialize-Store {
+	if (-not (Test-Path "$store\images")) { New-Item -ItemType Directory -Force "$store\images" | Out-Null }
+	# пользователи только читают: иначе картинку можно было бы подменить
+	$null = & icacls.exe $store /inheritance:r /grant '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' 2>&1
+}
+
+function Save-Image([string]$data) {
+	$bytes = [Convert]::FromBase64String($data)
+	if ($bytes.Length -lt 100 -or $bytes.Length -gt 12MB) { throw 'картинка пустая или слишком большая' }
+	if (-not ($bytes[0] -eq 0xFF -and $bytes[1] -eq 0xD8)) { throw 'ожидалась картинка JPEG' }
+	Initialize-Store
+	$hash = [BitConverter]::ToString([Security.Cryptography.SHA1]::Create().ComputeHash($bytes)).Replace('-', '').ToLower()
+	$path = "$store\images\$hash.jpg"
+	[IO.File]::WriteAllBytes($path, $bytes)
+	$path
+}
+
+Add-Setting personalization 'Рабочий стол' 'desk.wallpaper' 'Картинка рабочего стола' 'image' @{
+	user = $true
+	get = { Get-UserReg 'Control Panel\Desktop' 'WallPaper' '' }
+	set = {
+		param($s, $v)
+		# значение — путь (откат) или base64 новой картинки
+		$path = if ($v.Length -lt 260 -and ($v -eq '' -or (Test-Path -LiteralPath $v))) { $v } else { Save-Image $v }
+		Set-UserReg 'Control Panel\Desktop' 'WallPaper' $path
+		$script:desktopChanged = $true
+		$path
+	}
+}
+
+$Styles = [ordered]@{ fill = 'Заполнение'; fit = 'По размеру'; stretch = 'Растянуть'; center = 'По центру'; tile = 'Замостить' }
+$StyleValues = @{ fill = '10', '0'; fit = '6', '0'; stretch = '2', '0'; center = '0', '0'; tile = '0', '1' }
+Add-Setting personalization 'Рабочий стол' 'desk.style' 'Как показывать картинку' 'choice' @{
+	user = $true
+	options = { New-Options $Styles }
+	get = {
+		$style = Get-UserReg 'Control Panel\Desktop' 'WallpaperStyle' '10'
+		$tile = Get-UserReg 'Control Panel\Desktop' 'TileWallpaper' '0'
+		if ($tile -eq '1') { 'tile' } else { @($StyleValues.Keys | Where-Object { $_ -ne 'tile' -and $StyleValues[$_][0] -eq $style })[0] }
+	}
+	set = {
+		param($s, $v)
+		Set-UserReg 'Control Panel\Desktop' 'WallpaperStyle' $StyleValues[$v][0]
+		Set-UserReg 'Control Panel\Desktop' 'TileWallpaper' $StyleValues[$v][1]
+		$script:desktopChanged = $true
+	}
+}
+
+Add-Setting personalization 'Рабочий стол' 'desk.color' 'Цвет фона (виден без картинки)' 'color' @{
+	user = $true
+	get = {
+		$rgb = (Get-UserReg 'Control Panel\Colors' 'Background' '0 0 0') -split ' '
+		'#{0:X2}{1:X2}{2:X2}' -f [int]$rgb[0], [int]$rgb[1], [int]$rgb[2]
+	}
+	set = {
+		param($s, $v)
+		$parts = foreach ($i in 1, 3, 5) { [Convert]::ToInt32($v.Substring($i, 2), 16) }
+		Set-UserReg 'Control Panel\Colors' 'Background' ($parts -join ' ')
+		$script:desktopChanged = $true
+	}
+}
+
+$Personalize = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+$Themes = [ordered]@{ light = 'Светлая'; dark = 'Тёмная' }
+foreach ($theme in @(@('theme.apps', 'Тема приложений', 'AppsUseLightTheme'), @('theme.system', 'Тема Windows', 'SystemUsesLightTheme'))) {
+	Add-Setting personalization 'Цвета' $theme[0] $theme[1] 'choice' @{
+		user = $true; name = $theme[2]
+		options = { New-Options $Themes }
+		get = { param($s) if ((Get-UserReg $Personalize $s.name 1) -eq 0) { 'dark' } else { 'light' } }
+		set = { param($s, $v) Set-UserReg $Personalize $s.name ([int]($v -eq 'light')) 'DWord'; $script:desktopChanged = $true }
+	}
+}
+
+Add-Setting personalization 'Цвета' 'theme.accent' 'Цвет акцента' 'color' @{
+	user = $true
+	get = {
+		# DWORD старше 0x7FFFFFFF на части ПК читается числом без знака
+		$raw = [long](Get-UserReg 'SOFTWARE\Microsoft\Windows\DWM' 'AccentColor' ([int]0xffd77800))
+		$abgr = [BitConverter]::GetBytes([uint32]($raw -band 4294967295L))
+		'#{0:X2}{1:X2}{2:X2}' -f $abgr[0], $abgr[1], $abgr[2]
+	}
+	set = {
+		param($s, $v)
+		$r, $g, $b = foreach ($i in 1, 3, 5) { [Convert]::ToByte($v.Substring($i, 2), 16) }
+		$abgr = [BitConverter]::ToInt32([byte[]]($r, $g, $b, 0xff), 0)
+		Set-UserReg 'SOFTWARE\Microsoft\Windows\DWM' 'AccentColor' $abgr 'DWord'
+		Set-UserReg 'SOFTWARE\Microsoft\Windows\DWM' 'ColorizationColor' ([BitConverter]::ToInt32([byte[]]($b, $g, $r, 0xc4), 0)) 'DWord'
+		Set-UserReg 'SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Accent' 'AccentColorMenu' $abgr 'DWord'
+		$script:desktopChanged = $true
+	}
+}
+
+Add-UserSwitch personalization 'Заставка и блокировка' 'saver.on' 'Заставка включена' 'Control Panel\Desktop' 'ScreenSaveActive' '1' '0' '0'
+$Settings['saver.on'].set = { param($s, $v) Set-UserReg $s.sub $s.name $(if ($v) { '1' } else { '0' }); $script:desktopChanged = $true }
+Add-Setting personalization 'Заставка и блокировка' 'saver.minutes' 'Заставка через' 'number' @{
+	user = $true; min = 1; max = 240; unit = 'мин'
+	get = { [int]([int](Get-UserReg 'Control Panel\Desktop' 'ScreenSaveTimeOut' '900') / 60) }
+	set = {
+		param($s, $v)
+		Set-UserReg 'Control Panel\Desktop' 'ScreenSaveTimeOut' "$([int]$v * 60)"
+		# без файла заставки Windows ничего не покажет и не заблокирует экран
+		foreach ($root in Get-Hives $script:scope) {
+			if (-not (Get-Reg "$root\Control Panel\Desktop" 'SCRNSAVE.EXE')) { Set-Reg "$root\Control Panel\Desktop" 'SCRNSAVE.EXE' "$env:SystemRoot\System32\scrnsave.scr" }
+		}
+		$script:desktopChanged = $true
+	}
+}
+Add-UserSwitch personalization 'Заставка и блокировка' 'saver.lock' 'Блокировать вход после заставки' 'Control Panel\Desktop' 'ScreenSaverIsSecure' '1' '0' '0'
+$Settings['saver.lock'].set = { param($s, $v) Set-UserReg $s.sub $s.name $(if ($v) { '1' } else { '0' }); $script:desktopChanged = $true }
+
+Add-Setting personalization 'Заставка и блокировка' 'lock.image' 'Картинка экрана блокировки' 'image' @{
+	check = {
+		$edition = (Get-Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'EditionID')
+		if ($edition -notmatch 'Enterprise|Education|IoTEnterprise') { Unsupported "политика экрана блокировки не действует в редакции $edition" }
+	}
+	get = { Get-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' 'LockScreenImage' '' }
+	set = {
+		param($s, $v)
+		$key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization'
+		if ($v -eq '') { Remove-Reg $key 'LockScreenImage'; return '' }
+		$path = if ($v.Length -lt 260 -and (Test-Path -LiteralPath $v)) { $v } else { Save-Image $v }
+		Set-Reg $key 'LockScreenImage' $path
+		$path
+	}
+}
+
+$Explorer = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+Add-Setting personalization 'Панель задач' 'taskbar.search' 'Поиск на панели задач' 'choice' @{
+	user = $true
+	options = { New-Options ([ordered]@{ '0' = 'Скрыт'; '1' = 'Значок'; '2' = 'Поле поиска' }) }
+	get = { "$(Get-UserReg 'SOFTWARE\Microsoft\Windows\CurrentVersion\Search' 'SearchboxTaskbarMode' 2)" }
+	set = { param($s, $v) Set-UserReg 'SOFTWARE\Microsoft\Windows\CurrentVersion\Search' 'SearchboxTaskbarMode' ([int]$v) 'DWord' }
+}
+Add-UserSwitch personalization 'Панель задач' 'taskbar.taskview' 'Кнопка «Представление задач»' $Explorer 'ShowTaskViewButton' 1 0 1
+Add-UserSwitch personalization 'Панель задач' 'taskbar.small' 'Маленькие значки (Windows 10)' $Explorer 'TaskbarSmallIcons' 1 0 0
+$Icons = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel'
+Add-UserSwitch personalization 'Значки рабочего стола' 'icons.computer' 'Этот компьютер' $Icons '{20D04FE0-3AEA-1069-A2D8-08002B30309D}' 0 1 1
+Add-UserSwitch personalization 'Значки рабочего стола' 'icons.bin' 'Корзина' $Icons '{645FF040-5081-101B-9F08-00AA002F954E}' 0 1 0
+Add-UserSwitch personalization 'Значки рабочего стола' 'icons.files' 'Папка пользователя' $Icons '{59031a47-3f72-44a7-89c5-5595fe6b30ee}' 0 1 1
+
+# --- электропитание ---------------------------------------------------------------------------------------
+
+function Invoke-Powercfg([string[]]$arguments) {
+	$output = & powercfg.exe @arguments 2>&1
+	if ($LASTEXITCODE -ne 0) { throw "powercfg: $("$output".Trim())" }
+	$output
+}
+
+$script:schemes = $null
+function Get-Schemes {
+	if ($null -eq $script:schemes) {
+		# текст powercfg переведён, поэтому берутся только GUID, имя в скобках и звёздочка
+		$script:schemes = @(Invoke-Powercfg '/list' | ForEach-Object {
+			if ("$_" -match '([0-9a-fA-F]{8}-[0-9a-fA-F-]{27})\s+\((.*)\)\s*(\*?)\s*$') {
+				[pscustomobject]@{ Guid = $Matches[1]; Name = $Matches[2]; Active = $Matches[3] -eq '*' }
+			}
+		})
+	}
+	$script:schemes
+}
+
+Add-Setting power 'Схема электропитания' 'power.scheme' 'Активная схема' 'choice' @{
+	options = { @(Get-Schemes | ForEach-Object { @{ value = $_.Name; label = $_.Name } }) }
+	get = { (Get-Schemes | Where-Object Active | Select-Object -First 1).Name }
+	set = {
+		param($s, $v)
+		$scheme = Get-Schemes | Where-Object Name -eq $v | Select-Object -First 1
+		if (-not $scheme) { Unsupported "на компьютере нет схемы «$v»" }
+		Invoke-Powercfg '/setactive', $scheme.Guid | Out-Null
+		$script:schemes = $null
+	}
+}
+Add-Setting power 'Схема электропитания' 'power.newScheme' 'Создать копию активной схемы с именем' 'action' @{
+	input = $true
+	set = {
+		param($s, $v)
+		if (Get-Schemes | Where-Object Name -eq $v) { throw "схема «$v» уже есть" }
+		$active = (Get-Schemes | Where-Object Active).Guid
+		$copy = "$(Invoke-Powercfg '/duplicatescheme', $active)"
+		if ($copy -notmatch '[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}') { throw 'схема не создана' }
+		Invoke-Powercfg '/changename', $Matches[0], $v | Out-Null
+		$script:schemes = $null
+	}
+}
+
+$script:power = @{}
+function Get-PowerIndex([string]$sub, [string]$setting) {
+	$key = "$sub/$setting"
+	if (-not $script:power.ContainsKey($key)) {
+		# /qh: скрытые настройки (кнопки, крышка) обычный /query не показывает
+		$output = & powercfg.exe /qh SCHEME_CURRENT $sub $setting 2>&1
+		# последние два шестнадцатеричных числа — значения от сети и от аккумулятора (подписи переведены)
+		$numbers = @([regex]::Matches("$output", '0x([0-9a-fA-F]{8})') | ForEach-Object { [Convert]::ToUInt32($_.Groups[1].Value, 16) })
+		$script:power[$key] = if ($LASTEXITCODE -eq 0 -and $numbers.Count -ge 2) { @($numbers[-2], $numbers[-1]) } else { $null }
+	}
+	if ($null -eq $script:power[$key]) { Unsupported 'этой настройки нет на компьютере' }
+	$script:power[$key]
+}
+
+$script:battery = $null
+function Test-Battery {
+	if ($null -eq $script:battery) { $script:battery = @(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue).Count -gt 0 }
+	$script:battery
+}
+
+function Add-PowerSetting([string]$group, [string]$id, [string]$title, [string]$sub, [string]$setting, [hashtable]$more) {
+	foreach ($source in 'ac', 'dc') {
+		$copy = @{} + $more
+		$copy.sub = $sub; $copy.setting = $setting; $copy.index = [int]($source -eq 'dc')
+		$copy.check = if ($source -eq 'dc') { { if (-not (Test-Battery)) { Unsupported 'нет аккумулятора' } } } else { $null }
+		$copy.get = { param($s) $v = (Get-PowerIndex $s.sub $s.setting)[$s.index]; if ($s.factor) { [int]($v / $s.factor) } else { "$v" } }
+		$copy.set = {
+			param($s, $v)
+			$null = Get-PowerIndex $s.sub $s.setting
+			$number = if ($s.factor) { [int]$v * $s.factor } else { [int]$v }
+			Invoke-Powercfg $(if ($s.index) { '/setdcvalueindex' } else { '/setacvalueindex' }), 'SCHEME_CURRENT', $s.sub, $s.setting, "$number" | Out-Null
+			Invoke-Powercfg '/setactive', 'SCHEME_CURRENT' | Out-Null
+			$script:power = @{}
+		}
+		$suffix = if ($source -eq 'ac') { 'от сети' } else { 'от аккумулятора' }
+		Add-Setting power $group "$id.$source" "$title — $suffix" $(if ($more.factor) { 'number' } else { 'choice' }) $copy
+	}
+}
+
+$Buttons = { New-Options ([ordered]@{ '0' = 'Ничего'; '1' = 'Сон'; '2' = 'Гибернация'; '3' = 'Завершение работы' }) }
+Add-PowerSetting 'Экран и сон' 'power.monitor' 'Выключать монитор через' SUB_VIDEO VIDEOIDLE @{ factor = 60; min = 0; max = 600; unit = 'мин (0 — никогда)' }
+Add-PowerSetting 'Экран и сон' 'power.sleep' 'Спящий режим через' SUB_SLEEP STANDBYIDLE @{ factor = 60; min = 0; max = 600; unit = 'мин (0 — никогда)' }
+Add-PowerSetting 'Экран и сон' 'power.hibernate' 'Гибернация через' SUB_SLEEP HIBERNATEIDLE @{ factor = 60; min = 0; max = 600; unit = 'мин (0 — никогда)' }
+Add-Setting power 'Экран и сон' 'power.hibernation' 'Гибернация разрешена' 'bool' @{
+	get = { (Get-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabled' 0) -eq 1 }
+	set = { param($s, $v) Invoke-Powercfg '/hibernate', $(if ($v) { 'on' } else { 'off' }) | Out-Null }
+}
+Add-PowerSetting 'Кнопки и крышка' 'power.button' 'Кнопка питания' SUB_BUTTONS PBUTTONACTION @{ options = $Buttons }
+Add-PowerSetting 'Кнопки и крышка' 'power.sleepbutton' 'Кнопка сна' SUB_BUTTONS SBUTTONACTION @{ options = $Buttons }
+Add-PowerSetting 'Кнопки и крышка' 'power.lid' 'Закрытие крышки' SUB_BUTTONS LIDACTION @{ options = $Buttons }
+Add-PowerSetting 'Оборудование' 'power.usb' 'Отключение USB для экономии' '2a737441-1930-4402-8d77-b2bebba308a3' '48e6b7a6-50f5-4782-a5d4-53bb8f07e226' @{ options = { New-Options ([ordered]@{ '0' = 'Запрещено'; '1' = 'Разрешено' }) } }
+Add-PowerSetting 'Оборудование' 'power.disk' 'Отключать жёсткий диск через' SUB_DISK DISKIDLE @{ factor = 60; min = 0; max = 600; unit = 'мин (0 — никогда)' }
+Add-PowerSetting 'Оборудование' 'power.procmin' 'Минимальное состояние процессора' SUB_PROCESSOR PROCTHROTTLEMIN @{ factor = 1; min = 0; max = 100; unit = '%' }
+Add-PowerSetting 'Оборудование' 'power.procmax' 'Максимальное состояние процессора' SUB_PROCESSOR PROCTHROTTLEMAX @{ factor = 1; min = 5; max = 100; unit = '%' }
+Add-PowerSetting 'Оборудование' 'power.pcie' 'Экономия питания PCI Express' SUB_PCIEXPRESS ASPM @{ options = { New-Options ([ordered]@{ '0' = 'Выключена'; '1' = 'Умеренная'; '2' = 'Максимальная' }) } }
+Add-PowerSetting 'Оборудование' 'power.waketimers' 'Таймеры пробуждения' SUB_SLEEP RTCWAKE @{ options = { New-Options ([ordered]@{ '0' = 'Запрещены'; '1' = 'Разрешены'; '2' = 'Только важные' }) } }
+Add-Setting power 'Оборудование' 'power.states' 'Доступные режимы сна' 'info' @{
+	get = { (@(& powercfg.exe /a 2>&1) | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join "`n" }
+}
+
+# --- общие сведения ---------------------------------------------------------------------------------------
+
+function Add-Info([string]$category, [string]$group, [string]$id, [string]$title, [scriptblock]$get) {
+	Add-Setting $category $group $id $title 'info' @{ get = $get }
+}
+
+function Get-Os { if (-not $script:os) { $script:os = Get-CimInstance Win32_OperatingSystem }; $script:os }
+function Test-RebootPending {
+	(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
+	(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+}
+
+Add-Info home 'Обзор' 'home.os' 'Версия Windows' { "$((Get-Os).Caption -replace '^\D*Microsoft ', '') · сборка $((Get-Os).BuildNumber)" }
+Add-Info home 'Обзор' 'home.user' 'Активный пользователь' { try { (Get-ActiveUser).Name } catch { 'никто не вошёл' } }
+Add-Info home 'Обзор' 'home.uptime' 'Работает без перезагрузки' { $t = (Get-Date) - (Get-Os).LastBootUpTime; '{0} дн. {1} ч.' -f $t.Days, $t.Hours }
+Add-Info home 'Обзор' 'home.disk' 'Свободно на системном диске' { $d = Get-PSDrive $env:SystemDrive[0]; '{0:N0} ГБ из {1:N0}' -f ($d.Free / 1GB), (($d.Free + $d.Used) / 1GB) }
+Add-Info home 'Обзор' 'home.scheme' 'Схема электропитания' { (Get-Schemes | Where-Object Active).Name }
+Add-Info home 'Обзор' 'home.reboot' 'Требуется перезагрузка' { if (Test-RebootPending) { 'да' } else { 'нет' } }
+
+# --- система ----------------------------------------------------------------------------------------------
+
+Add-Setting system 'Компьютер' 'sys.name' 'Имя компьютера' 'text' @{
+	reboot = $true
+	get = { (Get-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' 'ComputerName') }
+	set = {
+		param($s, $v)
+		if ($v -notmatch '^(?!\d+$)[A-Za-z0-9][A-Za-z0-9-]{0,14}$') { throw "имя «$v» не подходит: латиница, цифры и дефис, до 15 знаков" }
+		if ((Get-CimInstance Win32_ComputerSystem).PartOfDomain) { Unsupported 'компьютер в домене — переименовывайте средствами домена' }
+		Rename-Computer -NewName $v -Force | Out-Null
+	}
+}
+Add-Info system 'Компьютер' 'sys.workgroup' 'Рабочая группа или домен' { $c = Get-CimInstance Win32_ComputerSystem; if ($c.PartOfDomain) { "домен $($c.Domain)" } else { $c.Workgroup } }
+Add-Info system 'Компьютер' 'sys.os' 'Windows' { "$((Get-Os).Caption) ($((Get-Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'EditionID'))), $((Get-Os).Version), $((Get-Os).OSArchitecture)" }
+Add-Info system 'Оборудование' 'sys.cpu' 'Процессор' { (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim() }
+Add-Info system 'Оборудование' 'sys.ram' 'Оперативная память' { '{0:N0} ГБ' -f ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB) }
+Add-Info system 'Оборудование' 'sys.gpu' 'Видеокарта' { (Get-CimInstance Win32_VideoController).Name -join ', ' }
+Add-Info system 'Оборудование' 'sys.board' 'Материнская плата' { $b = Get-CimInstance Win32_BaseBoard; "$($b.Manufacturer) $($b.Product)" }
+Add-Info system 'Оборудование' 'sys.bios' 'BIOS' { $b = Get-CimInstance Win32_BIOS; "$($b.SMBIOSBIOSVersion) от $('{0:dd.MM.yyyy}' -f $b.ReleaseDate)" }
+Add-Info system 'Экран' 'sys.screen' 'Разрешение экрана' { (Get-CimInstance Win32_VideoController | Where-Object CurrentHorizontalResolution | ForEach-Object { "$($_.CurrentHorizontalResolution)×$($_.CurrentVerticalResolution)" }) -join ', ' }
+Add-Info system 'Экран' 'sys.scale' 'Масштаб интерфейса' { $dpi = Get-UserReg 'Control Panel\Desktop\WindowMetrics' 'AppliedDPI' 96; "$([int]($dpi * 100 / 96)) %" }
+$Settings['sys.scale'].user = $true
+Add-Info system 'Дата и язык' 'sys.time' 'Дата и время на компьютере' { Get-Date -Format 'dd.MM.yyyy HH:mm' }
+Add-Setting system 'Дата и язык' 'sys.timezone' 'Часовой пояс' 'choice' @{
+	options = { @(Get-TimeZone -ListAvailable | ForEach-Object { @{ value = $_.Id; label = $_.DisplayName } }) }
+	get = { (Get-TimeZone).Id }
+	set = { param($s, $v) Set-TimeZone -Id $v }
+}
+Add-Info system 'Дата и язык' 'sys.ntp' 'Сервер времени' { Get-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters' 'NtpServer' 'не задан' }
+Add-Setting system 'Дата и язык' 'sys.timesync' 'Синхронизировать время сейчас' 'action' @{
+	set = { Start-Service W32Time; $o = & w32tm.exe /resync /force 2>&1; if ($LASTEXITCODE -ne 0) { throw "$o".Trim() } }
+}
+Add-Info system 'Дата и язык' 'sys.language' 'Язык системы' { [Globalization.CultureInfo]::new([Convert]::ToInt32((Get-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\Language' 'InstallLanguage' '0409'), 16)).DisplayName }
+Add-Info system 'Дата и язык' 'sys.region' 'Региональный формат' { Get-UserReg 'Control Panel\International' 'LocaleName' 'нет данных' }
+$Settings['sys.region'].user = $true
+Add-UserSwitch system 'Уведомления' 'sys.toasts' 'Уведомления приложений' 'SOFTWARE\Microsoft\Windows\CurrentVersion\PushNotifications' 'ToastEnabled' 1 0 1
+
+# --- программы --------------------------------------------------------------------------------------------
+
+function Get-Installed {
+	Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+		Where-Object { $_.DisplayName -and $_.SystemComponent -ne 1 -and -not $_.ParentKeyName }
+}
+
+Add-Table programs 'apps' 'Установленные программы' @('Программа', 'Версия', 'Издатель', 'Тихое удаление') {
+	Get-Installed | Sort-Object DisplayName | ForEach-Object {
+		$quiet = $_.QuietUninstallString -or $_.PSChildName -match '^\{[0-9A-F-]{36}\}$' -and $_.WindowsInstaller -eq 1
+		@{ key = $_.PSChildName; cells = @($_.DisplayName, "$($_.DisplayVersion)", "$($_.Publisher)", $(if ($quiet) { 'есть' } else { 'нет' })) }
+	}
+} @{
+	'Удалить' = {
+		param($key)
+		$app = Get-Installed | Where-Object PSChildName -eq $key | Select-Object -First 1
+		if (-not $app) { throw 'программы уже нет' }
+		if ($app.DisplayName -match 'Veyon') { throw 'Veyon из панели не удаляется: пропадёт связь с компьютером' }
+		if ($app.WindowsInstaller -eq 1 -and $key -match '^\{[0-9A-F-]{36}\}$') {
+			$process = Start-Process msiexec.exe -ArgumentList "/x $key /qn /norestart" -PassThru
+		} elseif ($app.QuietUninstallString) {
+			$process = Start-Process cmd.exe -ArgumentList "/c `"$($app.QuietUninstallString)`"" -PassThru -WindowStyle Hidden
+		} else { Unsupported 'у программы нет тихого удаления' }
+		$null = $process.Handle
+		if (-not $process.WaitForExit(600000)) { throw 'удаление не закончилось за 10 минут' }
+		if ($process.ExitCode -notin 0, 3010) { throw "код $($process.ExitCode)" }
+	}
+}
+
+$Approved = 'Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
+function Get-Startup {
+	foreach ($place in @(@('HKLM:\SOFTWARE', 'Run', 'все'), @('HKLM:\SOFTWARE', 'Run32', 'все'), @('USER', 'Run', 'пользователь'))) {
+		$root = if ($place[0] -eq 'USER') { try { "Registry::HKEY_USERS\$((Get-ActiveUser).Sid)\SOFTWARE" } catch { continue } } else { $place[0] }
+		$run = if ($place[1] -eq 'Run32') { "$root\WOW6432Node\Microsoft\Windows\CurrentVersion\Run" } else { "$root\Microsoft\Windows\CurrentVersion\Run" }
+		if (-not (Test-Path $run)) { continue }
+		foreach ($name in (Get-Item $run).Property) {
+			$flag = Get-Reg "$root\$Approved\$($place[1])" $name
+			[pscustomobject]@{ Name = $name; Command = Get-Reg $run $name; Where = $place[2]; Approved = "$root\$Approved\$($place[1])"
+				Enabled = (-not $flag) -or ($flag[0] -band 1) -eq 0 }
+		}
+	}
+}
+
+function Set-Startup($key, [bool]$enabled) {
+	$item = Get-Startup | Where-Object { "$($_.Where)|$($_.Name)" -eq $key } | Select-Object -First 1
+	if (-not $item) { throw 'записи автозагрузки уже нет' }
+	if ($item.Name -match 'Veyon') { throw 'автозагрузку Veyon менять нельзя' }
+	$value = New-Object byte[] 12
+	$value[0] = if ($enabled) { 2 } else { 3 }
+	Set-Reg $item.Approved $item.Name $value 'Binary'
+}
+
+Add-Table programs 'startup' 'Автозагрузка' @('Название', 'Состояние', 'Для кого', 'Команда') {
+	Get-Startup | ForEach-Object { @{ key = "$($_.Where)|$($_.Name)"; cells = @($_.Name, $(if ($_.Enabled) { 'включена' } else { 'выключена' }), $_.Where, "$($_.Command)") } }
+} @{ 'Включить' = { param($key) Set-Startup $key $true }; 'Выключить' = { param($key) Set-Startup $key $false } }
+
+Add-Table programs 'features' 'Компоненты Windows (включённые)' @('Компонент') {
+	Get-CimInstance Win32_OptionalFeature -Filter 'InstallState=1' | Sort-Object Name | ForEach-Object { @{ key = $_.Name; cells = @($(if ($_.Caption) { $_.Caption } else { $_.Name })) } }
+}
+
+# --- сеть -------------------------------------------------------------------------------------------------
+
+Add-Table network 'adapters' 'Сетевые адаптеры' @('Адаптер', 'Состояние', 'Скорость', 'MAC', 'IP / маска', 'Шлюз', 'DNS', 'DHCP', 'Профиль') {
+	Get-NetAdapter -Physical | ForEach-Object {
+		$ip = Get-NetIPAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
+		$config = Get-NetIPConfiguration -InterfaceIndex $_.ifIndex -ErrorAction SilentlyContinue
+		$dns = (Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses -join ', '
+		$dhcp = (Get-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).Dhcp
+		@{ key = $_.Name; cells = @("$($_.Name) ($($_.InterfaceDescription))", "$($_.Status)", "$($_.LinkSpeed)", "$($_.MacAddress)",
+			$(if ($ip) { "$($ip.IPAddress)/$($ip.PrefixLength)" } else { '' }), "$($config.IPv4DefaultGateway.NextHop)", $dns, "$dhcp",
+			"$((Get-NetConnectionProfile -InterfaceIndex $_.ifIndex -ErrorAction SilentlyContinue).NetworkCategory)") }
+	}
+}
+$Inet = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings'
+Add-UserSwitch network 'Прокси' 'net.proxy' 'Использовать прокси-сервер' $Inet 'ProxyEnable' 1 0 0
+Add-Setting network 'Прокси' 'net.proxyServer' 'Адрес прокси (адрес:порт)' 'text' @{
+	user = $true
+	get = { Get-UserReg $Inet 'ProxyServer' '' }
+	set = { param($s, $v) if ($v -and $v -notmatch '^[\w.-]+:\d{1,5}$') { throw 'нужен вид адрес:порт' }; Set-UserReg $Inet 'ProxyServer' $v }
+}
+Add-Setting network 'Пробуждение по сети' 'net.wol' 'Wake-on-LAN (magic packet)' 'bool' @{
+	get = {
+		$p = Get-NetAdapter -Physical | Where-Object Status -eq 'Up' | Get-NetAdapterPowerManagement -ErrorAction SilentlyContinue | Select-Object -First 1
+		if (-not $p -or "$($p.WakeOnMagicPacket)" -eq 'Unsupported') { Unsupported 'драйвер сетевой карты не поддерживает' }
+		"$($p.WakeOnMagicPacket)" -eq 'Enabled'
+	}
+	set = {
+		param($s, $v)
+		Get-NetAdapter -Physical | Where-Object Status -eq 'Up' | Set-NetAdapterPowerManagement -WakeOnMagicPacket $(if ($v) { 'Enabled' } else { 'Disabled' }) -NoRestart
+	}
+}
+Add-Info network 'Диагностика' 'net.diag' 'Проверка связи' {
+	$config = Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1
+	if (-not $config) { return 'нет шлюза' }
+	$gateway = $config.IPv4DefaultGateway.NextHop
+	$names = try { $null = [Net.Dns]::GetHostAddresses('www.msftconnecttest.com'); 'DNS отвечает' } catch { 'DNS не отвечает' }
+	"шлюз $gateway $(if (Test-Connection $gateway -Count 1 -Quiet) { 'отвечает' } else { 'не отвечает' }); $names"
+}
+
+# --- учётные записи ---------------------------------------------------------------------------------------
+
+function Set-Account($key, [bool]$enabled) {
+	$account = Get-LocalUser -SID $key
+	if (-not $enabled) {
+		$admins = @(Get-LocalUser | Where-Object { $_.Enabled -and (Get-AdminSids) -contains $_.SID.Value })
+		if ($admins.Count -le 1 -and $admins.SID.Value -contains $key) { throw 'это последняя включённая учётная запись администратора' }
+		Disable-LocalUser -SID $account.SID
+	} else { Enable-LocalUser -SID $account.SID }
+}
+
+Add-Table accounts 'users' 'Локальные пользователи' @('Имя', 'Состояние', 'Администратор', 'Последний вход', 'Тип') {
+	$admins = Get-AdminSids
+	Get-LocalUser | ForEach-Object {
+		@{ key = $_.SID.Value; cells = @($_.Name, $(if ($_.Enabled) { 'включена' } else { 'отключена' }), $(if ($admins -contains $_.SID.Value) { 'да' } else { '' }),
+			"$(if ($_.LastLogon) { '{0:dd.MM.yyyy HH:mm}' -f $_.LastLogon })", $(if ("$($_.PrincipalSource)" -eq 'Local') { 'локальная' } else { "$($_.PrincipalSource)" })) }
+	}
+} @{ 'Включить' = { param($key) Set-Account $key $true }; 'Отключить' = { param($key) Set-Account $key $false } }
+Add-Table accounts 'groups' 'Локальные группы' @('Группа', 'Участники') {
+	Get-LocalGroup | ForEach-Object {
+		$members = try { (Get-LocalGroupMember -SID $_.SID).Name -join ', ' } catch { 'не читается' }
+		if ($members) { @{ key = $_.SID.Value; cells = @($_.Name, $members) } }
+	}
+}
+Add-Table accounts 'sessions' 'Сеансы' @('Сеанс') {
+	@(& query.exe user 2>&1) | Select-Object -Skip 1 | ForEach-Object { @{ key = "$_"; cells = @(("$_".Trim() -replace '\s{2,}', ' · ')) } }
+}
+
+# --- устройства -------------------------------------------------------------------------------------------
+
+Add-Table devices 'problems' 'Устройства с ошибками драйвера' @('Устройство', 'Состояние') {
+	Get-PnpDevice -PresentOnly | Where-Object Status -ne 'OK' | ForEach-Object { @{ key = $_.InstanceId; cells = @("$($_.FriendlyName)", "$($_.Status)") } }
+}
+Add-Table devices 'usb' 'USB-устройства' @('Устройство', 'Состояние') {
+	Get-PnpDevice -PresentOnly | Where-Object InstanceId -like 'USB*' | ForEach-Object { @{ key = $_.InstanceId; cells = @("$($_.FriendlyName)", "$($_.Status)") } }
+}
+Add-Table devices 'monitors' 'Мониторы и звук' @('Устройство', 'Класс') {
+	Get-PnpDevice -PresentOnly -Class Monitor, AudioEndpoint -ErrorAction SilentlyContinue | ForEach-Object { @{ key = $_.InstanceId; cells = @("$($_.FriendlyName)", "$($_.Class)") } }
+}
+Add-Table devices 'printers' 'Принтеры' @('Принтер', 'Порт', 'Драйвер') {
+	Get-Printer | ForEach-Object { @{ key = $_.Name; cells = @($_.Name, "$($_.PortName)", "$($_.DriverName)") } }
+} @{
+	'По умолчанию' = {
+		param($key)
+		if (-not (Get-Printer -Name $key)) { throw 'принтера уже нет' }
+		Set-UserReg 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows' 'LegacyDefaultPrinterMode' 1 'DWord' 'user'
+		Set-UserReg 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows' 'Device' "$key,winspool,Ne00:" 'String' 'user'
+	}
+	'Удалить' = { param($key) Remove-Printer -Name $key }
+}
+
+# --- безопасность (только просмотр: защита из панели не отключается) --------------------------------------
+
+Add-Table security 'firewall' 'Брандмауэр' @('Профиль', 'Состояние', 'Входящие по умолчанию') {
+	Get-NetFirewallProfile | ForEach-Object { @{ key = $_.Name; cells = @("$($_.Name)", $(if ("$($_.Enabled)" -eq 'True') { 'включён' } else { 'выключен' }), "$($_.DefaultInboundAction)") } }
+}
+Add-Table security 'rules' 'Разрешающие входящие правила (включённые)' @('Правило', 'Профиль', 'Группа') {
+	Get-NetFirewallRule -Enabled True -Direction Inbound -Action Allow | Sort-Object DisplayName | ForEach-Object { @{ key = $_.Name; cells = @($_.DisplayName, "$($_.Profile)", "$($_.DisplayGroup)") } }
+}
+Add-Info security 'Антивирус' 'sec.defender' 'Microsoft Defender' {
+	$m = try { Get-MpComputerStatus } catch { Unsupported 'Defender недоступен' }
+	"защита $(if ($m.RealTimeProtectionEnabled) { 'включена' } else { 'выключена' }), базы от $('{0:dd.MM.yyyy}' -f $m.AntivirusSignatureLastUpdated), защита от изменений $(if ($m.IsTamperProtected) { 'включена' } else { 'выключена' })"
+}
+Add-Info security 'Антивирус' 'sec.antivirus' 'Зарегистрированные антивирусы' { (Get-CimInstance -Namespace root\SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue).displayName -join ', ' }
+Add-Info security 'Политики' 'sec.uac' 'Контроль учётных записей (UAC)' { if ((Get-Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'EnableLUA' 1) -eq 1) { 'включён' } else { 'выключен' } }
+Add-Info security 'Политики' 'sec.idle' 'Блокировка при простое' {
+	$t = Get-Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'InactivityTimeoutSecs' 0
+	if ($t) { "через $([int]($t / 60)) мин" } else { 'не задана' }
+}
+Add-Info security 'Политики' 'sec.password' 'Политика паролей' { (@(& net.exe accounts 2>&1) | ForEach-Object { "$_".Trim() -replace '\s{2,}', ' ' } | Where-Object { $_ -match ':' }) -join "`n" }
+
+# --- обновления -------------------------------------------------------------------------------------------
+
+Add-Info updates 'Состояние' 'upd.reboot' 'Требуется перезагрузка' { if (Test-RebootPending) { 'да' } else { 'нет' } }
+Add-Info updates 'Состояние' 'upd.wsus' 'Источник обновлений' { $w = Get-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'WUServer'; if ($w) { "WSUS: $w (управляется политикой)" } else { 'Центр обновления Windows' } }
+$ActiveHours = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
+foreach ($hour in @(@('upd.from', 'Активные часы: с', 'ActiveHoursStart', 8), @('upd.to', 'Активные часы: до', 'ActiveHoursEnd', 17))) {
+	Add-Setting updates 'Активные часы' $hour[0] $hour[1] 'number' @{
+		min = 0; max = 23; unit = 'час'; name = $hour[2]; default = $hour[3]
+		get = { param($s) [int](Get-Reg $ActiveHours $s.name $s.default) }
+		set = { param($s, $v) Set-Reg $ActiveHours $s.name ([int]$v) 'DWord' }
+	}
+}
+function Test-UpdateService {
+	if ((Get-Service wuauserv).StartType -eq 'Disabled') { Unsupported 'служба обновления Windows отключена на этом компьютере' }
+}
+Add-Setting updates 'Действия' 'upd.start' 'Найти, загрузить и установить обновления' 'action' @{
+	danger = $true
+	set = { Test-UpdateService; foreach ($step in 'StartScan', 'StartDownload', 'StartInstall') { Start-Process UsoClient.exe -ArgumentList $step -Wait -WindowStyle Hidden } }
+}
+Add-Setting updates 'Действия' 'upd.restart' 'Перезагрузить через (минут)' 'action' @{
+	input = $true; danger = $true
+	set = { param($s, $v) if ($v -notmatch '^\d{1,3}$') { throw 'нужно число минут' }; & shutdown.exe /r /t $([int]$v * 60) /c 'Перезагрузка по команде преподавателя' 2>&1 | Out-Null; if ($LASTEXITCODE) { throw "shutdown: код $LASTEXITCODE" } }
+}
+Add-Table updates 'hotfixes' 'Установленные обновления' @('Номер', 'Тип', 'Установлено') {
+	Get-HotFix | Sort-Object InstalledOn -Descending | ForEach-Object { @{ key = $_.HotFixID; cells = @($_.HotFixID, "$($_.Description)", "$(if ($_.InstalledOn) { '{0:dd.MM.yyyy}' -f $_.InstalledOn })") } }
+}
+Add-Table updates 'pending' 'Доступные обновления (поиск занимает до минуты)' @('Обновление', 'Размер') {
+	Test-UpdateService
+	$search = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher().Search('IsInstalled=0 and IsHidden=0')
+	foreach ($u in $search.Updates) { @{ key = $u.Identity.UpdateID; cells = @($u.Title, ('{0:N0} МБ' -f ($u.MaxDownloadSize / 1MB))) } }
+}
+
+# --- ограничения (для всех, кроме администраторов) --------------------------------------------------------
+
+$Policies = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies'
+function Add-Restriction([string]$id, [string]$title, [object[]]$values) {
+	Add-Setting restrictions 'Для учеников (администраторов не касается)' $id $title 'bool' @{
+		values = $values
+		get = {
+			param($s)
+			$roots = @(Get-Hives 'students')
+			$first = $s.values[0]
+			@($roots | Where-Object { (Get-Reg "$_\$($first[0])" $first[1]) -ne 1 }).Count -eq 0
+		}
+		set = {
+			param($s, $v)
+			foreach ($root in Get-Hives 'students') {
+				foreach ($value in $s.values) {
+					if ($v) { Set-Reg "$root\$($value[0])" $value[1] 1 'DWord' } else { Remove-Reg "$root\$($value[0])" $value[1] }
+				}
+			}
+			$script:desktopChanged = $true
+		}
+	}
+}
+Add-Restriction 'lim.wallpaper' 'Запретить менять обои' @(, @("$Policies\ActiveDesktop", 'NoChangingWallPaper'))
+Add-Restriction 'lim.personal' 'Запретить персонализацию (темы, заставка, цвета)' @(@("$Policies\System", 'NoDispAppearancePage'), @("$Policies\Explorer", 'NoThemesTab'), @("$Policies\System", 'NoDispScrSavPage'))
+Add-Restriction 'lim.panel' 'Закрыть «Параметры» и панель управления' @(, @("$Policies\Explorer", 'NoControlPanel'))
+Add-Restriction 'lim.network' 'Запретить менять сетевые настройки' @(@('SOFTWARE\Policies\Microsoft\Windows\Network Connections', 'NC_LanProperties'), @('SOFTWARE\Policies\Microsoft\Windows\Network Connections', 'NC_EnableAdminProhibits'))
+Add-Restriction 'lim.taskmgr' 'Запретить диспетчер задач' @(, @("$Policies\System", 'DisableTaskMgr'))
+Add-Restriction 'lim.regedit' 'Запретить редактор реестра' @(, @("$Policies\System", 'DisableRegistryTools'))
+Add-Restriction 'lim.cmd' 'Запретить командную строку' @(, @('SOFTWARE\Policies\Microsoft\Windows\System', 'DisableCMD'))
+Add-Setting restrictions 'Для учеников (администраторов не касается)' 'lim.apps' 'Запретить запуск программ (имена .exe через запятую)' 'text' @{
+	get = {
+		$root = @(Get-Hives 'students')[0]
+		$list = "$root\$Policies\Explorer\DisallowRun"
+		if (Test-Path $list) { ((Get-Item $list).Property | ForEach-Object { Get-Reg $list $_ }) -join ', ' } else { '' }
+	}
+	set = {
+		param($s, $v)
+		$names = @($v -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+		if ($names | Where-Object { $_ -notmatch '^[\w .()-]+\.exe$' -or $_ -match '^(veyon|explorer|userinit|winlogon)' }) { throw 'только имена .exe; Veyon и оболочку Windows запретить нельзя' }
+		foreach ($root in Get-Hives 'students') {
+			$base = "$root\$Policies\Explorer"
+			Remove-Item "$base\DisallowRun" -Recurse -Force -ErrorAction SilentlyContinue
+			if ($names.Count) {
+				Set-Reg $base 'DisallowRun' 1 'DWord'
+				for ($i = 0; $i -lt $names.Count; $i++) { Set-Reg "$base\DisallowRun" "$($i + 1)" $names[$i] }
+			} else { Remove-Reg $base 'DisallowRun' }
+		}
+		$names -join ', '
+	}
+}
+Add-Setting restrictions 'Для всего компьютера' 'lim.usb' 'Запретить USB-накопители' 'bool' @{
+	get = { (Get-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\USBSTOR' 'Start' 3) -eq 4 }
+	set = { param($s, $v) Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\USBSTOR' 'Start' $(if ($v) { 4 } else { 3 }) 'DWord' }
+}
+Add-Setting restrictions 'Для всего компьютера' 'lim.msi' 'Запретить обычным пользователям установку программ (MSI)' 'bool' @{
+	get = { (Get-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer' 'DisableMSI' 0) -eq 1 }
+	set = {
+		param($s, $v)
+		$key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer'
+		if ($v) { Set-Reg $key 'DisableMSI' 1 'DWord' } else { Remove-Reg $key 'DisableMSI' }
+	}
+}
+
+# --- хранилище --------------------------------------------------------------------------------------------
+
+function Get-TempFolders {
+	"$env:SystemRoot\Temp"
+	Get-ChildItem "$env:SystemDrive\Users" -Directory | ForEach-Object { Join-Path $_.FullName 'AppData\Local\Temp' } | Where-Object { Test-Path -LiteralPath $_ }
+}
+# старше суток: свежие файлы могут быть заняты идущими программами
+function Get-OldTemp {
+	Get-TempFolders | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File -Force -ErrorAction SilentlyContinue } |
+		Where-Object LastWriteTime -lt (Get-Date).AddDays(-1)
+}
+
+Add-Table storage 'disks' 'Диски' @('Диск', 'Всего', 'Свободно', 'Занято', 'Предупреждение') {
+	Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {
+		@{ key = $_.DeviceID; cells = @($_.DeviceID, ('{0:N0} ГБ' -f ($_.Size / 1GB)), ('{0:N0} ГБ' -f ($_.FreeSpace / 1GB)), ('{0:P0}' -f (1 - $_.FreeSpace / $_.Size)),
+			$(if ($_.FreeSpace / $_.Size -lt 0.1 -or $_.FreeSpace -lt 10GB) { 'мало места' } else { '' })) }
+	}
+}
+Add-Table storage 'health' 'Накопители' @('Накопитель', 'Тип', 'Состояние') {
+	Get-PhysicalDisk | ForEach-Object { @{ key = $_.UniqueId; cells = @($_.FriendlyName, "$($_.MediaType)", "$($_.HealthStatus)") } }
+}
+Add-Info storage 'Временные файлы' 'disk.tempSize' 'Можно освободить (временные файлы старше суток)' {
+	$sum = (Get-OldTemp | Measure-Object Length -Sum).Sum
+	'{0:N0} МБ' -f ($sum / 1MB)
+}
+Add-Setting storage 'Временные файлы' 'disk.cleanTemp' 'Удалить временные файлы старше суток' 'action' @{
+	danger = $true
+	set = { Get-OldTemp | Remove-Item -Force -ErrorAction SilentlyContinue }
+}
+Add-Setting storage 'Временные файлы' 'disk.cleanBin' 'Очистить корзину' 'action' @{
+	danger = $true
+	set = {
+		Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {
+			Get-ChildItem -LiteralPath "$($_.DeviceID)\`$Recycle.Bin" -Force -ErrorAction SilentlyContinue |
+				ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue } |
+				Where-Object Name -ne 'desktop.ini' | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+		}
+	}
+}
+
+# --- службы -----------------------------------------------------------------------------------------------
+
+$Protected = 'VeyonService', 'RpcSs', 'RpcEptMapper', 'DcomLaunch', 'LSM', 'SamSs', 'WinRM', 'Schedule', 'EventLog', 'PlugPlay', 'Power', 'Winmgmt',
+	'mpssvc', 'BFE', 'Dnscache', 'Dhcp', 'NlaSvc', 'nsi', 'LanmanWorkstation', 'CryptSvc', 'ProfSvc', 'UserManager', 'WinDefend', 'gpsvc', 'netprofm'
+function Set-ServiceState($key, [string]$action) {
+	$service = Get-Service -Name $key
+	if ($Protected -contains $service.Name -and $action -notin 'start', 'auto') { throw "служба $($service.Name) защищена: без неё нарушится работа Windows или связь с Veyon" }
+	switch ($action) {
+		'start' { Start-Service -Name $service.Name }
+		'stop' { Stop-Service -Name $service.Name -Force }
+		'restart' { Restart-Service -Name $service.Name -Force }
+		'auto' { Set-Service -Name $service.Name -StartupType Automatic }
+		'manual' { Set-Service -Name $service.Name -StartupType Manual }
+		'disabled' { Set-Service -Name $service.Name -StartupType Disabled }
+	}
+}
+Add-Table services 'services' 'Службы Windows' @('Служба', 'Название', 'Состояние', 'Запуск', 'Описание') {
+	Get-CimInstance Win32_Service | Sort-Object DisplayName | ForEach-Object {
+		@{ key = $_.Name; cells = @($_.Name, $_.DisplayName, $(if ($_.State -eq 'Running') { 'работает' } elseif ($_.State -eq 'Stopped') { 'остановлена' } else { $_.State }),
+			$(switch ($_.StartMode) { 'Auto' { 'автоматически' } 'Manual' { 'вручную' } 'Disabled' { 'отключена' } default { $_ } }), "$($_.Description)") }
+	}
+} @{
+	'Запустить' = { param($key) Set-ServiceState $key 'start' }
+	'Остановить' = { param($key) Set-ServiceState $key 'stop' }
+	'Перезапустить' = { param($key) Set-ServiceState $key 'restart' }
+	'Авто' = { param($key) Set-ServiceState $key 'auto' }
+	'Вручную' = { param($key) Set-ServiceState $key 'manual' }
+	'Отключить' = { param($key) Set-ServiceState $key 'disabled' }
+}
+
+# --- выполнение -------------------------------------------------------------------------------------------
+
+function Get-Status($failure) {
+	$e = $failure.Exception
+	if ($e -is [Unsupported]) { return 'unsupported' }
+	if ($e -is [UnauthorizedAccessException] -or $e -is [Security.SecurityException]) { return 'denied' }
+	'error'
+}
+
+function Read-Setting($s) {
+	if ($s.check) { & $s.check }
+	if ($s.type -eq 'action') { return $null }
+	& $s.get $s
+}
+
+function Test-Value($s, $value) {
+	switch ($s.type) {
+		'bool' { if ($value -isnot [bool]) { throw 'ожидалось да или нет' } }
+		'number' { if ("$value" -notmatch '^\d+$' -or [int]$value -lt $s.min -or [int]$value -gt $s.max) { throw "число от $($s.min) до $($s.max)" } }
+		'color' { if ("$value" -notmatch '^#[0-9A-Fa-f]{6}$') { throw 'цвет в виде #RRGGBB' } }
+		'choice' { if (@((& $s.options $s) | ForEach-Object { $_.value }) -notcontains "$value") { Unsupported "на компьютере нет варианта «$value»" } }
+		'text' { if ("$value".Length -gt 200 -or "$value" -match '[\x00-\x1f]') { throw 'слишком длинный текст или управляющие символы' } }
+		'action' { if ($s.input -and ("$value".Length -eq 0 -or "$value".Length -gt 60 -or "$value" -match '[\x00-\x1f"]')) { throw 'нужно значение' } }
+		'info' { throw 'это значение только для чтения' }
+	}
+}
+
+function Invoke-Query($category) {
+	$settings = foreach ($s in $Settings.Values) {
+		if ($s.category -ne $category) { continue }
+		$item = @{ id = $s.id; group = $s.group; title = $s.title; type = $s.type; status = 'ok' }
+		foreach ($key in 'min', 'max', 'unit', 'input', 'danger', 'reboot', 'user') { if ($null -ne $s[$key]) { $item[$key] = $s[$key] } }
+		try {
+			$item.value = Read-Setting $s
+			if ($s.options) { $item.options = @(& $s.options $s) }
+		} catch {
+			$item.status = Get-Status $_
+			$item.message = "$($_.Exception.Message)"
+		}
+		$item
+	}
+	$tables = foreach ($t in $Tables.Values) {
+		if ($t.category -ne $category) { continue }
+		$item = @{ id = $t.id; title = $t.title; columns = $t.columns; actions = @($t.actions.Keys | Sort-Object); status = 'ok' }
+		try { $item.rows = @(& $t.rows) } catch { $item.status = Get-Status $_; $item.message = "$($_.Exception.Message)"; $item.rows = @() }
+		$item
+	}
+	@{ settings = @($settings); tables = @($tables) }
+}
+
+function Invoke-Apply($changes) {
+	$results = foreach ($change in $changes) {
+		$result = @{ id = "$($change.id)"; key = "$($change.key)"; ok = $false; status = 'ok' }
+		try {
+			if ($change.key) {
+				# действие со строкой таблицы
+				$table = $Tables["$($change.id)"]
+				$action = if ($table) { $table.actions["$($change.value)"] }
+				if (-not $action) { throw 'нет такого действия' }
+				$result.title = "$($table.title): $($change.value) — $($change.key)"
+				& $action "$($change.key)"
+				$result.ok = $true
+			} else {
+				$s = $Settings["$($change.id)"]
+				if (-not $s -or -not $s.set) { throw 'такую настройку изменить нельзя' }
+				$result.title = $s.title
+				if ($s.check) { & $s.check }
+				$value = $change.value
+				Test-Value $s $value
+				if ($s.type -ne 'action') { try { $result.previous = Read-Setting $s } catch { $result.previous = $null } }
+				$written = & $s.set $s $value
+				if ($s.type -eq 'action') { $result.ok = $true }
+				else {
+					$result.value = Read-Setting $s
+					$expected = if ($s.type -eq 'image' -or $s.type -eq 'text' -and $null -ne $written) { "$written" } elseif ($s.type -eq 'color') { "$value".ToUpper() } else { $value }
+					# имя компьютера меняется только после перезагрузки
+					$result.ok = if ($s.reboot) { $true } else { "$($result.value)" -eq "$expected" }
+					if ($s.reboot) { $result.reboot = $true; $result.value = $value }
+					if (-not $result.ok) { $result.status = 'error'; $result.message = 'после записи значение не изменилось (возможно, им управляет политика)' }
+				}
+			}
+		} catch {
+			$result.status = Get-Status $_
+			$result.message = "$($_.Exception.Message)"
+		}
+		$result
+	}
+	@{ results = @($results) }
+}
+
+$script:scope = if ($Request.scope -eq 'all') { 'all' } else { 'user' }
+$script:desktopChanged = $false
+try {
+	if ($Request.op -eq 'apply') {
+		$answer = Invoke-Apply $Request.changes
+		if ($script:desktopChanged) { try { Update-Desktop } catch { $answer.warning = "рабочий стол обновится после входа: $($_.Exception.Message)" } }
+	} else {
+		$answer = Invoke-Query "$($Request.category)"
+	}
+} finally {
+	Close-Hives
+}
+$answer.v = 1
+$answer

@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/remotesettings">
+        <file>agent.ps1</file>
+        <file>bootstrap.ps1</file>
+    </qresource>
+</RCC>

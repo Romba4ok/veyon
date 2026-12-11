@@ -75,7 +75,7 @@ QIcon featureIcon(const Feature& item, Icon fallback = Icon::Briefcase)
 		{QStringLiteral("PowerOn"), Icon::Power}, {QStringLiteral("Reboot"), Icon::Rotate},
 		{QStringLiteral("PowerDown"), Icon::Power}, {QStringLiteral("UserLogin"), Icon::Person},
 		{QStringLiteral("UserLogoff"), Icon::Back}, {QStringLiteral("LabRecord"), Icon::Camera},
-		{QStringLiteral("MonitoringMode"), Icon::Eye},
+		{QStringLiteral("MonitoringMode"), Icon::Eye}, {QStringLiteral("RemoteSettings"), Icon::Gear},
 		{QStringLiteral("FullScreenDemo"), Icon::Fullscreen}, {QStringLiteral("WindowDemo"), Icon::Window},
 		{QStringLiteral("ShareUserScreenFullScreen"), Icon::Fullscreen},
 		{QStringLiteral("ShareUserScreenWindow"), Icon::Window},
@@ -255,6 +255,20 @@ CommandBar::CommandBar(MapData& data, const Source& source) :
 		m_groups.append(item);
 	}
 
+	m_panel = new QPushButton(QStringLiteral("  Панель управления"));
+	m_panel->setObjectName(QStringLiteral("controlPanel"));
+	m_panel->setCursor(Qt::PointingHandCursor);
+	m_panel->setAutoDefault(false);
+	m_panel->setIconSize({20, 20});
+	m_panel->setToolTip(QStringLiteral("Настройки Windows на выбранных компьютерах"));
+	MapTheme::setPicture(m_panel, Icon::Gear);
+	m_commands->add(m_panel);
+	// только выделенные: показанные без выбора панель не берёт, а спрашивает сама
+	connect(m_panel, &QPushButton::clicked, this, [this]() {
+		const auto computers = m_single ? ComputerControlInterfaceList{m_single} : m_source.selected();
+		VeyonCore::featureManager().startFeature(m_data.master(), feature(QStringLiteral("RemoteSettings")), computers);
+	});
+
 	connect(m_selection, &QCheckBox::clicked, this, [this]() { m_source.clearSelection(); });
 	connect(m_selectAll, &QPushButton::clicked, this, [this]() { m_source.selectAll(); });
 
@@ -302,6 +316,8 @@ void CommandBar::refresh()
 	m_counter->setText(m_single ? m_singleCaption : n == 0 ? m_source.idleText(int(shown.size())) :
 					   n % 10 == 1 && n % 100 != 11 ? QStringLiteral("Выбран %1 ПК").arg(n) :
 													  QStringLiteral("Выбрано %1 ПК").arg(n));
+
+	m_panel->setVisible(feature(QStringLiteral("RemoteSettings")).isValid());
 
 	for (int index = 0; index < m_groups.size(); ++index)
 	{
@@ -459,7 +475,9 @@ QList<FeatureList> CommandBar::groupSections(int group) const
 	if (names.isEmpty())
 	{
 		// сюда попадает всё, что не названо выше, чтобы функции новых дополнений не пропадали
-		QStringList named{QStringLiteral("RemoteView"), QStringLiteral("RemoteControl"), QStringLiteral("Screenshot")};
+		QStringList named{QStringLiteral("RemoteView"), QStringLiteral("RemoteControl"), QStringLiteral("Screenshot"),
+						  // у панели управления своя кнопка
+						  QStringLiteral("RemoteSettings")};
 		for (const auto& other : commandGroups())
 		{
 			for (const auto& section : other.sections)

@@ -5,8 +5,10 @@ param(
 	# Inno Setup: пройти установку здесь и повторить те же ответы на остальных
 	[switch]$Record,
 	[Parameter(Mandatory = $true)][string]$ComputersFile,
-	# lab.dll: копируется в Veyon после успешной установки
+	# модули (lab.dll;remotesettings.dll): копируются в Veyon после успешной установки официального установщика
 	[string]$Plugin,
+	# «Обновить Veyon»: только там, где Veyon стоит, и приложение преподавателя не добавляется
+	[switch]$UpdateVeyon,
 	# версия Veyon, под которую собран lab.dll; на любой другой он роняет службу
 	[string]$PluginVersion,
 	# пароль зашифрован DPAPI: прочитать может только тот же пользователь на этом же ПК
@@ -21,9 +23,9 @@ if (-not $Installer) {
 	$Installer = $dialog.FileName
 }
 $file = Get-Item -LiteralPath $Installer
-if ($Plugin) { $Plugin = (Get-Item -LiteralPath $Plugin).FullName }
+$plugins = @($Plugin -split ';' | Where-Object { $_ } | ForEach-Object { (Get-Item -LiteralPath $_).FullName })
 # при запуске вручную — версия Veyon этого ПК: под неё lab.dll здесь и работает
-if ($Plugin -and -not $PluginVersion) {
+if ($plugins -and -not $PluginVersion) {
 	$local = (Get-CimInstance Win32_Service -Filter "Name='VeyonService'").PathName
 	if (-not $local) { throw 'Не удалось узнать версию Veyon: укажите -PluginVersion' }
 	$PluginVersion = (Get-Item (Join-Path (Split-Path ($local -replace '^"([^"]+)".*$', '$1')) 'veyon-server.exe')).VersionInfo.FileVersion
@@ -68,11 +70,26 @@ $results = foreach ($computer in $computers) {
 	$session = $null
 	try {
 		$session = New-PSSession -ComputerName (Get-Target $computer) -Credential $credential
+		$veyon = if ($UpdateVeyon) {
+			Invoke-Command -Session $session {
+				$service = (Get-CimInstance Win32_Service -Filter "Name='VeyonService'").PathName
+				$folder = if ($service) { Split-Path ($service -replace '^"([^"]+)".*$', '$1') }
+				[pscustomobject]@{ Installed = [bool]$service; Master = [bool]$service -and (Test-Path -LiteralPath "$folder\veyon-master.exe") }
+			}
+		}
+		if ($UpdateVeyon -and -not $veyon.Installed) {
+			$status = 'Пропущено: Veyon не установлен'
+		} else {
 		# своя новая папка: пользователь ПК не сможет подменить файл перед запуском от админа
 		$dir = Invoke-Command -Session $session { (New-Item -ItemType Directory -Path "$env:ProgramFiles\lab-install-$([guid]::NewGuid())").FullName }
 		try {
 			Copy-Item -LiteralPath $file.FullName -Destination $dir -ToSession $session
 			$run = $Arguments
+			# официальному установщику Veyon: приложение преподавателя — только там, где уже есть
+			if ($UpdateVeyon -and $file.Name -notlike 'veyon-lab-*') {
+				$run = ($run -replace '(?i)\s*/NoMaster\b').Trim()
+				if (-not $veyon.Master) { $run += ' /NoMaster' }
+			}
 			if ($Record) {
 				Copy-Item -LiteralPath $answers -Destination "$dir\answers.inf" -ToSession $session
 				$run = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOADINF=`"$dir\answers.inf`""
@@ -89,10 +106,10 @@ $results = foreach ($computer in $computers) {
 					(Start-Process $path -ArgumentList $arguments -Wait -PassThru).ExitCode
 				}
 			}
-			if ($Plugin -and $code -in 0, 3010) {
-				Copy-Item -LiteralPath $Plugin -Destination $dir -ToSession $session
-				Invoke-Command -Session $session -ArgumentList "$dir\$(Split-Path $Plugin -Leaf)", $PluginVersion {
-					param($path, $expected)
+			if ($plugins -and $code -in 0, 3010) {
+				foreach ($item in $plugins) { Copy-Item -LiteralPath $item -Destination $dir -ToSession $session }
+				Invoke-Command -Session $session -ArgumentList $dir, @($plugins | ForEach-Object { Split-Path $_ -Leaf }), $PluginVersion {
+					param($folder, $names, $expected)
 					$ErrorActionPreference = 'Stop'
 					# Veyon может стоять не в Program Files — папку берём из пути службы
 					$service = (Get-CimInstance Win32_Service -Filter "Name='VeyonService'").PathName
@@ -101,7 +118,7 @@ $results = foreach ($computer in $computers) {
 					$found = (Get-Item "$veyon\veyon-server.exe").VersionInfo.FileVersion
 					if ($found -ne $expected) { throw "на компьютере Veyon $found, а lab.dll собран для $expected — плагин не скопирован" }
 					Stop-Service VeyonService -Force
-					try { Copy-Item -LiteralPath $path -Destination "$veyon\plugins\" -Force }
+					try { foreach ($name in $names) { Copy-Item -LiteralPath "$folder\$name" -Destination "$veyon\plugins\" -Force } }
 					finally { Start-Service VeyonService }
 				}
 			}
@@ -109,6 +126,9 @@ $results = foreach ($computer in $computers) {
 			Invoke-Command -Session $session -ArgumentList $dir { param($d) Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
 		}
 		$status = switch ($code) { 0 { 'OK' } 3010 { 'OK, нужна перезагрузка' } default { "ОШИБКА, код $code" } }
+		if ($UpdateVeyon -and $file.Name -like 'veyon-lab-*' -and $code -eq 3) { $status = 'ОШИБКА: на ПК открыт Veyon Master — закройте и повторите' }
+		if ($UpdateVeyon -and $status -eq 'OK') { $status = if ($veyon.Master) { 'OK, с приложением преподавателя' } else { 'OK, без приложения преподавателя (его там не было)' } }
+		}
 	} catch {
 		$status = "ОШИБКА: $($_.Exception.Message)"
 	} finally {

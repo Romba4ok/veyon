@@ -73,6 +73,7 @@ private:
 	QLabel* m_counter;
 	FlowRow* m_commands;
 	QList<QPushButton*> m_groups;
+	QPushButton* m_panel;
 	ComputerControlInterface::Pointer m_single;
 	QString m_singleCaption;
 };

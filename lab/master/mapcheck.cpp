@@ -1279,7 +1279,8 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 	for (const auto& feature : master.features())
 	{
 		const auto elsewhere = feature.name() == QStringLiteral("RemoteView") || feature.name() == QStringLiteral("RemoteControl") ||
-							   feature.name() == QStringLiteral("Screenshot") || feature.name() == QStringLiteral("MonitoringMode");
+							   feature.name() == QStringLiteral("Screenshot") || feature.name() == QStringLiteral("MonitoringMode") ||
+							   feature.name() == QStringLiteral("RemoteSettings");
 		const auto found = command(page, feature.name()) != nullptr;
 		if (feature.testFlag(Feature::Flag::Meta) == false && found == elsewhere)
 		{
@@ -1288,6 +1289,7 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 	}
 	std::printf("      не на месте: %s\n", missing.join(QLatin1Char(',')).toUtf8().constData());
 	check(missing.isEmpty(), "каждая функция ровно в одном месте, команды правой панели не дублируются");
+	check(visible("controlPanel"), "у «Панели управления» своя кнопка");
 
 	auto powerDown = command(page, QStringLiteral("PowerDown"));
 	check(powerDown && powerDown->menu() && powerDown->menu()->actions().size() > 1, "варианты выключения сохранены");

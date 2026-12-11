@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Сторона преподавателя без окна: отправка запросов (не все сразу), сроки ответа, журнал изменений,
+// очередь для выключенных компьютеров и профили. Файлы — в %APPDATA%\Veyon\RemoteSettings.
+
+#pragma once
+
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QObject>
+#include <QUuid>
+
+#include "ComputerControlInterface.h"
+#include "Feature.h"
+
+class QTimer;
+class VeyonMasterInterface;
+
+class RemoteSettingsManager : public QObject
+{
+	Q_OBJECT
+public:
+	RemoteSettingsManager(Feature::Uid featureUid, VeyonMasterInterface& master, QObject* parent);
+
+	static bool isOnline(const ComputerControlInterface::Pointer& computer)
+	{
+		return computer->state() == ComputerControlInterface::State::Connected;
+	}
+
+	// чтение одной категории
+	void query(const ComputerControlInterface::Pointer& computer, const QString& category);
+	// changes: [{id, value, key, title}]; batch объединяет одну операцию в журнале
+	void apply(const ComputerControlInterface::Pointer& computer, const QJsonArray& changes,
+			   const QString& scope, const QUuid& batch);
+	// отложить до появления компьютера в сети, но не дольше hours часов
+	void postpone(const ComputerControlInterface::Pointer& computer, const QJsonArray& changes,
+				  const QString& scope, int hours);
+	void receive(const ComputerControlInterface::Pointer& computer, const QUuid& id, const QByteArray& data);
+	// убрать из очереди то, что ещё не отправлено
+	void cancelPending();
+	int pending() const
+	{
+		return int(m_waiting.size() + m_running.size());
+	}
+
+	const QJsonArray& history() const
+	{
+		return m_history;
+	}
+	void clearHistory();
+	const QJsonArray& postponed() const
+	{
+		return m_postponed;
+	}
+	void dropPostponed();
+
+	static QString directory();
+	static QStringList profiles();
+	static QJsonObject readProfile(const QString& name);
+	static bool writeProfile(const QString& name, const QJsonObject& profile);
+	static void removeProfile(const QString& name);
+
+Q_SIGNALS:
+	// error пуст — answer получен
+	void queried(const QString& host, const QString& category, const QString& error, const QJsonObject& answer);
+	void historyChanged();
+	void progressChanged();
+
+private:
+	struct Request {
+		QUuid id;
+		ComputerControlInterface::Pointer computer;
+		QJsonObject body;
+		QUuid batch;
+		QTimer* deadline = nullptr;
+	};
+
+	void enqueue(Request request);
+	void sendNext();
+	void complete(const Request& request, const QString& error, const QJsonObject& answer);
+	void runPostponed();
+	void addHistory(const Request& request, const QJsonObject& change, const QJsonObject& result);
+
+	const Feature::Uid m_featureUid;
+	VeyonMasterInterface& m_master;
+	QList<Request> m_waiting;
+	QHash<QUuid, Request> m_running;
+	QJsonArray m_history;
+	QJsonArray m_postponed;
+};

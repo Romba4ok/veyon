@@ -33,5 +33,15 @@ set_target_properties(lab PROPERTIES PREFIX "")
 target_include_directories(lab PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${DIALOG} ${VEYON_SOURCE}/core/src ${QCA_INCLUDE_DIR})
 target_link_libraries(lab PRIVATE Qt6::Widgets Qt6::Network ${VEYON_DIR}/veyon-core.dll)
 
+# «Панель управления»: тот же DLL на ПК преподавателя и учеников
+set(PANEL ${VEYON_SOURCE}/plugins/remotesettings)
+add_library(remotesettings MODULE ${PANEL}/RemoteSettingsPlugin.cpp ${PANEL}/RemoteSettingsPlugin.h
+	${PANEL}/RemoteSettingsManager.cpp ${PANEL}/RemoteSettingsManager.h
+	${PANEL}/RemoteSettingsDialog.cpp ${PANEL}/RemoteSettingsDialog.h ${PANEL}/remotesettings.qrc
+	${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp ${DIALOG}/MapTheme.cpp)
+set_target_properties(remotesettings PROPERTIES PREFIX "")
+target_include_directories(remotesettings PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${PANEL} ${DIALOG} ${VEYON_SOURCE}/core/src ${QCA_INCLUDE_DIR})
+target_link_libraries(remotesettings PRIVATE Qt6::Widgets Qt6::Network ${VEYON_DIR}/veyon-core.dll)
+
 add_executable(selftest selftest.cpp ExamGuard.cpp ExamGuard.h Recorder.h)
 target_link_libraries(selftest PRIVATE Qt6::Widgets)
