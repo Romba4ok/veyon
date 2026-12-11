@@ -51,6 +51,7 @@ if ($Record) {
 		Write-Host "Установка на этом компьютере не завершена (код $($setup.ExitCode)), на остальные ничего не отправлено."
 		return
 	}
+	$appDir = ((Get-Content -LiteralPath $answers) -match '^Dir=' | Select-Object -First 1) -replace '^Dir='
 }
 
 # по имени Windows сначала пробует IPv6-адрес fe80:: и ждёт его около минуты на каждом ПК.
@@ -76,8 +77,12 @@ $results = foreach ($computer in $computers) {
 				Copy-Item -LiteralPath $answers -Destination "$dir\answers.inf" -ToSession $session
 				$run = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOADINF=`"$dir\answers.inf`""
 			}
-			$code = Invoke-Command -Session $session -ArgumentList "$dir\$($file.Name)", $run {
-				param($path, $arguments)
+			$code = Invoke-Command -Session $session -ArgumentList "$dir\$($file.Name)", $run, $appDir {
+				param($path, $arguments, $appDir)
+				# Inno в тихом режиме отменяет установку поверх, если старый файл «только для чтения»
+				if ($appDir -like "$env:ProgramFiles*\?*" -and (Test-Path -LiteralPath $appDir)) {
+					Get-ChildItem -LiteralPath $appDir -Recurse -File | Where-Object IsReadOnly | ForEach-Object { $_.IsReadOnly = $false }
+				}
 				if ($path -like '*.msi') {
 					(Start-Process msiexec.exe -ArgumentList "/i `"$path`" /qn /norestart" -Wait -PassThru).ExitCode
 				} else {
@@ -114,5 +119,8 @@ $results = foreach ($computer in $computers) {
 
 if ($Record) { Remove-Item -LiteralPath $answers -ErrorAction SilentlyContinue }
 $results | Format-Table -AutoSize -Wrap
+if ($results.Status -contains 'ОШИБКА, код 5') {
+	Write-Host 'Код 5 у установщиков Inno Setup — установка прервана на самом ПК. Часто программа там уже стоит: удалите старую или пройдите установку здесь.'
+}
 # код установщика — не про пароль; подсказываем только когда не удалось само подключение или копирование
 if ($results.Status -like 'ОШИБКА:*') { Write-Host 'Если неверен пароль, сохраните его заново: «Настройки» → «Установка программ».' }
