@@ -6,8 +6,15 @@ function Get-Trusted {
 	@("$value" -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 }
 
+# в сети без домена имя находится не всегда с первого раза, поэтому несколько попыток
 function Get-Address([string]$name) {
-	try { [Net.Dns]::GetHostAddresses($name) | Where-Object AddressFamily -eq 'InterNetwork' | Select-Object -First 1 | ForEach-Object { "$_" } } catch {}
+	foreach ($attempt in 1..3) {
+		try {
+			$found = [Net.Dns]::GetHostAddresses($name) | Where-Object AddressFamily -eq 'InterNetwork' | Select-Object -First 1
+			if ($found) { return "$found" }
+		} catch {}
+		if ($attempt -lt 3) { Start-Sleep 2 }
+	}
 }
 
 # по имени Windows сначала пробует IPv6-адрес fe80:: и ждёт его около минуты на каждом ПК.
