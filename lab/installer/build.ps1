@@ -53,7 +53,7 @@ try {
 	if ($LASTEXITCODE) { throw 'zip не собран' }
 	& "$gcc\windres.exe" setup.rc -o setup.res.o
 	if ($LASTEXITCODE) { throw 'windres не отработал' }
-	& "$gcc\g++.exe" -std=c++17 -O2 -municode -mwindows -static setup.cpp setup.res.o -o stub.exe -lshell32
+	& "$gcc\g++.exe" -std=c++17 -O2 -municode -mwindows -static setup.cpp setup.res.o -o stub.exe -lshell32 -ladvapi32
 	if ($LASTEXITCODE) { throw 'setup.cpp не собран' }
 	$output = Join-Path $dist "veyon-lab-$version-setup.exe"
 	$out = [IO.File]::Create($output)
@@ -65,7 +65,5 @@ try {
 		$length = [BitConverter]::GetBytes([long](Get-Item "$work\payload.zip").Length)
 		$out.Write($length, 0, 8)
 	} finally { $out.Dispose() }
-	# тот же файл для ПК преподавателя и админа: по имени ставит приложение преподавателя и там, где его не было
-	Copy-Item -LiteralPath $output -Destination (Join-Path $dist "veyon-lab-$version-teacher-setup.exe") -Force
 	Get-Item -LiteralPath $output | Format-List Name, Length, LastWriteTime
 } finally { Pop-Location }

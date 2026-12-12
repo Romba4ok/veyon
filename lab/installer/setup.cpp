@@ -60,6 +60,18 @@ static bool extractPayload(const fs::path& target)
 	return true;
 }
 
+static bool veyonInstalled()
+{
+	HKEY key = nullptr;
+	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\VeyonService", 0, KEY_READ,
+					  &key) != ERROR_SUCCESS)
+	{
+		return false;
+	}
+	RegCloseKey(key);
+	return true;
+}
+
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 {
 	int count = 0;
@@ -75,11 +87,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		else if (argument == L"/MASTER") options += L" -Master";
 	}
 
-	// копия «…-teacher-setup.exe» при двойном щелчке ставит и приложение преподавателя; с ключами имя не в счёт,
-	// чтобы «Обновить Veyon» не раздал его ученикам, если выбрать этот файл
-	wchar_t self[32768];
-	GetModuleFileNameW(nullptr, self, 32768);
-	if (count == 1 && fs::path(self).filename().wstring().find(L"teacher") != std::wstring::npos) options += L" -Master";
+	// где Veyon уже есть, обновляется то, что стоит. Где его нет, двойной щелчок спрашивает, чей это ПК
+	if (!silent && options.empty() && !veyonInstalled())
+	{
+		const auto answer = MessageBoxW(nullptr, L"Установить приложение преподавателя (Veyon Master)?\n\n"
+										L"Да — это компьютер преподавателя или админа.\n"
+										L"Нет — это компьютер ученика.", L"Veyon",
+										MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2);
+		if (answer != IDYES && answer != IDNO) return 2;
+		if (answer == IDYES) options += L" -Master";
+	}
 
 	wchar_t programs[MAX_PATH], system[MAX_PATH];
 	GetEnvironmentVariableW(L"ProgramFiles", programs, MAX_PATH);

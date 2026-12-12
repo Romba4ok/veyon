@@ -26,6 +26,21 @@ function Stop-Veyon([string]$veyon) {
 	throw "не остановились: $(($busy.ProcessName | Sort-Object -Unique) -join ', ')"
 }
 
+# С выключенным брандмауэром порт WinRM открыт всей сети, поэтому включаем его. Сначала разрешаем сам Veyon,
+# иначе после включения до ПК не достучаться
+function Enable-Firewall([string]$veyon) {
+	foreach ($program in 'veyon-server', 'veyon-worker') {
+		$name = "Veyon-lab-$program"
+		if (-not (Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue)) {
+			$null = New-NetFirewallRule -Name $name -DisplayName $name -Direction Inbound -Action Allow -Program "$veyon\$program.exe"
+		}
+	}
+	$off = @(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -ne 'True' })
+	if (-not $off) { return }
+	Set-NetFirewallProfile -All -Enabled True
+	Note "брандмауэр Windows включён: был выключен ($($off.Name -join ', '))"
+}
+
 # Wake-on-LAN, чтобы выключенный ПК будился кнопкой «Включить». В BIOS его включают отдельно.
 function Enable-WakeOnLan {
 	$wired = @(Get-NetAdapter -Physical | Where-Object MediaType -eq '802.3')
@@ -88,8 +103,6 @@ function Enable-Management {
 			-Value "$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
 	}
 	Get-NetFirewallRule -Name 'WINRM-HTTP*' | Disable-NetFirewallRule
-	$off = @(Get-NetFirewallProfile | Where-Object { -not $_.Enabled })
-	if ($off) { Note "WinRM: брандмауэр выключен ($($off.Name -join ', ')), порт открыт всей сети" }
 	Note 'WinRM: включён, открывает только Veyon преподавателя'
 }
 
@@ -140,6 +153,8 @@ try {
 	$managed = $true
 	try { Enable-Management }
 	catch { $managed = $false; Note "WinRM: $($_.Exception.Message)" }
+	# после WinRM: у того, кто обновляет по сети, к этому моменту уже есть разрешающее правило
+	try { Enable-Firewall $veyon } catch { Note "брандмауэр не включён, порт WinRM открыт всей сети: $($_.Exception.Message)" }
 	Note "готово: Veyon $found"
 	if (-not $managed) { exit 4 }
 	exit $setup.ExitCode
