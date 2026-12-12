@@ -93,6 +93,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 	if (!silent)
 	{
 		const auto text = code == 0 ? L"Veyon установлен." :
+						  code == 4 ? L"Veyon установлен, но удалённое управление не включилось. Подробности: C:\\ProgramData\\Veyon-lab-setup.log" :
 						  code == 3010 ? L"Veyon установлен. Нужна перезагрузка." :
 						  code == 2 ? L"Veyon на этом компьютере не установлен — обновлять нечего." :
 						  code == 3 ? L"Сначала закройте Veyon Master и запустите установщик ещё раз." :

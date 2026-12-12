@@ -529,6 +529,15 @@ static void runScript(QWidget* window, const QString& title, const QString& name
 	}
 	// копия из ресурсов только для чтения, без этого её не получится заменить в следующий раз
 	QFile::setPermissions(script, QFile::ReadOwner | QFile::WriteOwner);
+	// общий файл обоих сценариев: они берут его из своей папки
+	const auto trust = QDir::temp().filePath(QStringLiteral("lab-trust.ps1"));
+	QFile::remove(trust);
+	if (QFile::copy(QStringLiteral(":/lab-trust.ps1"), trust) == false)
+	{
+		QMessageBox::critical(window, title, QStringLiteral("Не удалось записать временные файлы."));
+		return;
+	}
+	QFile::setPermissions(trust, QFile::ReadOwner | QFile::WriteOwner);
 	listFile.write(hosts.join(QLatin1Char('\n')).toUtf8());
 	listFile.close();
 

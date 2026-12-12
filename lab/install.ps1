@@ -56,14 +56,8 @@ if ($Record) {
 	$appDir = ((Get-Content -LiteralPath $answers) -match '^Dir=' | Select-Object -First 1) -replace '^Dir='
 }
 
-# по имени Windows сначала пробует IPv6-адрес fe80:: и ждёт его около минуты на каждом ПК.
-# Берём IPv4, если он тоже разрешён в TrustedHosts; иначе подключаемся по имени, как раньше
-$trusted = @(try { (Get-Item WSMan:\localhost\Client\TrustedHosts -ErrorAction Stop).Value -split ',' } catch {}) | Where-Object { $_ }
-function Get-Target([string]$name) {
-	$ip = try { [Net.Dns]::GetHostAddresses($name) | Where-Object AddressFamily -eq 'InterNetwork' | Select-Object -First 1 } catch {}
-	if ($ip -and @($trusted | Where-Object { "$ip" -like $_.Trim() })) { return "$ip" }
-	$name
-}
+. "$PSScriptRoot\lab-trust.ps1"
+Add-Trusted $computers
 
 $results = foreach ($computer in $computers) {
 	Write-Host "$computer ..."
@@ -126,6 +120,7 @@ $results = foreach ($computer in $computers) {
 			Invoke-Command -Session $session -ArgumentList $dir { param($d) Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
 		}
 		$status = switch ($code) { 0 { 'OK' } 3010 { 'OK, нужна перезагрузка' } default { "ОШИБКА, код $code" } }
+		if ($UpdateVeyon -and $file.Name -like 'veyon-lab-*' -and $code -eq 4) { $status = 'OK, но удалённое управление не настроено (C:\ProgramData\Veyon-lab-setup.log на том ПК)' }
 		if ($UpdateVeyon -and $file.Name -like 'veyon-lab-*' -and $code -eq 3) { $status = 'ОШИБКА: на ПК открыт Veyon Master — закройте и повторите' }
 		if ($UpdateVeyon -and $status -eq 'OK') { $status = if ($veyon.Master) { 'OK, с приложением преподавателя' } else { 'OK, без приложения преподавателя (его там не было)' } }
 		}

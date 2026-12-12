@@ -35,6 +35,37 @@ function Enable-WakeOnLan {
 	Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name HiberbootEnabled -Value 0 -Type DWord
 }
 
+# ключ преподавателя — только на ПК, где нет ни одного открытого ключа: чужую настройку не меняем
+function Import-TeacherKey([string]$veyon, [string]$payload) {
+	$keys = @(Get-ChildItem -Path "$payload\keys\*.pem" -ErrorAction SilentlyContinue)
+	if (-not $keys) { return }
+	$cli = "$veyon\veyon-cli.exe"
+	if (@(& $cli authkeys list) -match '/public') { Note 'ключ: свой уже есть, не меняю'; return }
+	foreach ($key in $keys) {
+		$null = & $cli authkeys import "$($key.BaseName)/public" $key.FullName
+		if ($LASTEXITCODE) { throw "не импортирован ключ $($key.BaseName)" }
+	}
+	# 1 — вход по ключу, как на ПК преподавателя
+	$null = & $cli config set Authentication/Method 1
+	if ($LASTEXITCODE) { throw 'не включён вход по ключу' }
+	Note "ключ преподавателя добавлен: $($keys.BaseName -join ', ')"
+}
+
+# WinRM — для «Обновить Veyon», «Установить программу» и «Командной строки». Пускает только ПК преподавателя.
+function Enable-Management([string[]]$From) {
+	# уже отвечает — не перезапускаем: это оборвало бы установку, идущую через него
+	if ((Get-Service WinRM).Status -ne 'Running' -or -not (Get-NetTCPConnection -LocalPort 5985 -State Listen -ErrorAction SilentlyContinue)) {
+		$null = Enable-PSRemoting -Force -SkipNetworkProfileCheck
+	}
+	Set-Service WinRM -StartupType Automatic
+	# без домена админ, вошедший по сети, иначе получает урезанные права
+	$null = New-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' `
+		-Name LocalAccountTokenFilterPolicy -Value 1 -PropertyType DWord -Force
+	Get-NetFirewallRule -Name 'WINRM-HTTP*' | Set-NetFirewallRule -RemoteAddress $From
+	Get-NetFirewallRule -Name 'WINRM-HTTP-In-TCP*' | Enable-NetFirewallRule
+	Note "WinRM: включён, доступ только с $($From -join ', ')"
+}
+
 try {
 	$payload = $PSScriptRoot
 	$official = Get-ChildItem -LiteralPath $payload -Filter 'veyon-*-setup.exe' | Select-Object -First 1
@@ -64,12 +95,17 @@ try {
 			Copy-Item -LiteralPath "$payload\master\veyon-master.exe" -Destination "$veyon\" -Force
 			if (Test-Path -LiteralPath "$payload\master\ffmpeg.exe") { Copy-Item -LiteralPath "$payload\master\ffmpeg.exe" -Destination "$veyon\" -Force }
 		}
+		try { Import-TeacherKey $veyon $payload } catch { Note "ключ преподавателя: $($_.Exception.Message)" }
 	} finally {
 		Start-Service VeyonService
 	}
 	# не получилось — Veyon всё равно установлен
 	try { Enable-WakeOnLan } catch { Note "Wake-on-LAN: $($_.Exception.Message)" }
+	$managed = $true
+	try { Enable-Management @(Get-Content -LiteralPath "$payload\teacher.txt" | Where-Object { $_ }) }
+	catch { $managed = $false; Note "WinRM: $($_.Exception.Message)" }
 	Note "готово: Veyon $found"
+	if (-not $managed) { exit 4 }
 	exit $setup.ExitCode
 } catch {
 	Note "ошибка: $($_.Exception.Message)"

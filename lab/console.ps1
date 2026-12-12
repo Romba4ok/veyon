@@ -20,13 +20,8 @@ if ($credential -isnot [pscredential]) {
 	$credential | Export-Clixml -LiteralPath $CredentialFile
 }
 
-# по имени Windows сначала пробует IPv6-адрес fe80:: и ждёт его около минуты на каждом ПК
-$trusted = @(try { (Get-Item WSMan:\localhost\Client\TrustedHosts -ErrorAction Stop).Value -split ',' } catch {}) | Where-Object { $_ }
-function Get-Target([string]$name) {
-	$ip = try { [Net.Dns]::GetHostAddresses($name) | Where-Object AddressFamily -eq 'InterNetwork' | Select-Object -First 1 } catch {}
-	if ($ip -and @($trusted | Where-Object { "$ip" -like $_.Trim() })) { return "$ip" }
-	$name
-}
+. "$PSScriptRoot\lab-trust.ps1"
+Add-Trusted $computers
 
 # выполняется на ученическом ПК
 $remote = {

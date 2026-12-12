@@ -1,9 +1,12 @@
 ﻿# Собирает lab\dist\veyon-lab-<версия>-setup.exe из официального установщика Veyon и наших модулей.
-#   .\build.ps1 -Official <veyon-4.11.6.0-win64-setup.exe>
+#   .\build.ps1 -Official <veyon-4.11.6.0-win64-setup.exe> [-TeacherAddress 192.168.0.14]
+# В установщик попадают адрес ПК преподавателя (только с него пустит WinRM) и открытые ключи Veyon этого ПК.
 # Перед этим собрать lab\plugin (build) и lab\master (build-master), см. lab\README.md.
 param(
 	[Parameter(Mandatory = $true)][string]$Official,
-	[string]$Toolchain = 'D:\veyon-toolchain'
+	[string]$Toolchain = 'D:\veyon-toolchain',
+	# по умолчанию — адрес этого ПК
+	[string[]]$TeacherAddress
 )
 $ErrorActionPreference = 'Stop'
 $version = '4.11.6'
@@ -12,6 +15,11 @@ $dist = Join-Path (Split-Path $here) 'dist'
 $work = Join-Path $Toolchain 'build-setup'
 $gcc = Join-Path $Toolchain 'qt\Tools\mingw1310_64\bin'
 $env:PATH = "$gcc;$env:PATH"
+if (-not $TeacherAddress) {
+	$route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric | Select-Object -First 1
+	$TeacherAddress = (Get-NetIPAddress -InterfaceIndex $route.InterfaceIndex -AddressFamily IPv4).IPAddress
+}
+foreach ($address in $TeacherAddress) { $null = [ipaddress]$address }
 
 # свежие сборки -> dist
 $masterPlugins = 'remoteaccess', 'desktopservices', 'textmessage', 'filetransfer', 'powercontrol', 'usersessioncontrol'
@@ -26,6 +34,19 @@ New-Item -ItemType Directory -Force "$payload\student", "$payload\master\plugins
 Copy-Item -LiteralPath $Official -Destination "$payload\veyon-$version-setup.exe"
 Copy-Item -LiteralPath "$here\setup.ps1" -Destination $payload
 Set-Content -LiteralPath "$payload\version.txt" -Value $version -Encoding ascii
+Set-Content -LiteralPath "$payload\teacher.txt" -Value $TeacherAddress -Encoding ascii
+Write-Host "WinRM на ученических ПК пустит только: $($TeacherAddress -join ', ')"
+$service = (Get-CimInstance Win32_Service -Filter "Name='VeyonService'").PathName
+$cli = if ($service) { Join-Path (Split-Path ($service -replace '^"([^"]+)".*$', '$1')) 'veyon-cli.exe' }
+$keys = @(if ($cli) { @(& $cli authkeys list) -match '/public' })
+if ($keys) {
+	New-Item -ItemType Directory -Force "$payload\keys" | Out-Null
+	foreach ($key in $keys) {
+		$name = $key.Trim() -replace '/public$'
+		& $cli authkeys export "$name/public" "$payload\keys\$name.pem" | Out-Null
+		if ($LASTEXITCODE) { throw "открытый ключ $name не выгружен" }
+	}
+} else { Write-Warning 'на этом ПК нет открытого ключа Veyon: новые ПК придётся настроить вручную' }
 foreach ($name in 'lab', 'remotesettings') { Copy-Item "$dist\$name.dll" "$payload\student\" }
 foreach ($name in $masterPlugins) { Copy-Item "$dist\$name.dll" "$payload\master\plugins\" }
 Copy-Item "$dist\veyon-master.exe" "$payload\master\"
