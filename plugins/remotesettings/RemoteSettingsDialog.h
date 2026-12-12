@@ -13,6 +13,7 @@
 
 #include "ComputerControlInterface.h"
 
+class QCheckBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -49,6 +50,15 @@ private:
 		QString title;
 		QString shown;
 		bool user = false;
+		QString category;
+	};
+	// сравнение одного компьютера с набором настроек
+	struct Match {
+		bool pending = false;
+		QString error;
+		int matched = 0;
+		// строки «настройка, в наборе, на компьютере»
+		QList<QStringList> differences;
 	};
 
 	QString category() const;
@@ -65,12 +75,19 @@ private:
 	void renderHome(QVBoxLayout* page);
 	void renderProfiles(QVBoxLayout* page);
 	void renderHistory(QVBoxLayout* page);
+	void renderSavedSet(QVBoxLayout* page);
+	void renderTiles(QVBoxLayout* page);
+	Match compare(const QString& host, const QJsonArray& settings) const;
+	void remember(const QMap<QString, Change>& changes);
+	void forget(const QStringList& ids);
+	void applySet();
 	void addRow(QVBoxLayout* card, const QString& id, const QList<Item>& items);
 	void setChange(const QString& id, const QJsonObject& setting, const QJsonValue& value, const QString& shown,
 				   QLabel* note, bool same);
 
 	void chooseTargets();
-	void applyChanges();
+	// remember — дописать отправленное в «Мой набор»
+	void applyChanges(bool remember);
 	void runAction(const QString& id, const QJsonObject& setting);
 	// changes — по адресу компьютера
 	bool send(const QHash<QString, QJsonArray>& changes, const QString& scope, const QString& question,
@@ -112,5 +129,6 @@ private:
 	QComboBox* m_scope;
 	QPushButton* m_apply;
 	QPushButton* m_revert;
+	QCheckBox* m_remember;
 	QTimer* m_render;
 };
