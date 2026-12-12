@@ -37,3 +37,20 @@ function Add-Trusted([string[]]$Computers) {
 	try { Start-Process powershell.exe -ArgumentList '-NoProfile', '-EncodedCommand', $encoded -Verb RunAs -WindowStyle Hidden -Wait }
 	catch { Write-Host "Не разрешены: $($_.Exception.Message)" }
 }
+
+# имя админа на разных ПК разное (admin, user, номер кабинета), пароль один.
+# Следующее имя пробуем только после отказа во входе, а не после сбоя связи
+function New-AdminSession([string]$Computer, [pscredential]$Credential) {
+	$target = Get-Target $Computer
+	$names = @($Credential.UserName, 'admin', 'user', ($Computer -replace '-.*$')) | Select-Object -Unique
+	$first = $null
+	foreach ($name in $names) {
+		try {
+			return New-PSSession -ComputerName $target -Credential (New-Object pscredential $name, $Credential.Password) -ErrorAction Stop
+		} catch {
+			if (-not $first) { $first = $_ }
+			if ($_.FullyQualifiedErrorId -notmatch 'AccessDenied|LogonFailure') { throw }
+		}
+	}
+	throw $first
+}

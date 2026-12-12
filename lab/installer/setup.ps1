@@ -13,6 +13,19 @@ function Get-VeyonDir {
 	if ($service) { Split-Path ($service -replace '^"([^"]+)".*$', '$1') }
 }
 
+# Официальный установщик в тихом режиме молча пропускает занятые файлы: получается смесь старой и новой
+# версии, и сервер не запускается. Поэтому до него останавливаем всё, что запущено из папки Veyon.
+function Stop-Veyon([string]$veyon) {
+	Stop-Service VeyonService -Force
+	foreach ($i in 1..20) {
+		$busy = @(Get-Process | Where-Object { $_.Path -like "$veyon\*" })
+		if (-not $busy) { return }
+		$busy | Stop-Process -Force -ErrorAction SilentlyContinue
+		Start-Sleep -Milliseconds 500
+	}
+	throw "не остановились: $(($busy.ProcessName | Sort-Object -Unique) -join ', ')"
+}
+
 # Wake-on-LAN, чтобы выключенный ПК будился кнопкой «Включить». В BIOS его включают отдельно.
 function Enable-WakeOnLan {
 	$wired = @(Get-NetAdapter -Physical | Where-Object MediaType -eq '802.3')
@@ -78,16 +91,19 @@ try {
 	$options = @('/S')
 	if (-not $withMaster) { $options += '/NoMaster' }
 	Note "установка: было $(if ($veyon) { $veyon } else { 'не установлено' }), Master: $withMaster"
+	if ($veyon) { Stop-Veyon $veyon }
 	$setup = Start-Process -FilePath $official.FullName -ArgumentList $options -Wait -PassThru
 	if ($setup.ExitCode -notin 0, 3010) { Note "установщик Veyon: код $($setup.ExitCode)"; exit 1 }
 
 	$veyon = Get-VeyonDir
 	if (-not $veyon) { Note 'служба VeyonService не появилась'; exit 1 }
-	$found = (Get-Item "$veyon\veyon-server.exe").VersionInfo.FileVersion
-	# модули собраны под одну версию: на другой они роняют службу
-	if ($found -ne $expected) { Note "стоит Veyon $found, а модули для $expected"; exit 1 }
-
-	Stop-Service VeyonService -Force
+	Stop-Veyon $veyon
+	# все файлы Veyon, а не один: модули собраны под одну версию, на смеси версий сервер не работает
+	$old = @(Get-ChildItem "$veyon\veyon-*.dll", "$veyon\veyon-*.exe", "$veyon\plugins\*.dll" |
+		Where-Object { $_.Name -notin 'lab.dll', 'remotesettings.dll' -and $_.Name -ne 'veyon-master.exe' } |
+		Where-Object { $_.VersionInfo.FileVersion -like '4.*' -and $_.VersionInfo.FileVersion -ne $expected })
+	if ($old) { Note "остались старые файлы: $(($old.Name) -join ', ')"; Start-Service VeyonService; exit 1 }
+	$found = $expected
 	try {
 		Copy-Item -Path "$payload\student\*.dll" -Destination "$veyon\plugins\" -Force
 		if ($withMaster) {
@@ -101,6 +117,12 @@ try {
 	}
 	# не получилось — Veyon всё равно установлен
 	try { Enable-WakeOnLan } catch { Note "Wake-on-LAN: $($_.Exception.Message)" }
+	$server = foreach ($i in 1..30) {
+		if (Get-Process veyon-server -ErrorAction SilentlyContinue) { $true; break }
+		Start-Sleep 1
+	}
+	# без вошедшего пользователя сервер не запускается — это не ошибка
+	if (-not $server -and (Get-CimInstance Win32_ComputerSystem).UserName) { Note 'сервер Veyon не запустился'; exit 1 }
 	$managed = $true
 	try { Enable-Management @(Get-Content -LiteralPath "$payload\teacher.txt" | Where-Object { $_ }) }
 	catch { $managed = $false; Note "WinRM: $($_.Exception.Message)" }

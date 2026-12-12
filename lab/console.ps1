@@ -98,7 +98,7 @@ try {
 
 		foreach ($computer in $computers) {
 			if ($sessions[$computer] -and $sessions[$computer].State -eq 'Opened') { continue }
-			try { $sessions[$computer] = New-PSSession -ComputerName (Get-Target $computer) -Credential $credential }
+			try { $sessions[$computer] = New-AdminSession $computer $credential }
 			catch { $sessions.Remove($computer); Write-Host "--- $computer`n$($_.Exception.Message)" -ForegroundColor Red }
 		}
 		if (-not $sessions.Count) { continue }

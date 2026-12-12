@@ -63,7 +63,7 @@ $results = foreach ($computer in $computers) {
 	Write-Host "$computer ..."
 	$session = $null
 	try {
-		$session = New-PSSession -ComputerName (Get-Target $computer) -Credential $credential
+		$session = New-AdminSession $computer $credential
 		$veyon = if ($UpdateVeyon) {
 			Invoke-Command -Session $session {
 				$service = (Get-CimInstance Win32_Service -Filter "Name='VeyonService'").PathName
