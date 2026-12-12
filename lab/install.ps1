@@ -59,8 +59,21 @@ if ($Record) {
 . "$PSScriptRoot\lab-trust.ps1"
 Add-Trusted $computers
 
-$results = foreach ($computer in $computers) {
-	Write-Host "$computer ..."
+# установка на один ПК; выполняется в своём потоке, поэтому всё нужное получает аргументами и выводит только итог
+$install = {
+	param([string]$computer, [hashtable]$settings)
+	$ErrorActionPreference = 'Stop'
+	$file = $settings.File
+	$Arguments = $settings.Arguments
+	$Record = $settings.Record
+	$answers = $settings.Answers
+	$appDir = $settings.AppDir
+	$plugins = $settings.Plugins
+	$PluginVersion = $settings.PluginVersion
+	$UpdateVeyon = $settings.UpdateVeyon
+	$credential = $settings.Credential
+	. "$($settings.Folder)\lab-trust.ps1"
+
 	$session = $null
 	try {
 		$session = New-AdminSession $computer $credential
@@ -129,8 +142,40 @@ $results = foreach ($computer in $computers) {
 	} finally {
 		if ($session) { Remove-PSSession $session }
 	}
-	[pscustomobject]@{ Computer = $computer; Status = $status }
+	$status
 }
+
+# по нескольку ПК сразу: по одному сто компьютеров обновлялись бы часами. Больше не нужно — сеть у них общая
+$atOnce = 10
+$settings = @{
+	File = $file; Arguments = $Arguments; Record = [bool]$Record; Answers = $answers; AppDir = $appDir
+	Plugins = $plugins; PluginVersion = $PluginVersion; UpdateVeyon = [bool]$UpdateVeyon
+	Credential = $credential; Folder = $PSScriptRoot
+}
+$pool = [runspacefactory]::CreateRunspacePool(1, $atOnce)
+$pool.Open()
+$jobs = @(foreach ($computer in $computers) {
+	$shell = [powershell]::Create()
+	$shell.RunspacePool = $pool
+	$null = $shell.AddScript($install.ToString()).AddArgument($computer).AddArgument($settings)
+	[pscustomobject]@{ Computer = $computer; Status = $null; Shell = $shell; Handle = $shell.BeginInvoke() }
+})
+Write-Host "Компьютеров: $($jobs.Count), одновременно до $atOnce. Результаты появляются по мере готовности."
+$started = Get-Date
+$done = 0
+while ($done -lt $jobs.Count) {
+	Start-Sleep -Milliseconds 500
+	foreach ($job in @($jobs | Where-Object { $null -eq $_.Status -and $_.Handle.IsCompleted })) {
+		try { $job.Status = "$($job.Shell.EndInvoke($job.Handle) | Select-Object -Last 1)" }
+		catch { $job.Status = "ОШИБКА: $($_.Exception.Message)" }
+		$job.Shell.Dispose()
+		$done++
+		Write-Host "[$done из $($jobs.Count)] $($job.Computer): $($job.Status)"
+	}
+}
+$pool.Close()
+Write-Host "Заняло: $([math]::Round(((Get-Date) - $started).TotalMinutes, 1)) мин."
+$results = $jobs | Select-Object Computer, Status
 
 if ($Record) { Remove-Item -LiteralPath $answers -ErrorAction SilentlyContinue }
 $results | Format-Table -AutoSize -Wrap
