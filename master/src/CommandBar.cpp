@@ -53,7 +53,7 @@ const QList<CommandGroup>& commandGroups()
 		{QStringLiteral("Файлы"), "groupFiles", Icon::Folder,
 		 {{QStringLiteral("DistributeFiles")}, {QStringLiteral("FileCollect")}}},
 		{QStringLiteral("Программы"), "groupPrograms", Icon::Window,
-		 {{QStringLiteral("StartApp"), QStringLiteral("OpenWebsite")}, {QStringLiteral("LabInstall")}, {QStringLiteral("LabUpdate")}}},
+		 {{QStringLiteral("StartApp"), QStringLiteral("OpenWebsite")}, {QStringLiteral("LabInstall")}}},
 		{QStringLiteral("Питание"), "groupPower", Icon::Power,
 		 {{QStringLiteral("PowerOn"), QStringLiteral("Reboot")}, {QStringLiteral("PowerDown")}}},
 		{QStringLiteral("Сеанс"), "groupSession", Icon::Person,
@@ -477,7 +477,9 @@ QList<FeatureList> CommandBar::groupSections(int group) const
 		// сюда попадает всё, что не названо выше, чтобы функции новых дополнений не пропадали
 		QStringList named{QStringLiteral("RemoteView"), QStringLiteral("RemoteControl"), QStringLiteral("Screenshot"),
 						  // у панели управления своя кнопка
-						  QStringLiteral("RemoteSettings")};
+						  QStringLiteral("RemoteSettings"),
+						  // обновление и командная строка — в «Настройках», только у администратора
+						  QStringLiteral("LabUpdate"), QStringLiteral("LabConsole")};
 		for (const auto& other : commandGroups())
 		{
 			for (const auto& section : other.sections)

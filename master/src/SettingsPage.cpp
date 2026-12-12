@@ -46,6 +46,7 @@
 #include "SettingsPage.h"
 #include "UserConfig.h"
 #include "VeyonConfiguration.h"
+#include "FeatureManager.h"
 #include "VeyonMaster.h"
 
 #ifdef Q_OS_WIN
@@ -441,6 +442,39 @@ QWidget* SettingsPage::createAdministration()
 	MapTheme::setPicture(configurator, Icon::External);
 	restrictedRows->addLayout(line(QStringLiteral("Компьютеры и права доступа"), configurator));
 	restrictedRows->addWidget(separator());
+	// преподавателю это ни к чему, поэтому здесь, а не на панели команд
+	const auto addCommand = [this, restrictedRows](const QString& feature, const QString& caption, const QString& text,
+												   const char* name, Icon icon) {
+		if (hasFeature(feature.toLatin1().constData()) == false)
+		{
+			return;
+		}
+		auto open = button(text, name);
+		open->setToolTip(QStringLiteral("На компьютерах, отмеченных на странице «Компьютеры»"));
+		MapTheme::setPicture(open, icon);
+		restrictedRows->addLayout(line(caption, open));
+		restrictedRows->addWidget(separator());
+		connect(open, &QPushButton::clicked, this, [this, feature, caption]() {
+			const auto computers = m_data.master().selectedComputerControlInterfaces();
+			if (computers.isEmpty())
+			{
+				QMessageBox::information(this, caption, QStringLiteral("Сначала отметьте компьютеры на странице «Компьютеры»."));
+				return;
+			}
+			for (const auto& item : m_data.master().features())
+			{
+				if (item.name() == feature)
+				{
+					VeyonCore::featureManager().startFeature(m_data.master(), item, computers);
+					return;
+				}
+			}
+		});
+	};
+	addCommand(QStringLiteral("LabUpdate"), QStringLiteral("Veyon на выбранных компьютерах"),
+			   QStringLiteral("Обновить Veyon…"), "updateVeyon", Icon::Refresh);
+	addCommand(QStringLiteral("LabConsole"), QStringLiteral("Командная строка выбранных компьютеров"),
+			   QStringLiteral("Командная строка…"), "openConsole", Icon::Window);
 	rows->addWidget(restricted);
 	restricted->setVisible(m_data.isAdministrator());
 	connect(configurator, &QPushButton::clicked, this, [this]() {

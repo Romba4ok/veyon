@@ -1268,7 +1268,7 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 	}
 	check(commandsOf(page, "groupLesson") == QStringList({"Demo", "ScreenLock", "TextMessage", "LabExam"}), "«Урок»");
 	check(commandsOf(page, "groupFiles") == QStringList({"DistributeFiles", "FileCollect"}), "«Файлы»");
-	check(commandsOf(page, "groupPrograms") == QStringList({"StartApp", "OpenWebsite", "LabInstall", "LabUpdate"}), "«Программы»");
+	check(commandsOf(page, "groupPrograms") == QStringList({"StartApp", "OpenWebsite", "LabInstall"}), "«Программы»");
 	check(commandsOf(page, "groupPower") == QStringList({"PowerOn", "Reboot", "PowerDown"}), "«Питание»");
 	check(commandsOf(page, "groupSession") == QStringList({"UserLogin", "UserLogoff"}), "«Сеанс»");
 	check(commandsOf(page, "groupTools").contains(QStringLiteral("LabRecord")) &&
@@ -1280,7 +1280,9 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 	{
 		const auto elsewhere = feature.name() == QStringLiteral("RemoteView") || feature.name() == QStringLiteral("RemoteControl") ||
 							   feature.name() == QStringLiteral("Screenshot") || feature.name() == QStringLiteral("MonitoringMode") ||
-							   feature.name() == QStringLiteral("RemoteSettings");
+							   feature.name() == QStringLiteral("RemoteSettings") ||
+							   feature.name() == QStringLiteral("LabUpdate") ||
+							   feature.name() == QStringLiteral("LabConsole");
 		const auto found = command(page, feature.name()) != nullptr;
 		if (feature.testFlag(Feature::Flag::Meta) == false && found == elsewhere)
 		{

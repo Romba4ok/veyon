@@ -13,6 +13,28 @@ function Get-VeyonDir {
 	if ($service) { Split-Path ($service -replace '^"([^"]+)".*$', '$1') }
 }
 
+# Wake-on-LAN, чтобы выключенный ПК будился кнопкой «Включить». В BIOS его включают отдельно.
+function Enable-WakeOnLan {
+	$wired = @(Get-NetAdapter -Physical | Where-Object MediaType -eq '802.3')
+	if (-not $wired.Count) { Note 'Wake-on-LAN: проводного адаптера нет'; return }
+	foreach ($adapter in $wired) {
+		try {
+			# без перезапуска адаптера: связь во время удалённой установки не рвётся
+			Set-NetAdapterPowerManagement -Name $adapter.Name -WakeOnMagicPacket Enabled -NoRestart
+			# S5WakeOnLan — пробуждение из выключенного состояния у части карт
+			foreach ($keyword in '*WakeOnMagicPacket', 'S5WakeOnLan') {
+				if (Get-NetAdapterAdvancedProperty -Name $adapter.Name -RegistryKeyword $keyword -ErrorAction SilentlyContinue) {
+					Set-NetAdapterAdvancedProperty -Name $adapter.Name -RegistryKeyword $keyword -RegistryValue 1 -NoRestart
+				}
+			}
+			$null = & powercfg.exe /deviceenablewake $adapter.InterfaceDescription
+			Note "Wake-on-LAN: включён на «$($adapter.Name)»"
+		} catch { Note "Wake-on-LAN: не включён на «$($adapter.Name)»: $($_.Exception.Message)" }
+	}
+	# при быстром запуске выключенный ПК на многих платах по сети не просыпается
+	Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name HiberbootEnabled -Value 0 -Type DWord
+}
+
 try {
 	$payload = $PSScriptRoot
 	$official = Get-ChildItem -LiteralPath $payload -Filter 'veyon-*-setup.exe' | Select-Object -First 1
@@ -45,6 +67,8 @@ try {
 	} finally {
 		Start-Service VeyonService
 	}
+	# не получилось — Veyon всё равно установлен
+	try { Enable-WakeOnLan } catch { Note "Wake-on-LAN: $($_.Exception.Message)" }
 	Note "готово: Veyon $found"
 	exit $setup.ExitCode
 } catch {

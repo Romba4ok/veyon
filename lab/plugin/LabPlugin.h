@@ -84,11 +84,13 @@ private:
 	void startRecording(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers);
 	void stopRecording();
 	void install(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers, bool updateVeyon);
+	void console(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers);
 
 	const Feature m_examFeature;
 	const Feature m_recordFeature;
 	const Feature m_updateFeature;
 	const Feature m_installFeature;
+	const Feature m_consoleFeature;
 	const FeatureList m_features;
 
 	Recorder* m_recorder = nullptr;
