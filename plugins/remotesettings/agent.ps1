@@ -410,8 +410,9 @@ Add-Info home 'Обзор' 'home.reboot' 'Требуется перезагру�
 
 # --- приложения по умолчанию ------------------------------------------------------------------------------
 
-# Только чтение: сменить выбор пользователя из программы Windows не даёт (защита UserChoice), а политика
-# сопоставлений действует лишь в домене. Менять — в окне Windows на самом ПК
+# Записать выбор пользователя напрямую Windows не даёт (защита UserChoice), а политика сопоставлений действует
+# лишь в домене. Защиту не обходим: браузер выбирается в окне самой Windows, которое прощёлкивается на экране
+# ученика в его сеансе. Остальное только читается
 $PackageNames = @{ 'Microsoft.Windows.Photos' = 'Фотографии'; 'Microsoft.ZuneVideo' = 'Кино и ТВ'; 'Microsoft.ZuneMusic' = 'Музыка Groove / Медиаплеер' }
 
 function Get-DefaultApp([string]$type) {
@@ -440,7 +441,106 @@ function Get-DefaultApp([string]$type) {
 	"не найдена: $(($id -split '\.')[0])"
 }
 
-Add-Info defaults 'Сейчас открывается в (у вошедшего пользователя)' 'def.browser' 'Ссылки (браузер)' { Get-DefaultApp 'http' }
+function Get-BrowserProgId {
+	Get-Reg "Registry::HKEY_USERS\$((Get-ActiveUser).Sid)\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice" 'ProgId'
+}
+
+# установленные браузеры, как их показывает Windows: для всех пользователей и поставленные только вошедшему
+function Get-Browsers {
+	$found = [ordered]@{}
+	foreach ($source in @(@('HKLM:', 'Machine'), @("Registry::HKEY_USERS\$((Get-ActiveUser).Sid)", 'User'))) {
+		$key = Get-Item -LiteralPath "$($source[0])\SOFTWARE\RegisteredApplications" -ErrorAction SilentlyContinue
+		if (-not $key) { continue }
+		foreach ($registered in $key.GetValueNames()) {
+			$path = "$($source[0])\$($key.GetValue($registered))"
+			$progId = Get-Reg "$path\URLAssociations" 'http'
+			if (-not $progId) { continue }
+			$name = Get-Reg $path 'ApplicationName'
+			if (-not $name -or $name -like '@*') { $name = $registered -replace '[.-][0-9A-Z]{16,}$', '' }
+			if (-not $found.Contains($name)) { $found[$name] = @{ name = $name; progId = $progId; registered = $registered; scope = $source[1] } }
+		}
+	}
+	@($found.Values)
+}
+
+# выполняется в сеансе ученика: Windows 11 — кнопка на странице браузера, Windows 10 — список «Веб-браузер»
+$ChooseBrowser = @'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -Namespace Veyon -Name Input -MemberDefinition '
+[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, IntPtr extra);'
+[Veyon.Input]::SetProcessDPIAware() | Out-Null
+$A = [Windows.Automation.AutomationElement]
+function Text([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
+$name = Text '{name}'; $registered = Text '{registered}'
+
+# ищет в окнах приложений Windows и сразу щёлкает мышью: программное нажатие эти кнопки не принимают
+function Press($property, $value, [string]$id = '*', $seconds = 8) {
+	$until = (Get-Date).AddSeconds($seconds)
+	do {
+		$frames = $A::RootElement.FindAll('Children', (New-Object Windows.Automation.PropertyCondition($A::ClassNameProperty, 'ApplicationFrameWindow')))
+		foreach ($frame in $frames) {
+			foreach ($e in $frame.FindAll('Descendants', (New-Object Windows.Automation.PropertyCondition($property, $value)))) {
+				$r = $e.Current.BoundingRectangle
+				if ($e.Current.AutomationId -notlike $id -or $r.IsEmpty) { continue }
+				[Veyon.Input]::SetForegroundWindow([IntPtr]$frame.Current.NativeWindowHandle) | Out-Null
+				Start-Sleep -Milliseconds 700
+				$r = $e.Current.BoundingRectangle
+				[Veyon.Input]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
+				[Veyon.Input]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+				[Veyon.Input]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+				return $true
+			}
+		}
+		Start-Sleep -Milliseconds 400
+	} while ((Get-Date) -lt $until)
+	$false
+}
+
+Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force
+if ([Environment]::OSVersion.Version.Build -ge 22000) {
+	Start-Process "ms-settings:defaultapps?registeredApp{scope}=$([Uri]::EscapeDataString($registered))"
+	$null = Press $A::AutomationIdProperty 'SystemSettings_DefaultApps_DefaultBrowserAction_Button' '*' 12
+} else {
+	Start-Process 'ms-settings:defaultapps'
+	if (Press $A::AutomationIdProperty 'SystemSettings_DefaultApps_Browser_Button' '*' 12) {
+		$null = Press $A::NameProperty $name 'SystemSettings_DefaultApps_Browser_App*'
+	}
+}
+Start-Sleep -Seconds 2
+Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force
+'@
+
+function Set-DefaultBrowser([string]$name) {
+	$browser = Get-Browsers | Where-Object { $_.name -eq $name } | Select-Object -First 1
+	if (-not $browser) { Unsupported "на компьютере нет браузера «$name»" }
+	if ((Get-BrowserProgId) -eq $browser.progId) { return }
+	$pack = { param($text) [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text)) }
+	$code = $ChooseBrowser.Replace('{name}', (& $pack $browser.name)).Replace('{registered}', (& $pack $browser.registered)).Replace('{scope}', $browser.scope)
+	$task = "VeyonRemoteSettings-$([guid]::NewGuid().ToString('N'))"
+	try {
+		$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code)))"
+		$principal = New-ScheduledTaskPrincipal -UserId (Get-ActiveUser).Name -LogonType Interactive
+		Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Force | Out-Null
+		Start-ScheduledTask -TaskName $task
+		$timer = [Diagnostics.Stopwatch]::StartNew()
+		do { Start-Sleep -Milliseconds 500 } while ((Get-ScheduledTask -TaskName $task).State -eq 'Running' -and $timer.Elapsed.TotalSeconds -lt 60)
+	} finally {
+		Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+	}
+	if ((Get-BrowserProgId) -ne $browser.progId) {
+		throw 'Windows не приняла выбор: экран заблокирован, за компьютером мешали или «Параметры» закрыты ограничением'
+	}
+}
+
+Add-Setting defaults 'Браузер (у вошедшего пользователя)' 'def.browser' 'Браузер по умолчанию' 'choice' @{
+	check = { $null = Get-ActiveUser }
+	options = { $map = [ordered]@{}; foreach ($b in Get-Browsers) { $map[$b.name] = $b.name }; New-Options $map }
+	get = { $id = Get-BrowserProgId; $found = Get-Browsers | Where-Object { $_.progId -eq $id } | Select-Object -First 1; if ($found) { $found.name } else { Get-DefaultApp 'http' } }
+	set = { param($s, $v) Set-DefaultBrowser "$v" }
+}
 Add-Info defaults 'Сейчас открывается в (у вошедшего пользователя)' 'def.pdf' 'Документы PDF' { Get-DefaultApp '.pdf' }
 Add-Info defaults 'Сейчас открывается в (у вошедшего пользователя)' 'def.photo' 'Фото (.jpg)' { Get-DefaultApp '.jpg' }
 Add-Info defaults 'Сейчас открывается в (у вошедшего пользователя)' 'def.video' 'Видео (.mp4)' { Get-DefaultApp '.mp4' }
