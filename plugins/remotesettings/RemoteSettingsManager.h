@@ -27,6 +27,11 @@ public:
 		return computer->state() == ComputerControlInterface::State::Connected;
 	}
 
+	// этот раздел сейчас на экране: его чтение идёт впереди остальных
+	void focus(const QString& category)
+	{
+		m_focus = category;
+	}
 	// чтение одной категории
 	void query(const ComputerControlInterface::Pointer& computer, const QString& category);
 	// changes: [{id, value, key, title}]; batch объединяет одну операцию в журнале
@@ -81,7 +86,10 @@ private:
 	void runPostponed();
 	void addHistory(const Request& request, const QJsonObject& change, const QJsonObject& result);
 
+	int nextRequest() const;
+
 	const Feature::Uid m_featureUid;
+	QString m_focus;
 	VeyonMasterInterface& m_master;
 	QList<Request> m_waiting;
 	QHash<QUuid, Request> m_running;

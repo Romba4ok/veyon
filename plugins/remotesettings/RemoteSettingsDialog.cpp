@@ -58,6 +58,7 @@ const Category Categories[] = {
 	{"power", "Электропитание", Icon::Power, "сон монитор гибернация схема кнопка крышка usb процессор диск"},
 	{"system", "Система", Icon::Monitor, "имя компьютер windows процессор память видеокарта bios дата время часовой пояс язык регион разрешение масштаб уведомления"},
 	{"programs", "Программы", Icon::Window, "приложения удалить автозагрузка компоненты версия"},
+	{"defaults", "Приложения по умолчанию", Icon::Layers, "по умолчанию браузер pdf фото видео музыка открывать чем"},
 	{"network", "Сеть", Icon::Globe, "адаптер ip mac dns шлюз dhcp прокси wi-fi wake"},
 	{"accounts", "Учётные записи", Icon::Person, "пользователи группы сеансы пароль администратор"},
 	{"devices", "Устройства", Icon::Keyboard, "принтер usb монитор звук драйвер"},
@@ -420,6 +421,8 @@ RemoteSettingsDialog::RemoteSettingsDialog(RemoteSettingsManager& manager, Veyon
 	connect(m_apply, &QPushButton::clicked, this, [this]() { applyChanges(m_remember->isChecked()); });
 	connect(m_nav, &QListWidget::currentRowChanged, this, [this]() {
 		m_scroll->verticalScrollBar()->setValue(0);
+		// открытый раздел читается первым, даже если другие уже стоят в очереди
+		m_manager.focus(category());
 		load(category(), false);
 		render();
 	});

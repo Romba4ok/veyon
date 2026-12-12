@@ -408,6 +408,61 @@ Add-Info home 'Обзор' 'home.disk' 'Свободно на системном
 Add-Info home 'Обзор' 'home.scheme' 'Схема электропитания' { (Get-Schemes | Where-Object Active).Name }
 Add-Info home 'Обзор' 'home.reboot' 'Требуется перезагрузка' { if (Test-RebootPending) { 'да' } else { 'нет' } }
 
+# --- приложения по умолчанию ------------------------------------------------------------------------------
+
+# Только чтение: сменить выбор пользователя из программы Windows не даёт (защита UserChoice), а политика
+# сопоставлений действует лишь в домене. Менять — в окне Windows на самом ПК
+$PackageNames = @{ 'Microsoft.Windows.Photos' = 'Фотографии'; 'Microsoft.ZuneVideo' = 'Кино и ТВ'; 'Microsoft.ZuneMusic' = 'Музыка Groove / Медиаплеер' }
+
+function Get-DefaultApp([string]$type) {
+	$sid = (Get-ActiveUser).Sid
+	$key = if ($type.StartsWith('.')) { "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$type\UserChoice" }
+		else { "Software\Microsoft\Windows\Shell\Associations\UrlAssociations\$type\UserChoice" }
+	$id = Get-Reg "Registry::HKEY_USERS\$sid\$key" 'ProgId'
+	if (-not $id) { return 'не выбрано (Windows спросит при открытии)' }
+	foreach ($root in "Registry::HKEY_USERS\$($sid)_Classes", 'HKLM:\SOFTWARE\Classes') {
+		$app = "$root\$id\Application"
+		$model = Get-Reg $app 'AppUserModelID'
+		if ($model) {
+			$package = ($model -split '_')[0]
+			if ($PackageNames[$package]) { return $PackageNames[$package] }
+		}
+		$name = Get-Reg $app 'ApplicationName'
+		if ($name -and $name -notlike '@*') { return $name }
+		$command = Get-Reg "$root\$id\shell\open\command" '(default)'
+		if ($command -match '^\s*"([^"]+\.exe)"' -or $command -match '^\s*(\S+\.exe)') {
+			$file = [Environment]::ExpandEnvironmentVariables($Matches[1])
+			$title = (Get-Item -LiteralPath $file -ErrorAction SilentlyContinue).VersionInfo.FileDescription
+			return $(if ($title) { $title } else { Split-Path $file -Leaf })
+		}
+	}
+	# выбор остался, а самой программы уже нет: Windows при открытии спросит заново
+	"не найдена: $(($id -split '\.')[0])"
+}
+
+Add-Info defaults 'Сейчас открывается в (у вошедшего пользователя)' 'def.browser' 'Ссылки (браузер)' { Get-DefaultApp 'http' }
+Add-Info defaults 'Сейчас открывается в (у вошедшего пользователя)' 'def.pdf' 'Документы PDF' { Get-DefaultApp '.pdf' }
+Add-Info defaults 'Сейчас открывается в (у вошедшего пользователя)' 'def.photo' 'Фото (.jpg)' { Get-DefaultApp '.jpg' }
+Add-Info defaults 'Сейчас открывается в (у вошедшего пользователя)' 'def.video' 'Видео (.mp4)' { Get-DefaultApp '.mp4' }
+Add-Info defaults 'Сейчас открывается в (у вошедшего пользователя)' 'def.audio' 'Музыка (.mp3)' { Get-DefaultApp '.mp3' }
+Add-Setting defaults 'Выбор приложений' 'def.open' 'Открыть окно выбора на экране ученика' 'action' @{
+	check = { $null = Get-ActiveUser }
+	set = {
+		param($s, $v)
+		# из службы окно пользователю не показать — разовая задача от его имени
+		$task = "VeyonRemoteSettings-$([guid]::NewGuid().ToString('N'))"
+		try {
+			$action = New-ScheduledTaskAction -Execute 'explorer.exe' -Argument 'ms-settings:defaultapps'
+			$principal = New-ScheduledTaskPrincipal -UserId (Get-ActiveUser).Name -LogonType Interactive
+			Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Force | Out-Null
+			Start-ScheduledTask -TaskName $task
+			Start-Sleep -Seconds 2
+		} finally {
+			Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+		}
+	}
+}
+
 # --- система ----------------------------------------------------------------------------------------------
 
 Add-Setting system 'Компьютер' 'sys.name' 'Имя компьютера' 'text' @{

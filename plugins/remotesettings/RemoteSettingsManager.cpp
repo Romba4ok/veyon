@@ -16,6 +16,8 @@
 namespace
 {
 
+// отправка настроек идёт не больше чем на столько ПК разом: картинки обоев большие. Чтение не ограничено,
+// но каждому ПК — по одному запросу: он всё равно выполняет их по очереди
 constexpr int Parallel = 6;
 constexpr int HistoryLimit = 2000;
 
@@ -175,11 +177,63 @@ void RemoteSettingsManager::enqueue(Request request)
 
 
 
+// что отправить следующим: сначала изменения по порядку, затем открытый раздел, затем остальное.
+// Занятый компьютер ждёт, и чтение не обгоняет отправленное ему раньше изменение
+int RemoteSettingsManager::nextRequest() const
+{
+	const auto isApply = [](const Request& request) {
+		return request.body.value(QStringLiteral("op")).toString() == QStringLiteral("apply");
+	};
+
+	QList<ComputerControlInterface::Pointer> busy;
+	int applying = 0;
+	for (const auto& request : m_running)
+	{
+		busy.append(request.computer);
+		applying += isApply(request) ? 1 : 0;
+	}
+
+	for (int i = 0; i < m_waiting.size(); ++i)
+	{
+		const auto& request = m_waiting.at(i);
+		if (isApply(request))
+		{
+			if (applying < Parallel && busy.contains(request.computer) == false)
+			{
+				return i;
+			}
+			busy.append(request.computer);
+		}
+	}
+
+	int other = -1;
+	for (int i = 0; i < m_waiting.size(); ++i)
+	{
+		const auto& request = m_waiting.at(i);
+		if (isApply(request) || busy.contains(request.computer))
+		{
+			continue;
+		}
+		if (request.body.value(QStringLiteral("category")).toString() == m_focus)
+		{
+			return i;
+		}
+		if (other < 0)
+		{
+			other = i;
+		}
+	}
+
+	return other;
+}
+
+
+
 void RemoteSettingsManager::sendNext()
 {
-	while (m_waiting.isEmpty() == false && m_running.size() < Parallel)
+	for (int next = nextRequest(); next >= 0; next = nextRequest())
 	{
-		auto request = m_waiting.takeFirst();
+		auto request = m_waiting.takeAt(next);
 		if (isOnline(request.computer) == false)
 		{
 			complete(request, QStringLiteral("компьютер недоступен"), {});
