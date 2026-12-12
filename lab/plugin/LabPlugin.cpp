@@ -29,6 +29,7 @@
 #include "ManagementAccess.h"
 #include "PlatformPluginInterface.h"
 #include "Recorder.h"
+#include "TaskWindows.h"
 #include "VeyonMasterInterface.h"
 #include "VeyonServerInterface.h"
 #include "VeyonWorkerInterface.h"
@@ -549,48 +550,35 @@ void LabPlugin::stopRecording()
 
 
 
-// скрипт из ресурсов запускается в своём окне PowerShell со списком компьютеров
-static void runScript(QWidget* window, const QString& title, const QString& name, const QStringList& hosts,
-					  const QStringList& parameters)
+// копирует скрипт из ресурсов и список компьютеров во временные файлы и возвращает аргументы PowerShell;
+// пустой список — не получилось
+static QStringList scriptArguments(QWidget* window, const QString& title, const QString& name, const QStringList& hosts,
+								   const QStringList& parameters)
 {
 	const auto script = QDir::temp().filePath(QStringLiteral("veyon-lab-") + name);
-	const auto list = QDir::temp().filePath(QStringLiteral("veyon-lab-computers.txt"));
+	// свой файл на каждый запуск: второй запуск не должен подменить список первому
+	const auto list = QDir::temp().filePath(QStringLiteral("veyon-lab-computers-%1.txt")
+												.arg(QDateTime::currentMSecsSinceEpoch()));
 	QFile::remove(script);
 	QFile listFile(list);
-	if (QFile::copy(QStringLiteral(":/") + name, script) == false || listFile.open(QIODevice::WriteOnly) == false)
-	{
-		QMessageBox::critical(window, title, QStringLiteral("Не удалось записать временные файлы."));
-		return;
-	}
-	// копия из ресурсов только для чтения, без этого её не получится заменить в следующий раз
-	QFile::setPermissions(script, QFile::ReadOwner | QFile::WriteOwner);
 	// общий файл обоих сценариев: они берут его из своей папки
 	const auto trust = QDir::temp().filePath(QStringLiteral("lab-trust.ps1"));
 	QFile::remove(trust);
-	if (QFile::copy(QStringLiteral(":/lab-trust.ps1"), trust) == false)
+	if (QFile::copy(QStringLiteral(":/") + name, script) == false ||
+		QFile::copy(QStringLiteral(":/lab-trust.ps1"), trust) == false ||
+		listFile.open(QIODevice::WriteOnly) == false)
 	{
 		QMessageBox::critical(window, title, QStringLiteral("Не удалось записать временные файлы."));
-		return;
+		return {};
 	}
+	// копии из ресурсов только для чтения, без этого их не получится заменить в следующий раз
+	QFile::setPermissions(script, QFile::ReadOwner | QFile::WriteOwner);
 	QFile::setPermissions(trust, QFile::ReadOwner | QFile::WriteOwner);
 	listFile.write(hosts.join(QLatin1Char('\n')).toUtf8());
 	listFile.close();
 
-	QProcess process;
-	process.setProgram(QStringLiteral("powershell.exe"));
-	process.setArguments(QStringList{QStringLiteral("-NoProfile"), QStringLiteral("-NoExit"), QStringLiteral("-ExecutionPolicy"),
-									 QStringLiteral("Bypass"), QStringLiteral("-File"), script,
-									 QStringLiteral("-ComputersFile"), list} + parameters);
-#ifdef Q_OS_WIN
-	// из оконной программы Qt запускает консольные без окна — тогда не видно ни хода работы, ни ошибок
-	process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* arguments) {
-		arguments->flags = (arguments->flags & ~DWORD(CREATE_NO_WINDOW)) | CREATE_NEW_CONSOLE;
-	});
-#endif
-	if (process.startDetached() == false)
-	{
-		QMessageBox::critical(window, title, QStringLiteral("Не удалось запустить PowerShell."));
-	}
+	return QStringList{QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"),
+					   QStringLiteral("-File"), script, QStringLiteral("-ComputersFile"), list} + parameters;
 }
 
 
@@ -618,7 +606,7 @@ void LabPlugin::console(VeyonMasterInterface& master, const ComputerControlInter
 	as->addItem(QStringLiteral("От имени администратора"), QStringLiteral("admin"));
 	as->addItem(QStringLiteral("От имени вошедшего пользователя"), QStringLiteral("user"));
 	dialog.body()->addWidget(as);
-	auto hint = new QLabel(QStringLiteral("Команды вводятся в окне PowerShell и выполняются сразу на всех выбранных ПК. "
+	auto hint = new QLabel(QStringLiteral("Откроется окно командной строки: команды выполняются сразу на всех выбранных ПК. "
 										  "Нужен пароль админа из «Настроек»."));
 	hint->setWordWrap(true);
 	hint->setProperty("kind", QStringLiteral("muted"));
@@ -629,8 +617,21 @@ void LabPlugin::console(VeyonMasterInterface& master, const ComputerControlInter
 	}
 	const auto window = master.mainWindow();
 	const auto parameters = QStringList{QStringLiteral("-As"), as->currentData().toString()};
-	allowManagement(computers, [window, title, hosts, parameters]() {
-		runScript(window, title, QStringLiteral("console.ps1"), hosts, parameters);
+	const auto subtitle = QStringLiteral("%1 · %2").arg(as->currentText(), CommandDialog::targetText(computers, false));
+	allowManagement(computers, [window, title, subtitle, hosts, parameters]() {
+		const auto arguments = scriptArguments(window, title, QStringLiteral("console.ps1"), hosts,
+											   parameters);
+		if (arguments.isEmpty())
+		{
+			return;
+		}
+		auto console = new ConsoleWindow(title, subtitle, window);
+		console->show();
+		if (console->start(arguments) == false)
+		{
+			console->deleteLater();
+			QMessageBox::critical(window, title, QStringLiteral("Не удалось запустить PowerShell."));
+		}
 	});
 }
 
@@ -642,9 +643,11 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 	const auto window = master.mainWindow();
 
 	QStringList hosts;
+	QStringList names;
 	for (const auto& computer : computers)
 	{
 		hosts.append(computer->computer().hostName());
+		names.append(computer->computerName());
 	}
 	if (hosts.isEmpty())
 	{
@@ -714,8 +717,8 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 		}
 	}
 	auto hint = new QLabel(updateVeyon ? QStringLiteral("Обновится только там, где Veyon уже стоит; приложение преподавателя появится "
-														"только там, где оно было. Ход покажет окно PowerShell.")
-										: QStringLiteral("Ход установки покажет окно PowerShell."));
+														"только там, где оно было. Ход покажет отдельное окно.")
+										: QStringLiteral("Ход установки покажет отдельное окно."));
 	hint->setWordWrap(true);
 	hint->setProperty("kind", QStringLiteral("muted"));
 	dialog.body()->addWidget(hint);
@@ -747,7 +750,23 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 		}
 	}
 
-	allowManagement(computers, [window, title, hosts, command]() {
-		runScript(window, title, QStringLiteral("install.ps1"), hosts, command);
+	allowManagement(computers, [window, title, hosts, names, command]() {
+		const auto status = QDir::temp().filePath(QStringLiteral("veyon-lab-status-%1.tsv")
+													  .arg(QDateTime::currentMSecsSinceEpoch()));
+		const auto arguments = scriptArguments(window, title, QStringLiteral("install.ps1"), hosts,
+											   command + QStringList{QStringLiteral("-StatusFile"),
+																	 QDir::toNativeSeparators(status)});
+		if (arguments.isEmpty())
+		{
+			return;
+		}
+		auto progress = new InstallWindow(title, hosts, names, window);
+		if (progress->start(arguments, status) == false)
+		{
+			delete progress;
+			QMessageBox::critical(window, title, QStringLiteral("Не удалось запустить PowerShell."));
+			return;
+		}
+		progress->show();
 	});
 }

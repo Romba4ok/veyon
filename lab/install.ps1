@@ -12,9 +12,18 @@ param(
 	# версия Veyon, под которую собран lab.dll; на любой другой он роняет службу
 	[string]$PluginVersion,
 	# пароль зашифрован DPAPI: прочитать может только тот же пользователь на этом же ПК
-	[string]$CredentialFile = "$env:APPDATA\lab-admin.xml"
+	[string]$CredentialFile = "$env:APPDATA\lab-admin.xml",
+	# окно программы читает отсюда ход: строки «компьютер <таб> состояние <таб> текст»
+	[string]$StatusFile
 )
 $ErrorActionPreference = 'Stop'
+
+function Report([string]$computer, [string]$state, [string]$text) {
+	if ($StatusFile) {
+		[IO.File]::AppendAllText($StatusFile, "$computer`t$state`t$($text -replace '\s+', ' ')`r`n", (New-Object Text.UTF8Encoding $false))
+	}
+}
+trap { Report '*' 'error' $_.Exception.Message; break }
 
 if (-not $Installer) {
 	Add-Type -AssemblyName System.Windows.Forms
@@ -38,7 +47,7 @@ $credential = if (Test-Path -LiteralPath $CredentialFile) { Import-Clixml -Liter
 # после «Отмены» в окне пароля нельзя ничего запоминать: иначе пароль больше не спросят
 if ($credential -isnot [pscredential]) {
 	$credential = Get-Credential -Message 'Пароль не сохранён в «Настройках» Veyon. Админ на ученических ПК: имя (без «.\») и пароль'
-	if (-not $credential) { Write-Host 'Пароль не введён, установка отменена.'; return }
+	if (-not $credential) { Report '*' 'error' 'Пароль не введён, установка отменена.'; Write-Host 'Пароль не введён, установка отменена.'; return }
 	$credential | Export-Clixml -LiteralPath $CredentialFile
 }
 
@@ -50,6 +59,7 @@ if ($Record) {
 	# именно WaitForExit: -Wait ждал бы и программу, запущенную из последнего окна установки
 	$setup.WaitForExit()
 	if ($setup.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $answers)) {
+		Report '*' 'error' "Установка на этом компьютере не завершена (код $($setup.ExitCode)), на остальные ничего не отправлено."
 		Write-Host "Установка на этом компьютере не завершена (код $($setup.ExitCode)), на остальные ничего не отправлено."
 		return
 	}
@@ -76,6 +86,7 @@ $install = {
 
 	$session = $null
 	try {
+		$settings.Stages[$computer] = 'Подключаюсь…'
 		$session = New-AdminSession $computer $credential
 		$veyon = if ($UpdateVeyon) {
 			Invoke-Command -Session $session {
@@ -90,6 +101,7 @@ $install = {
 		# своя новая папка: пользователь ПК не сможет подменить файл перед запуском от админа
 		$dir = Invoke-Command -Session $session { (New-Item -ItemType Directory -Path "$env:ProgramFiles\lab-install-$([guid]::NewGuid())").FullName }
 		try {
+			$settings.Stages[$computer] = 'Копирую установщик…'
 			Copy-Item -LiteralPath $file.FullName -Destination $dir -ToSession $session
 			$run = $Arguments
 			# официальному установщику Veyon: приложение преподавателя — только там, где уже есть
@@ -101,6 +113,7 @@ $install = {
 				Copy-Item -LiteralPath $answers -Destination "$dir\answers.inf" -ToSession $session
 				$run = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOADINF=`"$dir\answers.inf`""
 			}
+			$settings.Stages[$computer] = 'Устанавливаю…'
 			$code = Invoke-Command -Session $session -ArgumentList "$dir\$($file.Name)", $run, $appDir {
 				param($path, $arguments, $appDir)
 				# Inno в тихом режиме отменяет установку поверх, если старый файл «только для чтения»
@@ -151,7 +164,10 @@ $settings = @{
 	File = $file; Arguments = $Arguments; Record = [bool]$Record; Answers = $answers; AppDir = $appDir
 	Plugins = $plugins; PluginVersion = $PluginVersion; UpdateVeyon = [bool]$UpdateVeyon
 	Credential = $credential; Folder = $PSScriptRoot
+	# этапы пишут потоки, а в файл их переносит только этот
+	Stages = [hashtable]::Synchronized(@{})
 }
+$shown = @{}
 $pool = [runspacefactory]::CreateRunspacePool(1, $atOnce)
 $pool.Open()
 $jobs = @(foreach ($computer in $computers) {
@@ -165,15 +181,22 @@ $started = Get-Date
 $done = 0
 while ($done -lt $jobs.Count) {
 	Start-Sleep -Milliseconds 500
+	foreach ($job in $jobs | Where-Object { $null -eq $_.Status }) {
+		$stage = $settings.Stages[$job.Computer]
+		if ($stage -and $shown[$job.Computer] -ne $stage) { $shown[$job.Computer] = $stage; Report $job.Computer 'run' $stage }
+	}
 	foreach ($job in @($jobs | Where-Object { $null -eq $_.Status -and $_.Handle.IsCompleted })) {
 		try { $job.Status = "$($job.Shell.EndInvoke($job.Handle) | Select-Object -Last 1)" }
 		catch { $job.Status = "ОШИБКА: $($_.Exception.Message)" }
 		$job.Shell.Dispose()
 		$done++
+		$state = if ($job.Status -like 'OK*') { 'ok' } elseif ($job.Status -like 'Пропущено*') { 'skip' } else { 'error' }
+		Report $job.Computer $state $job.Status
 		Write-Host "[$done из $($jobs.Count)] $($job.Computer): $($job.Status)"
 	}
 }
 $pool.Close()
+Report '*' 'end'
 Write-Host "Заняло: $([math]::Round(((Get-Date) - $started).TotalMinutes, 1)) мин."
 $results = $jobs | Select-Object Computer, Status
 

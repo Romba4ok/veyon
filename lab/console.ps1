@@ -6,9 +6,28 @@ param(
 	[ValidateSet('admin', 'user')][string]$As = 'admin',
 	# пароль зашифрован DPAPI: прочитать может только тот же пользователь на этом же ПК
 	[string]$CredentialFile = "$env:APPDATA\lab-admin.xml",
-	[int]$TimeoutSeconds = 300
+	[int]$TimeoutSeconds = 300,
+	# окно программы: команда (base64) появляется в CommandFile, ответы уходят строками «@base64(json)»
+	[string]$CommandFile,
+	# закрылась программа — незачем ждать команды
+	[int]$ParentId
 )
 $ErrorActionPreference = 'Stop'
+$Gui = [bool]$CommandFile
+if ($Gui) { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false }
+
+function Send-Window([hashtable]$message) {
+	[Console]::Out.WriteLine('@' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($message | ConvertTo-Json -Compress))))
+	[Console]::Out.Flush()
+}
+
+# один ответ компьютера — в окно программы или в консоль
+function Show-Answer([string]$computer, [string]$text, [bool]$failed) {
+	if ($Gui) { Send-Window @{ pc = $computer; text = $text; error = $failed }; return }
+	if ($computer -ne '*') { Write-Host "--- $computer" -ForegroundColor $(if ($failed) { 'Red' } else { 'Yellow' }) }
+	if ($text) { if ($failed) { Write-Host $text -ForegroundColor Red } else { Write-Host $text } }
+}
+trap { Show-Answer '*' $_.Exception.Message $true; break }
 
 $computers = @(Get-Content -LiteralPath $ComputersFile -Encoding UTF8 | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notlike '#*' })
 if (-not $computers) { throw "Впишите имена компьютеров в $ComputersFile" }
@@ -82,24 +101,35 @@ $remote = {
 }
 
 $who = if ($As -eq 'admin') { 'АДМИНИСТРАТОР' } else { 'вошедший пользователь' }
-$Host.UI.RawUI.WindowTitle = "Командная строка — $who — компьютеров: $($computers.Count)"
-Write-Host "Компьютеры: $($computers -join ', ')"
-Write-Host "Команды выполняются сразу на всех, от имени: $who."
-Write-Host 'Это обычные команды cmd. Команды, которые ждут ответа, ответа не получат. «выход» — закрыть.'
+if (-not $Gui) { $Host.UI.RawUI.WindowTitle = "Командная строка — $who — компьютеров: $($computers.Count)" }
+Show-Answer '*' "Компьютеры: $($computers -join ', ')" $false
+Show-Answer '*' 'Это обычные команды cmd. Команды, которые ждут ответа, ответа не получат.' $false
 
 $sessions = @{}   # имя из списка → сеанс
 $directories = @{}
+$status = "Готово к команде · компьютеров: $($computers.Count)"
 try {
 	while ($true) {
-		Write-Host ''
-		$line = Read-Host $(if ($As -eq 'admin') { 'админ' } else { 'пользователь' })
+		if ($Gui) {
+			Send-Window @{ ready = $status }
+			while (-not (Test-Path -LiteralPath $CommandFile) -and (-not $ParentId -or (Get-Process -Id $ParentId -ErrorAction SilentlyContinue))) {
+				Start-Sleep -Milliseconds 300
+			}
+			if (-not (Test-Path -LiteralPath $CommandFile)) { break }
+			$line = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((Get-Content -LiteralPath $CommandFile -Raw).Trim()))
+			# в команде может оказаться пароль — на диске она не остаётся
+			Remove-Item -LiteralPath $CommandFile -Force
+		} else {
+			Write-Host ''
+			$line = Read-Host $(if ($As -eq 'admin') { 'админ' } else { 'пользователь' })
+		}
 		if (-not $line) { continue }
 		if ($line.Trim() -in 'exit', 'выход') { break }
 
 		foreach ($computer in $computers) {
 			if ($sessions[$computer] -and $sessions[$computer].State -eq 'Opened') { continue }
 			try { $sessions[$computer] = New-AdminSession $computer $credential }
-			catch { $sessions.Remove($computer); Write-Host "--- $computer`n$($_.Exception.Message)" -ForegroundColor Red }
+			catch { $sessions.Remove($computer); Show-Answer $computer $_.Exception.Message $true }
 		}
 		if (-not $sessions.Count) { continue }
 
@@ -108,13 +138,12 @@ try {
 		$answers = @(Invoke-Command -Session @($sessions.Values) -ScriptBlock $remote -ArgumentList $line, $As, $directories, $TimeoutSeconds `
 			-ErrorAction SilentlyContinue -ErrorVariable failed)
 		foreach ($answer in $answers | Sort-Object Name) {
-			Write-Host "--- $($answer.Name)" -ForegroundColor Yellow
-			if ($answer.Text) { Write-Host $answer.Text.TrimEnd() }
-			if ($answer.Late) { Write-Host "не уложилась в $TimeoutSeconds с и остановлена" -ForegroundColor Red }
+			Show-Answer $answer.Name "$($answer.Text)".TrimEnd() $false
+			if ($answer.Late) { Show-Answer '*' "не уложилась в $TimeoutSeconds с и остановлена" $true }
 			$directories[$answer.Name] = $answer.Directory
 		}
 		foreach ($problem in $failed) {
-			Write-Host "--- $($problem.OriginInfo.PSComputerName)`n$($problem.Exception.Message)" -ForegroundColor Red
+			Show-Answer "$($problem.OriginInfo.PSComputerName)" $problem.Exception.Message $true
 		}
 	}
 } finally {
