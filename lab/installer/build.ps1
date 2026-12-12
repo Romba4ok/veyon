@@ -65,5 +65,7 @@ try {
 		$length = [BitConverter]::GetBytes([long](Get-Item "$work\payload.zip").Length)
 		$out.Write($length, 0, 8)
 	} finally { $out.Dispose() }
+	# тот же файл для ПК преподавателя и админа: по имени ставит приложение преподавателя и там, где его не было
+	Copy-Item -LiteralPath $output -Destination (Join-Path $dist "veyon-lab-$version-teacher-setup.exe") -Force
 	Get-Item -LiteralPath $output | Format-List Name, Length, LastWriteTime
 } finally { Pop-Location }

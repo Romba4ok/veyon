@@ -75,6 +75,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		else if (argument == L"/MASTER") options += L" -Master";
 	}
 
+	// копия «…-teacher-setup.exe» при двойном щелчке ставит и приложение преподавателя; с ключами имя не в счёт,
+	// чтобы «Обновить Veyon» не раздал его ученикам, если выбрать этот файл
+	wchar_t self[32768];
+	GetModuleFileNameW(nullptr, self, 32768);
+	if (count == 1 && fs::path(self).filename().wstring().find(L"teacher") != std::wstring::npos) options += L" -Master";
+
 	wchar_t programs[MAX_PATH], system[MAX_PATH];
 	GetEnvironmentVariableW(L"ProgramFiles", programs, MAX_PATH);
 	GetSystemDirectoryW(system, MAX_PATH);
