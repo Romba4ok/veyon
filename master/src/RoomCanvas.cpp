@@ -14,8 +14,13 @@
 
 static constexpr double GridStep = 25;
 // размеры места в редакторе (координаты кабинета)
-static constexpr double SeatWidth = 130;
-static constexpr double SeatHeight = 70;
+static constexpr double SeatWidth = 108;
+static constexpr double SeatHeight = 58;
+// повёрнутое на бок место: уже имя в нём не помещается
+static constexpr double TurnedWidth = 92;
+// во сколько раз кабинет можно растянуть по одной оси относительно другой
+static constexpr double Stretch = 1.7;
+static constexpr double CardGap = 8;
 static constexpr double DoorWidth = 90;
 
 
@@ -56,12 +61,12 @@ void RoomCanvas::zoom(double factor)
 
 QRectF RoomCanvas::selectedRect() const
 {
-	const auto all = seats();
-	if (all.contains(m_computer) == false)
+	if (m_editable == false)
 	{
-		return {};
+		return cards().value(m_computer);
 	}
-	return itemRect(all[m_computer].position, cardWidth(all)).adjusted(0, -30, 0, 0);
+	const auto all = seats();
+	return all.contains(m_computer) ? itemRect(all[m_computer].position) : QRectF();
 }
 
 
@@ -162,30 +167,44 @@ void RoomCanvas::placeComputer(QUuid computer, QPointF roomPoint)
 
 
 
+QSizeF RoomCanvas::axisScale() const
+{
+	const auto x = (width() - 24) / FloorPlan::RoomWidth;
+	const auto y = (height() - 24) / FloorPlan::RoomHeight;
+	return {m_zoom * std::min(x, y * Stretch), m_zoom * std::min(y, x * Stretch)};
+}
+
+
+
 double RoomCanvas::scale() const
 {
-	return m_zoom * std::min((width() - 24) / FloorPlan::RoomWidth, (height() - 24) / FloorPlan::RoomHeight);
+	const auto axis = axisScale();
+	return std::min(axis.width(), axis.height());
 }
 
 
 
 QPointF RoomCanvas::origin() const
 {
-	return {(width() - FloorPlan::RoomWidth * scale()) / 2, (height() - FloorPlan::RoomHeight * scale()) / 2};
+	const auto axis = axisScale();
+	return {(width() - FloorPlan::RoomWidth * axis.width()) / 2, (height() - FloorPlan::RoomHeight * axis.height()) / 2};
 }
 
 
 
 QPointF RoomCanvas::toWidget(QPointF roomPoint) const
 {
-	return origin() + roomPoint * scale();
+	const auto axis = axisScale();
+	return origin() + QPointF(roomPoint.x() * axis.width(), roomPoint.y() * axis.height());
 }
 
 
 
 QPointF RoomCanvas::toRoom(QPointF widgetPoint) const
 {
-	return (widgetPoint - origin()) / scale();
+	const auto axis = axisScale();
+	const auto point = widgetPoint - origin();
+	return {point.x() / axis.width(), point.y() / axis.height()};
 }
 
 
@@ -221,31 +240,94 @@ QHash<QUuid, Seat> RoomCanvas::seats() const
 
 
 
-double RoomCanvas::cardWidth(const QHash<QUuid, Seat>& seats) const
+QRectF RoomCanvas::itemRect(QPointF roomPoint) const
 {
-	// крупные карточки, пока соседи не начинают перекрываться
-	double width = 175;
-	for (auto a = seats.constBegin(); a != seats.constEnd(); ++a)
-	{
-		for (auto b = seats.constBegin(); b != seats.constEnd(); ++b)
-		{
-			if (a.key() != b.key())
-			{
-				const auto dx = std::abs(a->position.x() - b->position.x());
-				const auto dy = std::abs(a->position.y() - b->position.y());
-				width = std::min(width, std::max(dx - 8, (dy - 40) / 0.78));
-			}
-		}
-	}
-	return std::max(width, 80.0);
+	const auto size = QSizeF(SeatWidth, SeatHeight) * scale();
+	return {toWidget(roomPoint) - QPointF(size.width(), size.height()) / 2, size};
 }
 
 
 
-QRectF RoomCanvas::itemRect(QPointF roomPoint, double card) const
+const QHash<QUuid, QRectF>& RoomCanvas::cards() const
 {
-	const auto size = m_editable ? QSizeF(SeatWidth, SeatHeight) : QSizeF(card, card * 0.78);
-	return {toWidget(roomPoint) - QPointF(size.width(), size.height()) * scale() / 2, size * scale()};
+	const auto all = seats();
+
+	// порядок от расположения, а не от хеша: картинка одна и та же при каждом запуске
+	auto order = all.keys();
+	std::sort(order.begin(), order.end(), [&all](const QUuid& a, const QUuid& b) {
+		const auto first = all[a].position, second = all[b].position;
+		return first.y() != second.y() ? first.y() < second.y() :
+			   first.x() != second.x() ? first.x() < second.x() : a < b;
+	});
+
+	auto key = QStringLiteral("%1x%2x%3").arg(width()).arg(height()).arg(m_zoom);
+	for (const auto& uid : std::as_const(order))
+	{
+		key += QStringLiteral(";%1,%2,%3").arg(uid.toString()).arg(all[uid].position.x()).arg(all[uid].position.y());
+	}
+	if (key == m_cardsKey)
+	{
+		return m_cards;
+	}
+	m_cardsKey = key;
+	m_cards.clear();
+
+	const auto area = QRectF(toWidget({0, 0}), toWidget({FloorPlan::RoomWidth, FloorPlan::RoomHeight})).adjusted(10, 10, -10, -10);
+	QList<QPointF> centres;
+	QSizeF card;
+	for (auto width = std::min(300.0 * m_zoom, area.width() / 2); ; width *= 0.96)
+	{
+		// снимок 16:9 и строка с именем под ним
+		card = QSizeF(width, (width - 10) * 9 / 16 + (width < 120 ? 23 : 29));
+		const auto clamp = [&](QPointF point) {
+			return QPointF(qBound(area.left() + card.width() / 2, point.x(), std::max(area.left() + card.width() / 2, area.right() - card.width() / 2)),
+						   qBound(area.top() + card.height() / 2, point.y(), std::max(area.top() + card.height() / 2, area.bottom() - card.height() / 2)));
+		};
+
+		centres.clear();
+		for (const auto& uid : std::as_const(order))
+		{
+			centres.append(clamp(toWidget(all[uid].position)));
+		}
+
+		// раздвигаем пересекающиеся карточки по той оси, где наложение меньше: ряды и колонки остаются на местах
+		bool overlap = true;
+		for (int pass = 0; pass < 200 && overlap; ++pass)
+		{
+			overlap = false;
+			for (int i = 0; i < centres.size(); ++i)
+			{
+				for (int j = i + 1; j < centres.size(); ++j)
+				{
+					const auto delta = centres[j] - centres[i];
+					const auto x = card.width() + CardGap - std::abs(delta.x());
+					const auto y = card.height() + CardGap - std::abs(delta.y());
+					if (x <= 0.5 || y <= 0.5)
+					{
+						continue;
+					}
+					overlap = true;
+					const QPointF push = x / card.width() < y / card.height() ? QPointF((delta.x() < 0 ? -x : x) / 2, 0)
+																			   : QPointF(0, (delta.y() < 0 ? -y : y) / 2);
+					centres[i] = clamp(centres[i] - push);
+					centres[j] = clamp(centres[j] + push);
+				}
+			}
+		}
+
+		// мельче некуда: при сотне ПК в одном кабинете карточки всё же наложатся
+		if (overlap == false || width < 70)
+		{
+			break;
+		}
+	}
+
+	for (int i = 0; i < order.size(); ++i)
+	{
+		m_cards.insert(order[i], {centres[i] - QPointF(card.width(), card.height()) / 2, card});
+	}
+
+	return m_cards;
 }
 
 
@@ -264,11 +346,25 @@ QPointF RoomCanvas::placementPoint(QPointF point) const
 
 QUuid RoomCanvas::computerAt(QPointF widgetPoint) const
 {
-	const auto all = seats();
-	const auto card = cardWidth(all);
+	if (m_editable)
+	{
+		const auto all = seats();
+		for (auto it = all.constBegin(); it != all.constEnd(); ++it)
+		{
+			const auto turned = it->rotation % 180 != 0;
+			const auto size = (turned ? QSizeF(TurnedWidth, SeatWidth * 0.8) : QSizeF(SeatWidth, SeatHeight)) * scale();
+			if (QRectF(toWidget(it->position) - QPointF(size.width(), size.height()) / 2, size).contains(widgetPoint))
+			{
+				return it.key();
+			}
+		}
+		return {};
+	}
+
+	const auto& all = cards();
 	for (auto it = all.constBegin(); it != all.constEnd(); ++it)
 	{
-		if (itemRect(it->position, card).contains(widgetPoint))
+		if (it->contains(widgetPoint))
 		{
 			return it.key();
 		}
@@ -284,7 +380,7 @@ int RoomCanvas::deskAt(QPointF widgetPoint) const
 	{
 		for (int i = int(m_layout->desks.size()) - 1; i >= 0; --i)
 		{
-			if (itemRect(m_layout->desks[i].position, SeatWidth).contains(widgetPoint))
+			if (itemRect(m_layout->desks[i].position).contains(widgetPoint))
 			{
 				return i;
 			}
@@ -374,28 +470,30 @@ void RoomCanvas::paintThumbnail(QPainter& p, const Computer& computer, const QRe
 	const auto uid = computer.networkObjectUid();
 	const auto online = m_data.state(uid) == ComputerControlInterface::State::Connected;
 
-	// имя с точкой статуса над карточкой
-	auto font = MapTheme::headingFont(this->font(), qBound(11, int(card.width() / 10), 18));
+	const auto lift = MapTheme::ease(m_lift[uid], uid == m_hover && selected == false, this);
+	const auto body = card.translated(0, -3 * lift);
+	MapTheme::paintShadow(p, body, 14, 1 + lift);
+	p.setPen(QPen(selected ? MapTheme::Primary : lift > 0 ? MapTheme::BorderStrong : MapTheme::Border, selected ? 2.5 : 1));
+	p.setBrush(selected ? MapTheme::SelectedBackground : MapTheme::Surface);
+	p.drawRoundedRect(body, 14, 14);
+
+	const auto small = body.width() < 120;
+	const auto screen = body.adjusted(5, 5, -5, small ? -18 : -24);
+
+	// имя с точкой статуса под снимком
+	auto font = MapTheme::headingFont(this->font(), qBound(11, int(body.width() / 12), 15));
 	p.setFont(font);
-	const auto name = p.fontMetrics().elidedText(computer.displayName(), Qt::ElideRight, int(card.width()));
+	const QRectF caption(body.left() + 4, screen.bottom() + 1, body.width() - 8, body.bottom() - screen.bottom() - 3);
+	const auto name = p.fontMetrics().elidedText(computer.displayName(), Qt::ElideRight, int(caption.width()) - 16);
 	const auto textWidth = p.fontMetrics().horizontalAdvance(name);
-	const QRectF label(card.center().x() - textWidth / 2.0 + 8, card.top() - font.pixelSize() - 12, textWidth, font.pixelSize() + 6);
+	const QRectF label(caption.center().x() - textWidth / 2.0 + 7, caption.top(), textWidth + 1, caption.height());
 	p.setPen(MapTheme::TextPrimary);
 	p.drawText(label, Qt::AlignCenter, name);
 	p.setPen(Qt::NoPen);
 	const auto colors = MapTheme::status(MapData::stateKind(m_data.state(uid)));
 	p.setBrush(colors.dot);
-	p.drawEllipse(QPointF(label.left() - 10, label.center().y()), 5, 5);
+	p.drawEllipse(QPointF(label.left() - 9, label.center().y()), 4, 4);
 
-	const auto lift = MapTheme::ease(m_lift[uid], uid == m_hover && selected == false, this);
-	const auto body = card.translated(0, -3 * lift);
-	MapTheme::paintShadow(p, body, 16, 1 + lift);
-	p.setPen(QPen(selected ? MapTheme::Primary : lift > 0 ? MapTheme::BorderStrong : MapTheme::Border, selected ? 1.5 : 1));
-	p.setBrush(selected ? MapTheme::SelectedBackground : MapTheme::Surface);
-	p.drawRoundedRect(body, 16, 16);
-
-	const auto inset = std::max(6.0, body.width() * 0.045);
-	const auto screen = body.adjusted(inset, inset, -inset, -inset);
 	const auto image = online ? m_data.thumbnail(uid) : QImage{};
 	if (image.isNull() == false)
 	{
@@ -403,7 +501,7 @@ void RoomCanvas::paintThumbnail(QPainter& p, const Computer& computer, const QRe
 		const auto size = QSizeF(image.size()).scaled(screen.size(), Qt::KeepAspectRatio);
 		const QRectF picture(screen.center() - QPointF(size.width() / 2, size.height() / 2), size);
 		QPainterPath clip;
-		clip.addRoundedRect(picture, 10, 10);
+		clip.addRoundedRect(picture, 9, 9);
 		p.save();
 		p.setClipPath(clip);
 		p.drawImage(picture, image);
@@ -412,7 +510,7 @@ void RoomCanvas::paintThumbnail(QPainter& p, const Computer& computer, const QRe
 	}
 	p.setPen(Qt::NoPen);
 	p.setBrush(MapTheme::Neutral);
-	p.drawRoundedRect(screen, 10, 10);
+	p.drawRoundedRect(screen, 9, 9);
 
 	const auto iconSize = screen.height() * 0.38;
 	MapTheme::paintIcon(p, MapTheme::Icon::Monitor,
@@ -434,18 +532,19 @@ void RoomCanvas::paintSeat(QPainter& p, const QString& name, bool online, const 
 	p.save();
 	p.translate(toWidget(seat.position));
 
+	// при повороте на 90° стол «стоит» вертикально, подпись остаётся горизонтальной
+	const auto turned = seat.rotation % 180 != 0;
+	const QSizeF size(turned ? TurnedWidth * s : SeatWidth * s, turned ? SeatWidth * s * 0.8 : SeatHeight * s);
+	const QRectF box(-size.width() / 2, -size.height() / 2, size.width(), size.height());
+
 	// стул показывает, с какой стороны сидят
 	p.save();
 	p.rotate(seat.rotation);
 	p.setPen(QPen(MapTheme::Offline, 1.5));
 	p.setBrush(MapTheme::Surface);
-	p.drawRoundedRect(QRectF(-28 * s, (SeatHeight / 2 + 5) * s, 56 * s, 18 * s), 8 * s, 8 * s);
+	const auto edge = (turned ? size.width() : size.height()) / 2;
+	p.drawRoundedRect(QRectF(-22 * s, edge + 3 * s, 44 * s, 13 * s), 6 * s, 6 * s);
 	p.restore();
-
-	// при повороте на 90° стол «стоит» вертикально, подпись остаётся горизонтальной
-	const auto turned = seat.rotation % 180 != 0;
-	const QSizeF size(turned ? SeatHeight * s : SeatWidth * s, turned ? SeatWidth * s * 0.8 : SeatHeight * s);
-	const QRectF box(-size.width() / 2, -size.height() / 2, size.width(), size.height());
 
 	const auto empty = name.isEmpty();
 	if (empty)
@@ -462,7 +561,7 @@ void RoomCanvas::paintSeat(QPainter& p, const QString& name, bool online, const 
 
 	auto font = this->font();
 	font.setBold(empty == false);
-	font.setPixelSize(qBound(9, int(17 * s), 18));
+	font.setPixelSize(qBound(10, int((turned ? 13.5 : 14.5) * s), 17));
 	p.setFont(font);
 	p.setPen(MapTheme::TextPrimary);
 
@@ -472,10 +571,10 @@ void RoomCanvas::paintSeat(QPainter& p, const QString& name, bool online, const 
 	}
 	else
 	{
-		const auto iconSize = 22 * s;
+		const auto iconSize = 17 * s;
 		auto text = box.adjusted(3, 3, -3, -3);
 		const QRectF icon = turned ? QRectF(-iconSize / 2, box.top() + 6, iconSize, iconSize)
-								   : QRectF(box.left() + 8 * s, -iconSize / 2, iconSize, iconSize);
+								   : QRectF(box.left() + 5 * s, -iconSize / 2, iconSize, iconSize);
 		turned ? text.setTop(icon.bottom()) : text.setLeft(icon.right() + 2);
 		MapTheme::paintIcon(p, online ? MapTheme::Icon::Monitor : MapTheme::Icon::MonitorOff, icon,
 							online ? MapTheme::Success : MapTheme::Offline);
@@ -525,7 +624,7 @@ void RoomCanvas::paintEvent(QPaintEvent*)
 		}
 	}
 
-	const auto card = cardWidth(all);
+	const auto placed = m_editable ? QHash<QUuid, QRectF>{} : cards();
 	for (const auto& computer : std::as_const(m_computers))
 	{
 		const auto uid = computer.networkObjectUid();
@@ -541,7 +640,7 @@ void RoomCanvas::paintEvent(QPaintEvent*)
 		}
 		else
 		{
-			paintThumbnail(p, computer, itemRect(all[uid].position, card), uid == m_computer);
+			paintThumbnail(p, computer, placed.value(uid), uid == m_computer);
 		}
 	}
 }

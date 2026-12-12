@@ -73,11 +73,14 @@ protected:
 	void dropEvent(QDropEvent* event) override;
 
 private:
+	// кабинет растянут по всему виджету, поэтому масштабы по осям разные; предметы берут меньший
+	QSizeF axisScale() const;
 	double scale() const;
 	QPointF origin() const;
+	// карточки кабинета в координатах виджета: самые крупные, при которых не перекрываются
+	const QHash<QUuid, QRectF>& cards() const;
 	QHash<QUuid, Seat> seats() const;
-	double cardWidth(const QHash<QUuid, Seat>& seats) const;
-	QRectF itemRect(QPointF roomPoint, double card) const;
+	QRectF itemRect(QPointF roomPoint) const;
 	QPointF placementPoint(QPointF roomPoint) const;
 	QUuid computerAt(QPointF widgetPoint) const;
 	int deskAt(QPointF widgetPoint) const;
@@ -101,4 +104,6 @@ private:
 	QPointF m_dragOffset;
 	QUuid m_hover;
 	QHash<QUuid, double> m_lift;
+	mutable QHash<QUuid, QRectF> m_cards;
+	mutable QString m_cardsKey;
 };
