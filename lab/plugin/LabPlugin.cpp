@@ -371,7 +371,7 @@ bool LabPlugin::handleFeatureMessage(VeyonServerInterface& server, const Message
 		return false;
 	}
 
-	// политика Edge ставится здесь, с правами системы, до запуска браузера; без повторов команды
+	// политика браузера ставится здесь, с правами системы, до запуска браузера; без повторов команды
 	// от преподавателя она сама снимается, как и режим экзамена на ПК
 	if (message.command<FeatureCommand>() == FeatureCommand::StopExam)
 	{
@@ -433,7 +433,10 @@ bool LabPlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const Feature
 
 	if (m_guard->start(QUrl(message.argument(Argument::Url).toString())) == false)
 	{
+		// без браузера режима нет: обработчик завершается, и преподаватель видит этот ПК среди не открывших
 		vCritical() << "failed to start exam mode";
+		quit();
+		return true;
 	}
 	m_examTimeout->start(ExamTimeoutMs);
 

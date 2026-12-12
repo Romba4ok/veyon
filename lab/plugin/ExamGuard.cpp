@@ -51,11 +51,11 @@ static QString processName(DWORD pid)
 
 
 // Ctrl+Alt+Del перехватить нельзя, поэтому диспетчер задач закрываем сразу после запуска.
-// Так же закрываются любые браузеры, кроме Edge экзамена: политика ограничивает только Edge
-static void closeForbiddenProcesses()
+// Так же закрываются все браузеры, кроме окна экзамена: examPid и его дочерние процессы не трогаются
+static void closeForbiddenProcesses(DWORD examPid)
 {
 	static const wchar_t* const forbidden[] = {
-		L"Taskmgr.exe", L"chrome.exe", L"firefox.exe", L"opera.exe", L"brave.exe", L"vivaldi.exe",
+		L"Taskmgr.exe", L"chrome.exe", L"msedge.exe", L"firefox.exe", L"opera.exe", L"brave.exe", L"vivaldi.exe",
 		L"browser.exe", L"iexplore.exe", L"waterfox.exe", L"chromium.exe", L"tor.exe", L"yandex.exe"};
 
 	const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -66,9 +66,28 @@ static void closeForbiddenProcesses()
 
 	PROCESSENTRY32W entry{};
 	entry.dwSize = sizeof(entry);
+	QHash<DWORD, DWORD> parents;
 	for (auto ok = Process32FirstW(snapshot, &entry); ok; ok = Process32NextW(snapshot, &entry))
 	{
-		if (std::any_of(std::begin(forbidden), std::end(forbidden),
+		parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+	}
+
+	const auto isExam = [&parents, examPid](DWORD pid) {
+		for (int depth = 0; depth < 8 && pid != 0 && examPid != 0; ++depth)
+		{
+			if (pid == examPid)
+			{
+				return true;
+			}
+			pid = parents.value(pid);
+		}
+		return false;
+	};
+
+	for (auto ok = Process32FirstW(snapshot, &entry); ok; ok = Process32NextW(snapshot, &entry))
+	{
+		if (isExam(entry.th32ProcessID) == false &&
+			std::any_of(std::begin(forbidden), std::end(forbidden),
 						[&entry](const wchar_t* name) { return _wcsicmp(entry.szExeFile, name) == 0; }))
 		{
 			const auto process = OpenProcess(PROCESS_TERMINATE, FALSE, entry.th32ProcessID);
@@ -185,12 +204,10 @@ bool ExamGuard::isBlockedKey(unsigned int vk, bool ctrl, bool alt)
 
 
 
-static const auto PolicyKey = QStringLiteral(R"(HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge)");
-
-
-QString ExamGuard::policyKey()
+QStringList ExamGuard::policyKeys()
 {
-	return PolicyKey;
+	return {QStringLiteral(R"(HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome)"),
+			QStringLiteral(R"(HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge)")};
 }
 
 
@@ -219,6 +236,8 @@ ExamGuard::PolicyValues ExamGuard::policyValues(const QUrl& url)
 	values.append({QStringLiteral("ExtensionInstallBlocklist/1"), QStringLiteral("*")});
 	values.append({QStringLiteral("DeveloperToolsAvailability"), 2});
 	values.append({QStringLiteral("InPrivateModeAvailability"), 1});
+	values.append({QStringLiteral("IncognitoModeAvailability"), 1});
+	values.append({QStringLiteral("BackgroundModeEnabled"), 0});
 	values.append({QStringLiteral("BrowserGuestModeEnabled"), 0});
 	values.append({QStringLiteral("BrowserSignin"), 0});
 	values.append({QStringLiteral("AllowFileSelectionDialogs"), 0});
@@ -230,24 +249,30 @@ ExamGuard::PolicyValues ExamGuard::policyValues(const QUrl& url)
 void ExamGuard::applyPolicy(const QUrl& url)
 {
 	clearPolicy();
-	QSettings policy(PolicyKey, QSettings::NativeFormat);
-	for (const auto& [key, value] : policyValues(url))
+	for (const auto& path : policyKeys())
 	{
-		policy.setValue(key, value);
+		QSettings policy(path, QSettings::NativeFormat);
+		for (const auto& [key, value] : policyValues(url))
+		{
+			policy.setValue(key, value);
+		}
+		policy.sync();
 	}
-	policy.sync();
 }
 
 
 
 void ExamGuard::clearPolicy()
 {
-	QSettings policy(PolicyKey, QSettings::NativeFormat);
-	for (const auto& [key, value] : policyValues(QUrl()))
+	for (const auto& path : policyKeys())
 	{
-		policy.remove(key.section(QLatin1Char('/'), 0, 0));
+		QSettings policy(path, QSettings::NativeFormat);
+		for (const auto& [key, value] : policyValues(QUrl()))
+		{
+			policy.remove(key.section(QLatin1Char('/'), 0, 0));
+		}
+		policy.sync();
 	}
-	policy.sync();
 }
 
 
@@ -303,29 +328,61 @@ void ExamGuard::stop()
 
 
 
+// путь установленного браузера: для всех пользователей или поставленного только ученику
+static QString browserPath(const QString& exe, const QString& folder)
+{
+	for (const auto& root : {QStringLiteral("HKEY_CURRENT_USER"), QStringLiteral("HKEY_LOCAL_MACHINE")})
+	{
+		const auto path = QSettings(root + QStringLiteral("\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\") + exe,
+									QSettings::NativeFormat).value(QStringLiteral(".")).toString();
+		if (path.isEmpty() == false && QFile::exists(path))
+		{
+			return path;
+		}
+	}
+	for (const auto& base : {qEnvironmentVariable("ProgramFiles"), qEnvironmentVariable("ProgramFiles(x86)"),
+							 qEnvironmentVariable("LOCALAPPDATA")})
+	{
+		const auto path = base + folder + exe;
+		if (QFile::exists(path))
+		{
+			return path;
+		}
+	}
+	return {};
+}
+
+
+
 void ExamGuard::launchBrowser()
 {
-	auto edge = QSettings(QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\msedge.exe"),
-						  QSettings::NativeFormat).value(QStringLiteral(".")).toString();
-	if (QFile::exists(edge) == false)
+	auto browser = browserPath(QStringLiteral("chrome.exe"), QStringLiteral("/Google/Chrome/Application/"));
+	const auto chrome = browser.isEmpty() == false;
+	if (chrome == false)
 	{
-		edge = qEnvironmentVariable("ProgramFiles(x86)") + QStringLiteral("/Microsoft/Edge/Application/msedge.exe");
+		browser = browserPath(QStringLiteral("msedge.exe"), QStringLiteral("/Microsoft/Edge/Application/"));
+	}
+	if (browser.isEmpty())
+	{
+		return;
 	}
 
-	// отдельный профиль: без закладок и расширений ученика, и процесс не передаётся уже открытому Edge
-	m_browser.start(edge, {
-		QStringLiteral("--kiosk"), m_url.toString(QUrl::FullyEncoded),
-		QStringLiteral("--edge-kiosk-type=fullscreen"),
-		QStringLiteral("--kiosk-idle-timeout-minutes=0"),
-		QStringLiteral("--no-first-run"),
-		QStringLiteral("--user-data-dir=") + QDir::toNativeSeparators(m_profile) });
+	// отдельный профиль: без закладок и расширений ученика, и процесс не передаётся уже открытому браузеру
+	QStringList arguments{QStringLiteral("--kiosk"), m_url.toString(QUrl::FullyEncoded),
+						  QStringLiteral("--no-first-run"), QStringLiteral("--no-default-browser-check"),
+						  QStringLiteral("--user-data-dir=") + QDir::toNativeSeparators(m_profile)};
+	if (chrome == false)
+	{
+		arguments.append({QStringLiteral("--edge-kiosk-type=fullscreen"), QStringLiteral("--kiosk-idle-timeout-minutes=0")});
+	}
+	m_browser.start(browser, arguments);
 }
 
 
 
 void ExamGuard::enforce()
 {
-	closeForbiddenProcesses();
+	closeForbiddenProcesses(DWORD(m_browser.processId()));
 
 	if (m_browser.state() == QProcess::NotRunning)
 	{

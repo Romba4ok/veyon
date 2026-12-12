@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Режим экзамена на ученическом ПК: сайт в Edge на весь экран, из которого нельзя переключиться.
+// Режим экзамена на ученическом ПК: сайт в Chrome (нет его — в Edge) на весь экран, из которого нельзя переключиться.
 #pragma once
 
 #include <QProcess>
@@ -20,12 +20,12 @@ public:
 	// vk — виртуальный код клавиши Windows
 	static bool isBlockedKey(unsigned int vk, bool ctrl, bool alt);
 
-	// политика Edge: открывается только сайт экзамена (и его поддомены), остальное блокируется.
+	// политика Chrome и Edge: открывается только сайт экзамена (и его поддомены), остальное блокируется.
 	// Ключ «имя/номер» — подраздел реестра со списком. Ученик не может писать в HKLM\...\Policies,
 	// поэтому applyPolicy() и clearPolicy() вызывает veyon-server (права системы), а не ученический worker.
 	using PolicyValues = QList<QPair<QString, QVariant>>;
 	static PolicyValues policyValues(const QUrl& url);
-	static QString policyKey();
+	static QStringList policyKeys();
 	static void applyPolicy(const QUrl& url);
 	static void clearPolicy();
 

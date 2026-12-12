@@ -46,9 +46,10 @@ static bool keysOk()
 		   ExamGuard::isAllowedUrl(QUrl(QStringLiteral("https://example.com/test"))) &&
 		   ExamGuard::isAllowedUrl(QUrl(QStringLiteral("file:///C:/Windows"))) == false &&
 		   ExamGuard::isAllowedUrl(QUrl(QStringLiteral("--no-sandbox"))) == false &&
-		   // без разделителей политика уходит мимо Edge, и сайты не ограничены
-		   ExamGuard::policyKey().split(QLatin1Char('\\')) == QStringList{QStringLiteral("HKEY_LOCAL_MACHINE"), QStringLiteral("SOFTWARE"),
-			   QStringLiteral("Policies"), QStringLiteral("Microsoft"), QStringLiteral("Edge")} &&
+		   // без разделителей политика уходит мимо браузера, и сайты не ограничены
+		   ExamGuard::policyKeys().value(0).split(QLatin1Char('\\')) == QStringList{QStringLiteral("HKEY_LOCAL_MACHINE"),
+			   QStringLiteral("SOFTWARE"), QStringLiteral("Policies"), QStringLiteral("Google"), QStringLiteral("Chrome")} &&
+		   ExamGuard::policyKeys().value(1).endsWith(QStringLiteral("\\Policies\\Microsoft\\Edge")) &&
 		   policyOk();
 }
 
