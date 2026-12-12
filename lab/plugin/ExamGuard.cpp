@@ -238,6 +238,9 @@ ExamGuard::PolicyValues ExamGuard::policyValues(const QUrl& url)
 	values.append({QStringLiteral("InPrivateModeAvailability"), 1});
 	values.append({QStringLiteral("IncognitoModeAvailability"), 1});
 	values.append({QStringLiteral("BackgroundModeEnabled"), 0});
+	// без всплывающих окон поверх экзамена: перевод страницы и предложение сохранить пароль
+	values.append({QStringLiteral("TranslateEnabled"), 0});
+	values.append({QStringLiteral("PasswordManagerEnabled"), 0});
 	values.append({QStringLiteral("BrowserGuestModeEnabled"), 0});
 	values.append({QStringLiteral("BrowserSignin"), 0});
 	values.append({QStringLiteral("AllowFileSelectionDialogs"), 0});
