@@ -2185,10 +2185,10 @@ int main(int argc, char** argv)
 			  shell->computers()->findChild<ComputerMonitoringWidget*>()->iconSize().width() == 260,
 			  "«Компьютеры» открываются с теми же фильтрами и размером");
 		check(settingsPage->findChild<QPushButton*>(QStringLiteral("importCsv")) == nullptr &&
-			  settingsPage->findChild<QPushButton*>(QStringLiteral("loadPlans")) == nullptr &&
+			  settingsPage->findChild<QPushButton*>(QStringLiteral("loadPlans")) != nullptr &&
 			  settingsPage->findChild<QPushButton*>(QStringLiteral("changePassword")) == nullptr &&
 			  find<QPushButton>(settingsPage, "exportCsv")->isVisibleTo(settingsPage),
-			  "преподавателю доступен только экспорт: без импорта, загрузки схем и пароля");
+			  "преподавателю доступны экспорт и загрузка схем: без импорта списка и пароля");
 		shot("restored-settings");
 
 		shell->showSection(MasterShell::ComputersSection);

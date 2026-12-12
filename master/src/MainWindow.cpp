@@ -8,6 +8,8 @@
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPushButton>
+#include <QTreeView>
 #include <QSplitter>
 #include <QStyleHints>
 
@@ -98,6 +100,21 @@ MainWindow::MainWindow(VeyonMaster& masterCore, QWidget* parent) :
 	monitoringSplitter->setStretchFactor(monitoringSplitter->indexOf(slideshowSpotlightSplitter), 1);
 	monitoringSplitter->setStretchFactor(monitoringSplitter->indexOf(ui->computerMonitoringWidget), 1);
 
+	// панель выбора — узкая: в ней только имена мест и компьютеров, остальное видно на плитках
+	computerSelectPanel->setMaximumWidth(260);
+	if (auto tree = computerSelectPanel->findChild<QTreeView*>())
+	{
+		for (int column = 1; column < tree->model()->columnCount(); ++column)
+		{
+			tree->setColumnHidden(column, true);
+		}
+	}
+	if (auto save = computerSelectPanel->findChild<QPushButton*>(QStringLiteral("saveListButton")))
+	{
+		// длинная подпись не давала панели стать уже
+		save->setToolTip(save->text());
+		save->setText(QStringLiteral("Сохранить список"));
+	}
 	mainSplitter->addWidget(computerSelectPanel);
 	mainSplitter->addWidget(screenshotManagementPanel);
 	mainSplitter->addWidget(monitoringSplitter);

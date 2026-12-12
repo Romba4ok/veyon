@@ -751,36 +751,34 @@ QWidget* SettingsPage::createPlans()
 		}
 	});
 
-	if (m_data.isAdministrator())
-	{
-		auto load = button(QStringLiteral("Загрузить из файла…"), "loadPlans");
-		rows->addWidget(separator());
-		rows->addLayout(line(QStringLiteral("Заменить схемы из файла"), load));
-		connect(load, &QPushButton::clicked, this, [this]() {
-			const auto title = QStringLiteral("Загрузить схемы");
-			const auto path = QFileDialog::getOpenFileName(this, title,
-														   QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
-														   QStringLiteral("Схемы Veyon (*.veyonmap)"));
-			if (path.isEmpty() ||
-				MapTheme::confirmDestructive(this, title,
-					QStringLiteral("Заменить все схемы этажей и расстановки на этом компьютере?\n"
-								   "Копия нынешних сохранится в папке FloorPlans."),
-					QStringLiteral("Заменить схемы")) == false)
-			{
-				return;
-			}
+	// карта нужна и преподавателю: по ней видно, где какой ПК стоит
+	auto load = button(QStringLiteral("Загрузить из файла…"), "loadPlans");
+	rows->addWidget(separator());
+	rows->addLayout(line(QStringLiteral("Заменить схемы из файла"), load));
+	connect(load, &QPushButton::clicked, this, [this]() {
+		const auto title = QStringLiteral("Загрузить схемы");
+		const auto path = QFileDialog::getOpenFileName(this, title,
+													   QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
+													   QStringLiteral("Схемы Veyon (*.veyonmap)"));
+		if (path.isEmpty() ||
+			MapTheme::confirmDestructive(this, title,
+				QStringLiteral("Заменить все схемы этажей и расстановки на этом компьютере?\n"
+							   "Копия нынешних сохранится в папке FloorPlans."),
+				QStringLiteral("Заменить схемы")) == false)
+		{
+			return;
+		}
 
-			int unmatched = 0;
-			QString error;
-			if (loadPlans(path, unmatched, error) == false)
-			{
-				QMessageBox::warning(this, title, error);
-				return;
-			}
-			QMessageBox::information(this, title, unmatched == 0 ? QStringLiteral("Схемы загружены.") :
-				QStringLiteral("Схемы загружены. Не найдено в списке этого компьютера кабинетов и ПК: %1.").arg(unmatched));
-		});
-	}
+		int unmatched = 0;
+		QString error;
+		if (loadPlans(path, unmatched, error) == false)
+		{
+			QMessageBox::warning(this, title, error);
+			return;
+		}
+		QMessageBox::information(this, title, unmatched == 0 ? QStringLiteral("Схемы загружены.") :
+			QStringLiteral("Схемы загружены. Не найдено в списке этого компьютера кабинетов и ПК: %1.").arg(unmatched));
+	});
 
 	return widget;
 }

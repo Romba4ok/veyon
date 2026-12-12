@@ -1179,7 +1179,7 @@ void MapWidget::refreshOverview()
 	if (m_plan.floors.isEmpty())
 	{
 		hint = m_data.isAdministrator() ? QStringLiteral("Этажей пока нет. Нажмите «Настроить этаж».")
-										: QStringLiteral("Этажи ещё не настроены администратором.");
+										: QStringLiteral("Карта ещё не загружена: «Настройки» → «Схемы этажей» → «Загрузить из файла…».");
 	}
 	else if (m_floor < m_plan.floors.size() && m_plan.floors[m_floor].rooms.isEmpty())
 	{
