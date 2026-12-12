@@ -73,12 +73,16 @@ private:
 	enum class FeatureCommand {
 		StartExam,
 		StopExam,
+		AllowManagement,
 	};
 
 	enum class Argument {
 		Url,
+		Addresses,
 	};
 
+	// просит ученические ПК открыть WinRM для этого компьютера и после паузы запускает next
+	void allowManagement(const ComputerControlInterfaceList& computers, const std::function<void()>& next);
 	void startExam(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers);
 	void stopExam();
 	void startRecording(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers);

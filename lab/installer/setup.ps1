@@ -64,8 +64,9 @@ function Import-TeacherKey([string]$veyon, [string]$payload) {
 	Note "ключ преподавателя добавлен: $($keys.BaseName -join ', ')"
 }
 
-# WinRM — для «Обновить Veyon», «Установить программу» и «Командной строки». Пускает только ПК преподавателя.
-function Enable-Management([string[]]$From) {
+# WinRM — для «Обновить Veyon», «Установить программу» и «Командной строки». Закрыт для всех: Veyon Master
+# открывает его для своего адреса по ключу (plugin\ManagementAccess.cpp), поэтому адреса здесь не нужны.
+function Enable-Management {
 	# уже отвечает — не перезапускаем: это оборвало бы установку, идущую через него
 	if ((Get-Service WinRM).Status -ne 'Running' -or -not (Get-NetTCPConnection -LocalPort 5985 -State Listen -ErrorAction SilentlyContinue)) {
 		$null = Enable-PSRemoting -Force -SkipNetworkProfileCheck
@@ -74,9 +75,22 @@ function Enable-Management([string[]]$From) {
 	# без домена админ, вошедший по сети, иначе получает урезанные права
 	$null = New-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' `
 		-Name LocalAccountTokenFilterPolicy -Value 1 -PropertyType DWord -Force
-	Get-NetFirewallRule -Name 'WINRM-HTTP*' | Set-NetFirewallRule -RemoteAddress $From
-	Get-NetFirewallRule -Name 'WINRM-HTTP-In-TCP*' | Enable-NetFirewallRule
-	Note "WinRM: включён, доступ только с $($From -join ', ')"
+	# тому, кто сейчас подключён (обновление идёт по сети), связь не обрываем
+	$connected = (Get-NetTCPConnection -LocalPort 5985 -State Established -ErrorAction SilentlyContinue).RemoteAddress
+	foreach ($address in $connected | Where-Object { $_ -match '^\d+(\.\d+){3}$' -and $_ -ne '127.0.0.1' } | Sort-Object -Unique) {
+		$null = netsh advfirewall firewall show rule "name=Veyon-lab-WinRM-$address"
+		if ($LASTEXITCODE) {
+			$null = netsh advfirewall firewall add rule "name=Veyon-lab-WinRM-$address" dir=in action=allow protocol=TCP localport=5985 "remoteip=$address"
+		}
+		$key = 'HKLM:\SOFTWARE\Veyon-lab\Management'
+		if (-not (Test-Path $key)) { $null = New-Item $key -Force }
+		$null = New-ItemProperty -LiteralPath $key -Name $address -Force -PropertyType String `
+			-Value "$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
+	}
+	Get-NetFirewallRule -Name 'WINRM-HTTP*' | Disable-NetFirewallRule
+	$off = @(Get-NetFirewallProfile | Where-Object { -not $_.Enabled })
+	if ($off) { Note "WinRM: брандмауэр выключен ($($off.Name -join ', ')), порт открыт всей сети" }
+	Note 'WinRM: включён, открывает только Veyon преподавателя'
 }
 
 try {
@@ -124,7 +138,7 @@ try {
 	# без вошедшего пользователя сервер не запускается — это не ошибка
 	if (-not $server -and (Get-CimInstance Win32_ComputerSystem).UserName) { Note 'сервер Veyon не запустился'; exit 1 }
 	$managed = $true
-	try { Enable-Management @(Get-Content -LiteralPath "$payload\teacher.txt" | Where-Object { $_ }) }
+	try { Enable-Management }
 	catch { $managed = $false; Note "WinRM: $($_.Exception.Message)" }
 	Note "готово: Veyon $found"
 	if (-not $managed) { exit 4 }

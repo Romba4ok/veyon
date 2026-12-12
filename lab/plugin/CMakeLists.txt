@@ -27,7 +27,7 @@ configure_file(${VEYON_SOURCE}/cmake/modules/VeyonPluginBuildVersion.cpp.in buil
 
 # окно «Запустить экзамен» — в общем виде с остальными командами
 set(DIALOG ${VEYON_SOURCE}/master/src)
-add_library(lab MODULE LabPlugin.cpp LabPlugin.h ExamGuard.cpp ExamGuard.h Recorder.h lab.qrc ${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp
+add_library(lab MODULE LabPlugin.cpp LabPlugin.h ManagementAccess.cpp ManagementAccess.h ExamGuard.cpp ExamGuard.h Recorder.h lab.qrc ${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp
 	${DIALOG}/CommandDialog.cpp ${DIALOG}/CommandDialog.h ${DIALOG}/MapTheme.cpp)
 set_target_properties(lab PROPERTIES PREFIX "")
 target_include_directories(lab PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${DIALOG} ${VEYON_SOURCE}/core/src ${QCA_INCLUDE_DIR})

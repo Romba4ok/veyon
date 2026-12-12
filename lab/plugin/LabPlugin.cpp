@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QNetworkInterface>
 #include <QProcess>
 #include <QPushButton>
 #include <QStandardPaths>
@@ -25,6 +26,7 @@
 #include "ExamGuard.h"
 #include "FeatureWorkerManager.h"
 #include "LabPlugin.h"
+#include "ManagementAccess.h"
 #include "PlatformPluginInterface.h"
 #include "Recorder.h"
 #include "VeyonMasterInterface.h"
@@ -80,6 +82,10 @@ LabPlugin::LabPlugin(QObject* parent) :
 	if (VeyonCore::component() == VeyonCore::Component::Server)
 	{
 		ExamGuard::clearPolicy();
+		ManagementAccess::expire();
+		auto expiry = new QTimer(this);
+		connect(expiry, &QTimer::timeout, this, []() { ManagementAccess::expire(); });
+		expiry->start(60 * 60 * 1000);
 	}
 }
 
@@ -325,10 +331,39 @@ void LabPlugin::stopExam()
 
 
 
+void LabPlugin::allowManagement(const ComputerControlInterfaceList& computers, const std::function<void()>& next)
+{
+	QStringList addresses;
+	const auto all = QNetworkInterface::allAddresses();
+	for (const auto& address : all)
+	{
+		if (address.protocol() == QAbstractSocket::IPv4Protocol && !address.isLoopback() && !address.isLinkLocal())
+		{
+			addresses.append(address.toString());
+		}
+	}
+	sendFeatureMessage(FeatureMessage{m_consoleFeature.uid(), FeatureCommand::AllowManagement}
+						   .addArgument(Argument::Addresses, addresses), computers);
+	// сообщение уходит из очереди соединения, а правило на ученическом ПК появляется не мгновенно
+	QTimer::singleShot(2000, this, next);
+}
+
+
+
 bool LabPlugin::handleFeatureMessage(VeyonServerInterface& server, const MessageContext& messageContext,
 									 const FeatureMessage& message)
 {
-	Q_UNUSED(messageContext)
+	if (message.featureUid() == m_consoleFeature.uid() &&
+		message.command<FeatureCommand>() == FeatureCommand::AllowManagement)
+	{
+		// адрес, с которого преподаватель подключён; если это не IPv4 — адреса, которые он назвал сам
+		bool ipv4 = false;
+		const auto socket = qobject_cast<QAbstractSocket*>(messageContext.ioDevice());
+		const auto peer = socket ? socket->peerAddress().toIPv4Address(&ipv4) : 0;
+		ManagementAccess::allow(ipv4 ? QStringList{QHostAddress(peer).toString()}
+									 : ManagementAccess::sameNetwork(message.argument(Argument::Addresses).toStringList()));
+		return true;
+	}
 
 	if (message.featureUid() != m_examFeature.uid())
 	{
@@ -592,8 +627,11 @@ void LabPlugin::console(VeyonMasterInterface& master, const ComputerControlInter
 	{
 		return;
 	}
-	runScript(master.mainWindow(), title, QStringLiteral("console.ps1"), hosts,
-			  {QStringLiteral("-As"), as->currentData().toString()});
+	const auto window = master.mainWindow();
+	const auto parameters = QStringList{QStringLiteral("-As"), as->currentData().toString()};
+	allowManagement(computers, [window, title, hosts, parameters]() {
+		runScript(window, title, QStringLiteral("console.ps1"), hosts, parameters);
+	});
 }
 
 
@@ -709,5 +747,7 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 		}
 	}
 
-	runScript(window, title, QStringLiteral("install.ps1"), hosts, command);
+	allowManagement(computers, [window, title, hosts, command]() {
+		runScript(window, title, QStringLiteral("install.ps1"), hosts, command);
+	});
 }
