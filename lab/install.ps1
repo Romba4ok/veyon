@@ -158,8 +158,7 @@ $install = {
 	$status
 }
 
-# по нескольку ПК сразу: по одному сто компьютеров обновлялись бы часами. Больше не нужно — сеть у них общая
-$atOnce = 10
+# все выбранные ПК сразу, каждый в своём потоке: по одному сто компьютеров обновлялись бы часами
 $settings = @{
 	File = $file; Arguments = $Arguments; Record = [bool]$Record; Answers = $answers; AppDir = $appDir
 	Plugins = $plugins; PluginVersion = $PluginVersion; UpdateVeyon = [bool]$UpdateVeyon
@@ -168,7 +167,7 @@ $settings = @{
 	Stages = [hashtable]::Synchronized(@{})
 }
 $shown = @{}
-$pool = [runspacefactory]::CreateRunspacePool(1, $atOnce)
+$pool = [runspacefactory]::CreateRunspacePool(1, $computers.Count)
 $pool.Open()
 $jobs = @(foreach ($computer in $computers) {
 	$shell = [powershell]::Create()
@@ -176,7 +175,7 @@ $jobs = @(foreach ($computer in $computers) {
 	$null = $shell.AddScript($install.ToString()).AddArgument($computer).AddArgument($settings)
 	[pscustomobject]@{ Computer = $computer; Status = $null; Shell = $shell; Handle = $shell.BeginInvoke() }
 })
-Write-Host "Компьютеров: $($jobs.Count), одновременно до $atOnce. Результаты появляются по мере готовности."
+Write-Host "Компьютеров: $($jobs.Count), все сразу. Результаты появляются по мере готовности."
 $started = Get-Date
 $done = 0
 while ($done -lt $jobs.Count) {

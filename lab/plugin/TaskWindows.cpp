@@ -116,7 +116,7 @@ void TaskWindow::hideConsole(QProcess& process)
 
 InstallWindow::InstallWindow(const QString& title, const QStringList& hosts, const QStringList& names, QWidget* parent) :
 	TaskWindow(MapTheme::Icon::Download, title,
-			   QStringLiteral("Компьютеров: %1 · одновременно до 10").arg(hosts.size()), parent),
+			   QStringLiteral("Компьютеров: %1 · все сразу").arg(hosts.size()), parent),
 	m_table(new QTreeWidget),
 	m_progress(new QProgressBar),
 	m_details(new QLabel),
