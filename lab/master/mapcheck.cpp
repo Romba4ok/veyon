@@ -9,6 +9,9 @@
 //   mapcheck collect <пустая папка>   -              <папка снимков>   (сбор файлов целиком)
 //   mapcheck panel   <пустая папка>   <ответы>       <папка снимков>   («Панель управления» по разделам;
 //     в папке ответов файлы <раздел>.json — вывод plugins/remotesettings/agent.ps1, снимаются только разделы)
+//   mapcheck live    <пустая папка>   -              -                 (настоящая служба Veyon этого ПК как
+//     ученический ПК-04: проверяет «Файлы ПК» по сети и оставляет окна на экране, пока не закрыт Master;
+//     с «check» вместо последнего прочерка окна не показываются, проверяется ответ панели, и программа выходит)
 //   mapcheck files   <пустая папка>   -              <папка снимков>   («Файлы ПК»: обмен через настоящие
 //     сообщения Veyon, но без сети: «ученик» — это папка на этом же компьютере)
 // Статусы и миниатюры подставные (DemoData); адреса 192.0.2.x никуда не ведут.
@@ -18,6 +21,7 @@
 #include <QTemporaryDir>
 #include <QRandomGenerator>
 #include <QTableWidget>
+#include <QStringConverter>
 #include "FeatureMessage.h"
 #include "FileBrowserDialog.h"
 #include "FileOps.h"
@@ -1853,10 +1857,117 @@ static int checkFiles(const QString& work, const QString& shots)
 	check(refused(QStringLiteral("write"), pc + QStringLiteral("/CON.txt")) &&
 		  refused(QStringLiteral("write"), pc + QStringLiteral("/точка.")) &&
 		  refused(QStringLiteral("write"), QStringLiteral("относительный.txt")) &&
-		  refused(QStringLiteral("delete"), pc + QLatin1Char('/') + files.at(0)) &&
+		  refused(QStringLiteral("format"), pc + QLatin1Char('/') + files.at(0)) &&
 		  refused(QStringLiteral("read"), pc + QStringLiteral("/нет такого")) &&
 		  QFileInfo::exists(pc + QLatin1Char('/') + files.at(0)),
 		  "плохие имена, чужие операции и пропавший файл отклоняются");
+
+	// меню по правой кнопке и действия из него
+	const auto work2 = pc + QStringLiteral("/действия");
+	QDir().mkpath(work2 + QStringLiteral("/папка"));
+	const auto ansi = QStringEncoder(QStringConverter::System)(QStringLiteral("Привет\r\nмир\r\n"));
+	const QByteArray original = ansi;
+	write(work2 + QStringLiteral("/заметка.txt"), original);
+	dialog.open(work2);
+	settle();
+	const auto select = [&](const QString& name) {
+		table->clearSelection();
+		for (int row = 0; row < table->rowCount(); ++row)
+		{
+			if (table->item(row, 0)->text() == name)
+			{
+				table->selectRow(row);
+				return row;
+			}
+		}
+		return -1;
+	};
+	const auto menuOf = [&](int row, const QString& picture) {
+		QStringList names;
+		QTimer::singleShot(300, &dialog, [&]() {
+			if (auto menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
+			{
+				const auto actions = menu->actions();
+				for (const auto action : actions)
+				{
+					if (action->isSeparator() == false)
+					{
+						names.append(action->text());
+					}
+				}
+				menu->grab().save(picture);
+				menu->close();
+			}
+		});
+		const auto position = row < 0 ? QPoint(20, table->viewport()->height() - 10) :
+										QPoint(20, table->rowViewportPosition(row) + 5);
+		Q_EMIT table->customContextMenuRequested(position);
+		return names;
+	};
+	const auto fileMenu = menuOf(select(QStringLiteral("заметка.txt")), shots + QStringLiteral("/menu-file.png"));
+	check(fileMenu == QStringList({QStringLiteral("Открыть"), QStringLiteral("Редактировать"), QStringLiteral("Скачать к себе…"),
+								   QStringLiteral("Вырезать"), QStringLiteral("Копировать"), QStringLiteral("Переименовать…"),
+								   QStringLiteral("Удалить")}), "меню файла");
+	const auto emptyMenu = menuOf(-1, shots + QStringLiteral("/menu-empty.png"));
+	check(emptyMenu.contains(QStringLiteral("Создать")) && emptyMenu.contains(QStringLiteral("Вставить")), "меню пустого места");
+
+	dialog.createFile(QStringLiteral("новый.txt"));
+	settle();
+	check(QFileInfo::exists(work2 + QStringLiteral("/новый.txt")), "создан текстовый документ");
+	select(QStringLiteral("новый.txt"));
+	dialog.renameSelected(QStringLiteral("задание.txt"));
+	settle();
+	check(QFileInfo::exists(work2 + QStringLiteral("/задание.txt")) &&
+		  QFileInfo::exists(work2 + QStringLiteral("/новый.txt")) == false, "переименован");
+
+	select(QStringLiteral("задание.txt"));
+	dialog.copySelected(false);
+	dialog.paste(work2);
+	settle();
+	check(QFileInfo::exists(work2 + QStringLiteral("/задание — копия.txt")), "вставка в ту же папку даёт копию");
+	select(QStringLiteral("задание.txt"));
+	dialog.copySelected(true);
+	dialog.paste(work2 + QStringLiteral("/папка"));
+	settle();
+	check(QFileInfo::exists(work2 + QStringLiteral("/папка/задание.txt")) &&
+		  QFileInfo::exists(work2 + QStringLiteral("/задание.txt")) == false, "вырезан и вставлен в папку");
+
+	select(QStringLiteral("задание — копия.txt"));
+	dialog.confirmDelete = [](const QString&) { return false; };
+	dialog.removeSelected();
+	settle();
+	check(QFileInfo::exists(work2 + QStringLiteral("/задание — копия.txt")), "без согласия не удаляется");
+	select(QStringLiteral("задание — копия.txt"));
+	dialog.confirmDelete = [](const QString&) { return true; };
+	dialog.removeSelected();
+	settle();
+	check(QFileInfo::exists(work2 + QStringLiteral("/задание — копия.txt")) == false, "с согласия уходит в корзину");
+	check(refused(QStringLiteral("delete"), QDir::rootPath()) && refused(QStringLiteral("delete"), QDir::homePath()) &&
+		  refused(QStringLiteral("delete"), QFileInfo(QDir::homePath()).path()),
+		  "диск и папку профиля удалить нельзя");
+
+	select(QStringLiteral("заметка.txt"));
+	dialog.openSelected(true);
+	settle();
+	wait(500);
+	const auto editor = dialog.findChild<QDialog*>(QStringLiteral("fileEditor"));
+	check(editor != nullptr, "текстовый файл открылся в редакторе");
+	if (editor)
+	{
+		const auto text = editor->findChild<QPlainTextEdit*>(QStringLiteral("fileEditorText"));
+		check(text->toPlainText() == QStringLiteral("Привет\nмир\n"), "старая кодировка Windows читается");
+		text->appendPlainText(QStringLiteral("ещё строка"));
+		editor->findChild<QPushButton*>(QStringLiteral("fileEditorSave"))->click();
+		settle();
+		const QByteArray expected = QStringEncoder(QStringConverter::System)(QStringLiteral("Привет\r\nмир\r\n\r\nещё строка"));
+		check(read(work2 + QStringLiteral("/заметка.txt")) == expected,
+			  "изменения вернулись на «ПК ученика» в той же кодировке и с теми же переводами строк");
+		editor->grab().save(shots + QStringLiteral("/editor.png"));
+		editor->close();
+	}
+	dialog.open(work2);
+	settle();
+	dialog.grab().save(shots + QStringLiteral("/files-actions.png"));
 
 	// отмена посреди большой отправки не оставляет кусков
 	write(mine + QStringLiteral("/отмена.bin"), big);
@@ -1881,6 +1992,163 @@ static int checkFiles(const QString& work, const QString& shots)
 	check(status->text().contains(QStringLiteral("не отвечает")), "молчащий компьютер: понятное сообщение");
 	std::printf("ошибок: %d\n", failures);
 	return failures ? 1 : 0;
+}
+
+
+// настоящий обмен: Master — служба Veyon этого же ПК — рабочий процесс вошедшего пользователя
+static int showLive(VeyonMaster& master, MainWindow* window, const QString& work, bool hidden)
+{
+	window->setWindowTitle(QStringLiteral("Veyon Master — ТЕСТ: ПК-04 это ваш ноутбук"));
+	window->shell()->showSection(MasterShell::ComputersSection);
+	auto rooms = window->findChild<QComboBox*>(QStringLiteral("computersRoom"));
+	rooms->setCurrentIndex(rooms->findData(fixedUid(604)));
+	Q_EMIT rooms->activated(rooms->currentIndex());
+
+	ComputerControlInterface::Pointer computer;
+	QElapsedTimer timer;
+	timer.start();
+	while (timer.elapsed() < 30000)
+	{
+		wait(500);
+		auto all = master.computerControlListModel().computerControlInterfaces();
+		all += window->mapComputers();
+		for (const auto& item : std::as_const(all))
+		{
+			if (item->computer().hostName().startsWith(QStringLiteral("127.0.0.1")))
+			{
+				computer = item;
+			}
+		}
+		if (computer && computer->state() == ComputerControlInterface::State::Connected)
+		{
+			break;
+		}
+	}
+	check(computer && computer->state() == ComputerControlInterface::State::Connected,
+		  "Master соединился со службой Veyon этого ПК по ключу");
+	if (computer.isNull() || computer->state() != ComputerControlInterface::State::Connected)
+	{
+		std::printf("      состояние соединения: %d\n", computer ? int(computer->state()) : -1);
+		return 1;
+	}
+
+	const auto start = [&](const char* name) {
+		for (const auto& feature : master.features())
+		{
+			if (feature.name() == QLatin1String(name))
+			{
+				VeyonCore::featureManager().startFeature(master, feature, {computer});
+				return true;
+			}
+		}
+		return false;
+	};
+	check(start("FileBrowser"), "плагин «Файлы ПК» загружен");
+	QWidget* found = nullptr;
+	for (auto widget : qApp->topLevelWidgets())
+	{
+		if (widget->objectName() == QStringLiteral("fileBrowser"))
+		{
+			found = widget;
+		}
+	}
+	if (found)
+	{
+		auto browser = static_cast<FileBrowserDialog*>(found);
+		const auto places = browser->findChild<QListWidget*>(QStringLiteral("filePlaces"));
+		const auto status = browser->findChild<QLabel*>(QStringLiteral("fileStatus"));
+		const auto table = browser->findChild<QTableWidget*>(QStringLiteral("fileTable"));
+		const auto until = [](const std::function<bool()>& done) {
+			QElapsedTimer limit;
+			limit.start();
+			while (done() == false && limit.elapsed() < 30000)
+			{
+				wait(100);
+			}
+			return done();
+		};
+		check(until([&]() { return places->count() > 0 && browser->currentPath().isEmpty() == false; }),
+			  "список папок пришёл по сети");
+
+		const auto pc = work + QStringLiteral("/pc");
+		const auto mine = work + QStringLiteral("/mine");
+		const auto back = work + QStringLiteral("/back");
+		for (const auto& folder : {pc, mine + QStringLiteral("/Задания"), back})
+		{
+			QDir().mkpath(folder);
+		}
+		QByteArray big(900 * 1024, 0);
+		for (auto& byte : big)
+		{
+			byte = char(QRandomGenerator::global()->bounded(256));
+		}
+		const auto read = [](const QString& path) {
+			QFile file(path);
+			return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray("нет файла");
+		};
+		QFile source(mine + QStringLiteral("/Задания/большой.bin"));
+		source.open(QIODevice::WriteOnly);
+		source.write(big);
+		source.close();
+
+		browser->open(pc);
+		check(until([&]() { return browser->currentPath() == pc; }), "открыта тестовая папка «ученика»");
+		browser->upload({mine + QStringLiteral("/Задания")});
+		check(until([&]() { return browser->isBusy() == false && table->rowCount() == 1; }) &&
+			  read(pc + QStringLiteral("/Задания/большой.bin")) == big, "файл 900 КБ отправлен по сети без искажений");
+		table->selectAll();
+		browser->downloadSelected(back);
+		check(until([&]() { return browser->isBusy() == false; }) &&
+			  read(back + QStringLiteral("/Задания/большой.bin")) == big, "он же скачан обратно без искажений");
+		std::printf("      строка состояния: %s\n", status->text().section(QLatin1Char(' '), 0, 4).toUtf8().constData());
+		browser->open(places->item(0)->data(Qt::UserRole).toString());
+	}
+	check(start("RemoteSettings"), "плагин «Панели управления» загружен");
+	if (hidden)
+	{
+		QWidget* panel = nullptr;
+		for (auto widget : qApp->topLevelWidgets())
+		{
+			if (widget->objectName() == QStringLiteral("remoteSettings"))
+			{
+				panel = widget;
+			}
+			if (widget->objectName() == QStringLiteral("remoteSettings") ||
+				widget->objectName() == QStringLiteral("fileBrowser"))
+			{
+				widget->hide();
+				widget->setAttribute(Qt::WA_DontShowOnScreen);
+				widget->show();
+			}
+		}
+		check(panel != nullptr, "окно панели открыто");
+		if (panel)
+		{
+			const auto nav = panel->findChild<QListWidget*>(QStringLiteral("remoteSettingsNav"));
+			for (int row = 0; row < nav->count(); ++row)
+			{
+				if (nav->item(row)->data(Qt::UserRole).toString() == QStringLiteral("defaults"))
+				{
+					nav->setCurrentRow(row);
+				}
+			}
+			QElapsedTimer limit;
+			limit.start();
+			while (panel->findChild<QComboBox*>(QStringLiteral("def.txt")) == nullptr && limit.elapsed() < 170000)
+			{
+				wait(500);
+			}
+			check(panel->findChild<QComboBox*>(QStringLiteral("def.txt")) != nullptr,
+				  "настройки прочитаны службой и пришли в панель");
+			std::printf("      секунд: %d\n", int(limit.elapsed() / 1000));
+			panel->grab().save(work + QStringLiteral("/panel.png"));
+		}
+		std::printf("ошибок: %d\n", failures);
+		return failures ? 1 : 0;
+	}
+	std::printf("ошибок: %d\n", failures);
+	std::fflush(stdout);
+	return qApp->exec();
 }
 
 
@@ -1947,7 +2215,34 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 		}
 		const auto answer = QJsonDocument::fromJson(file.readAll()).object();
 		nav->setCurrentRow(row);
-		wait(200);
+		wait(400);
+		const auto settings = answer.value(QStringLiteral("settings")).toArray();
+		if (category != QStringLiteral("home") && settings.isEmpty() == false)
+		{
+			check(dialog->findChild<QLabel*>(settings.first().toObject().value(QStringLiteral("id")).toString() +
+											 QStringLiteral(".waiting")) != nullptr,
+				  QStringLiteral("%1: функции показаны до ответа компьютеров").arg(category).toUtf8().constData());
+			dialog->grab().save(shots + QStringLiteral("/waiting-") + category + QStringLiteral(".png"));
+			QFile known(QStringLiteral(":/remotesettings/catalog.json"));
+			known.open(QIODevice::ReadOnly);
+			QStringList ids;
+			const auto list = QJsonDocument::fromJson(known.readAll()).object().value(QStringLiteral("settings")).toArray();
+			for (const auto& value : list)
+			{
+				ids.append(value.toObject().value(QStringLiteral("id")).toString());
+			}
+			QStringList missing;
+			for (const auto& value : settings)
+			{
+				const auto id = value.toObject().value(QStringLiteral("id")).toString();
+				if (ids.contains(id) == false)
+				{
+					missing.append(id);
+				}
+			}
+			check(missing.isEmpty(), QStringLiteral("%1: в списке функций не хватает %2 (lab/panel/catalog.ps1)")
+										 .arg(category, missing.join(QLatin1Char(','))).toUtf8().constData());
+		}
 		for (const auto& computer : computers)
 		{
 			QMetaObject::invokeMethod(manager, "queried", Q_ARG(QString, computer->computer().hostName()),
@@ -1975,7 +2270,8 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 int main(int argc, char** argv)
 {
 	const auto demo = argc > 1 && qstrcmp(argv[1], "demo") == 0;
-	if (demo == false)
+	const auto live = argc > 1 && qstrcmp(argv[1], "live") == 0;
+	if (demo == false && live == false)
 	{
 		// снимки одинакового размера на любом экране
 		qputenv("QT_ENABLE_HIGHDPI_SCALING", "0");
@@ -1985,7 +2281,7 @@ int main(int argc, char** argv)
 	// перечитывает реестр и подменил бы тестовые компьютеры настоящими
 	QCoreApplication::setApplicationName(QStringLiteral("VeyonMapCheck"));
 	QApplication app(argc, argv);
-	app.setAttribute(Qt::AA_DontUseNativeDialogs, demo == false);
+	app.setAttribute(Qt::AA_DontUseNativeDialogs, demo == false && live == false);
 
 	const auto args = app.arguments();
 	if (args.size() != 5)
@@ -1995,7 +2291,7 @@ int main(int argc, char** argv)
 	const auto viewer = args[1] == QStringLiteral("viewer");
 	const auto collect = args[1] == QStringLiteral("collect");
 	const auto panel = args[1] == QStringLiteral("panel");
-	const auto restore = demo == false && viewer == false && collect == false && panel == false &&
+	const auto restore = demo == false && live == false && viewer == false && collect == false && panel == false &&
 						 args[1] != QStringLiteral("create") && args[1] != QStringLiteral("style");
 	const auto settings = args[2];
 	const auto shots = args[4];
@@ -2038,12 +2334,19 @@ int main(int argc, char** argv)
 	else
 	{
 		// в демо «Просмотр экрана» у ПК-04 показывает картинку тестового сервера
-		defineComputers(demo ? int(server->port) : 0);
+		defineComputers(demo ? int(server->port) : live ? 11100 : 0);
 	}
 	if (restore)
 	{
 		// во втором запуске администратор запретил «Удалённое управление»
 		VeyonCore::config().setDisabledFeatures({QStringLiteral("{ca00ad68-1709-4abe-85e2-48dff6ccf8a2}")});
+	}
+
+	if (live)
+	{
+		// настоящая служба пускает только по ключу; сама проверка его не загружает, это делает main() Veyon Master
+		VeyonCore::config().setAuthenticationMethod(VeyonCore::AuthenticationMethod::KeyFileAuthentication);
+		check(core.initAuthentication(), "ключ Veyon этого ПК прочитан");
 	}
 
 	MapTheme::apply();
@@ -2062,7 +2365,7 @@ int main(int argc, char** argv)
 		}
 	}
 	auto window = qobject_cast<MainWindow*>(master.mainWindow());
-	window->setAttribute(Qt::WA_DontShowOnScreen, demo == false);
+	window->setAttribute(Qt::WA_DontShowOnScreen, demo == false && (live == false || shots == QStringLiteral("check")));
 	if (viewer)
 	{
 		// настоящий MapData, как в готовой программе
@@ -2070,6 +2373,13 @@ int main(int argc, char** argv)
 		window->show();
 		wait(500);
 		return checkViewer(master, window, *server, settings, shots);
+	}
+	if (live)
+	{
+		window->resize(1400, 850);
+		window->show();
+		wait(500);
+		return showLive(master, window, settings, shots == QStringLiteral("check"));
 	}
 	if (collect)
 	{

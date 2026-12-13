@@ -52,6 +52,22 @@ struct Category {
 	const char* words;
 };
 
+// читаются заранее, открытый раздел — первым. «Обновлений» здесь нет: там поиск в Windows Update
+const char* const Prefetch[] = {"home", "defaults", "personalization", "power", "system", "network", "accounts",
+								"devices", "security", "restrictions", "services", "programs", "storage"};
+
+
+// список функций без значений: по нему раздел виден сразу (обновляется lab/panel/catalog.ps1)
+const QJsonObject& catalog()
+{
+	static const auto value = []() {
+		QFile file(QStringLiteral(":/remotesettings/catalog.json"));
+		return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject{};
+	}();
+	return value;
+}
+
+
 const Category Categories[] = {
 	{"home", "Главная", Icon::Grid, "обзор состояние"},
 	{"personalization", "Персонализация", Icon::Image, "обои фон тема цвет акцент заставка блокировка панель задач значки"},
@@ -448,7 +464,7 @@ RemoteSettingsDialog::RemoteSettingsDialog(RemoteSettingsManager& manager, Veyon
 	connect(m_computers, &QPushButton::clicked, this, &RemoteSettingsDialog::chooseTargets);
 	connect(refresh, &QPushButton::clicked, this, [this]() {
 		m_answers.clear();
-		load(category(), true);
+		loadAll(true);
 		scheduleRender();
 	});
 	connect(m_revert, &QPushButton::clicked, this, [this]() {
@@ -495,7 +511,10 @@ RemoteSettingsDialog::RemoteSettingsDialog(RemoteSettingsManager& manager, Veyon
 			scheduleRender();
 		}
 	});
-	connect(&m_manager, &RemoteSettingsManager::progressChanged, this, &RemoteSettingsDialog::updateFooter);
+	connect(&m_manager, &RemoteSettingsManager::progressChanged, this, [this]() {
+		updateHeader();
+		updateFooter();
+	});
 
 	setTargets(computers);
 	if (m_nav->currentRow() < 0)
@@ -557,7 +576,7 @@ void RemoteSettingsDialog::setTargets(const ComputerControlInterfaceList& comput
 	for (const auto& item : std::as_const(m_targets))
 	{
 		connect(item.data(), &ComputerControlInterface::stateChanged, this, [this]() {
-			load(category(), false);
+			loadAll(false);
 			updateHeader();
 			scheduleRender();
 		});
@@ -568,7 +587,7 @@ void RemoteSettingsDialog::setTargets(const ComputerControlInterfaceList& comput
 	m_answers.clear();
 	updateHeader();
 	updateFooter();
-	load(category(), false);
+	loadAll(false);
 	scheduleRender();
 }
 
@@ -602,6 +621,46 @@ void RemoteSettingsDialog::load(const QString& id, bool force)
 		answers.insert(host, {});
 		m_manager.query(item, id);
 	}
+}
+
+
+
+void RemoteSettingsDialog::loadAll(bool force)
+{
+	load(category(), force);
+	for (const auto id : Prefetch)
+	{
+		if (category() != QLatin1String(id))
+		{
+			load(QString::fromLatin1(id), force);
+		}
+	}
+}
+
+
+
+bool RemoteSettingsDialog::answered(const QString& id) const
+{
+	const auto answers = m_answers.value(id);
+	return std::any_of(m_targets.cbegin(), m_targets.cend(), [&answers](const ComputerControlInterface::Pointer& item) {
+		const auto answer = answers.value(item->computer().hostName());
+		return answer.pending == false && answer.error.isEmpty() && answer.data.isEmpty() == false;
+	});
+}
+
+
+
+QString RemoteSettingsDialog::waiting(const QString& id) const
+{
+	if (m_targets.isEmpty())
+	{
+		return QStringLiteral("выберите компьютеры");
+	}
+	const auto answers = m_answers.value(id);
+	const auto pending = std::any_of(m_targets.cbegin(), m_targets.cend(), [&answers](const ComputerControlInterface::Pointer& item) {
+		return answers.value(item->computer().hostName()).pending;
+	});
+	return pending ? QStringLiteral("читается…") : QStringLiteral("нет данных");
 }
 
 
@@ -656,6 +715,10 @@ void RemoteSettingsDialog::updateHeader()
 	parts.append(QStringLiteral("выбрано: %1").arg(m_targets.size()));
 	parts.append(QStringLiteral("доступно: %1").arg(online));
 	parts.append(QStringLiteral("недоступно: %1").arg(m_targets.size() - online));
+	if (m_manager.pending() > m_manager.pendingApply())
+	{
+		parts.append(QStringLiteral("собираются данные…"));
+	}
 	m_summary->setText(parts.join(QStringLiteral(" · ")));
 
 	const auto name = m_targets.size() == 1 ? m_targets.first()->computerName() :
@@ -680,9 +743,9 @@ void RemoteSettingsDialog::updateFooter()
 	{
 		parts.append(QStringLiteral("Изменений: %1").arg(m_changes.size()));
 	}
-	if (m_manager.pending())
+	if (m_manager.pendingApply())
 	{
-		parts.append(QStringLiteral("выполняется: %1").arg(m_manager.pending()));
+		parts.append(QStringLiteral("отправляется: %1").arg(m_manager.pendingApply()));
 	}
 	m_status->setText(parts.join(QStringLiteral(" · ")));
 	m_apply->setEnabled(m_isAdministrator && m_changes.isEmpty() == false && m_targets.isEmpty() == false);
@@ -716,7 +779,16 @@ void RemoteSettingsDialog::render()
 	else if (m_targets.isEmpty())
 	{
 		auto empty = card(page, QStringLiteral("Компьютеры не выбраны"));
-		empty->addWidget(label(QStringLiteral("Нажмите «Изменить список…» и отметьте компьютеры или кабинет."), "muted"));
+		empty->addWidget(label(QStringLiteral("Нажмите кнопку вверху слева и отметьте компьютеры или кабинет."), "muted"));
+		if (id == QStringLiteral("home"))
+		{
+			renderTiles(page);
+		}
+		else
+		{
+			renderSettings(page);
+			renderTables(page);
+		}
 	}
 	else
 	{
@@ -794,6 +866,33 @@ void RemoteSettingsDialog::renderSettings(QVBoxLayout* page)
 		}
 	}
 
+	QHash<QString, QJsonObject> shape;
+	for (const auto& id : std::as_const(ids))
+	{
+		shape.insert(id, items.value(id).first().setting);
+	}
+	// пока никто не ответил, функции берутся из списка: раздел не бывает пустым
+	if (answered(category()) == false)
+	{
+		const auto known = catalog().value(QStringLiteral("settings")).toArray();
+		for (const auto& value : known)
+		{
+			const auto setting = value.toObject();
+			const auto id = setting.value(QStringLiteral("id")).toString();
+			if (setting.value(QStringLiteral("category")).toString() != category() || shape.contains(id))
+			{
+				continue;
+			}
+			const auto group = setting.value(QStringLiteral("group")).toString();
+			shape.insert(id, setting);
+			ids.append(id);
+			if (groups.contains(group) == false)
+			{
+				groups.append(group);
+			}
+		}
+	}
+
 	auto section = Icon::Gear;
 	for (const auto& item : Categories)
 	{
@@ -811,7 +910,7 @@ void RemoteSettingsDialog::renderSettings(QVBoxLayout* page)
 		for (const auto& id : std::as_const(ids))
 		{
 			const auto list = items.value(id);
-			const auto first = list.first().setting;
+			const auto first = shape.value(id);
 			if (first.value(QStringLiteral("group")).toString() != group)
 			{
 				continue;
@@ -839,7 +938,17 @@ void RemoteSettingsDialog::renderSettings(QVBoxLayout* page)
 			line->addWidget(picture, 0, Qt::AlignVCenter);
 			auto body = new QVBoxLayout;
 			line->addLayout(body, 1);
-			addRow(body, id, list);
+			if (list.isEmpty())
+			{
+				body->addWidget(label(first.value(QStringLiteral("title")).toString()));
+				auto value = label(waiting(category()), "muted");
+				value->setObjectName(id + QStringLiteral(".waiting"));
+				line->addWidget(value, 0, Qt::AlignVCenter);
+			}
+			else
+			{
+				addRow(body, id, list);
+			}
 			page->addWidget(frame);
 		}
 	}
@@ -1225,6 +1334,22 @@ void RemoteSettingsDialog::renderTables(QVBoxLayout* page)
 	}
 
 	const auto needle = m_search->text().trimmed();
+	if (answered(category()) == false)
+	{
+		const auto known = catalog().value(QStringLiteral("tables")).toArray();
+		for (const auto& value : known)
+		{
+			const auto object = value.toObject();
+			const auto id = object.value(QStringLiteral("id")).toString();
+			const auto title = object.value(QStringLiteral("title")).toString();
+			if (object.value(QStringLiteral("category")).toString() == category() &&
+				(needle.isEmpty() || title.contains(needle, Qt::CaseInsensitive)) &&
+				std::none_of(tables.cbegin(), tables.cend(), [&id](const Table& item) { return item.id == id; }))
+			{
+				card(page, title)->addWidget(label(waiting(category()), "muted"));
+			}
+		}
+	}
 	for (const auto& data : std::as_const(tables))
 	{
 		auto layout = card(page, data.title);
@@ -1821,6 +1946,7 @@ bool RemoteSettingsDialog::send(const QHash<QString, QJsonArray>& changes, const
 	// после изменений значения читаются заново
 	m_answers.clear();
 	showCategory(QStringLiteral("history"));
+	loadAll(false);
 	scheduleRender();
 	return true;
 }
@@ -1922,7 +2048,7 @@ void RemoteSettingsDialog::renderHistory(QVBoxLayout* page)
 	auto summary = card(page, QStringLiteral("Последняя отправка"));
 	auto totals = label(m_batch.isNull() ? QStringLiteral("В этом окне ещё ничего не отправлялось.") :
 							QStringLiteral("Готово операций: %1 · ошибок: %2 · выполняется компьютеров: %3 · нужна перезагрузка: %4 · в очереди: %5")
-								.arg(ok).arg(failed).arg(m_manager.pending()).arg(reboot).arg(m_manager.postponed().size()));
+								.arg(ok).arg(failed).arg(m_manager.pendingApply()).arg(reboot).arg(m_manager.postponed().size()));
 	totals->setObjectName(QStringLiteral("historySummary"));
 	summary->addWidget(totals);
 
@@ -1934,7 +2060,7 @@ void RemoteSettingsDialog::renderHistory(QVBoxLayout* page)
 	auto restore = button(QStringLiteral("Вернуть прежние у выделенных"));
 	restore->setObjectName(QStringLiteral("historyRestore"));
 	auto stop = button(QStringLiteral("Отменить неотправленные"));
-	stop->setEnabled(m_manager.pending() > 0);
+	stop->setEnabled(m_manager.pendingApply() > 0);
 	auto drop = button(QStringLiteral("Очистить очередь"));
 	auto save = button(QStringLiteral("Экспорт в CSV…"));
 	save->setObjectName(QStringLiteral("historyExport"));

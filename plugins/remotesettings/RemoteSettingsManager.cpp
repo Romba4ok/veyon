@@ -67,8 +67,27 @@ QString RemoteSettingsManager::directory()
 
 
 
+int RemoteSettingsManager::pendingApply() const
+{
+	const auto isApply = [](const Request& request) {
+		return request.body.value(QStringLiteral("op")).toString() == QStringLiteral("apply");
+	};
+	return int(std::count_if(m_waiting.cbegin(), m_waiting.cend(), isApply) +
+			   std::count_if(m_running.cbegin(), m_running.cend(), isApply));
+}
+
+
+
 void RemoteSettingsManager::query(const ComputerControlInterface::Pointer& computer, const QString& category)
 {
+	// тот же раздел того же компьютера уже ждёт отправки
+	for (const auto& request : std::as_const(m_waiting))
+	{
+		if (request.computer == computer && request.body.value(QStringLiteral("category")).toString() == category)
+		{
+			return;
+		}
+	}
 	enqueue({QUuid::createUuid(), computer,
 			 {{QStringLiteral("op"), QStringLiteral("query")}, {QStringLiteral("category"), category}}, {}});
 }
@@ -247,7 +266,16 @@ void RemoteSettingsManager::sendNext()
 		connect(request.deadline, &QTimer::timeout, this, [this, id]() {
 			const auto expired = m_running.take(id);
 			expired.deadline->deleteLater();
-			complete(expired, QStringLiteral("нет ответа (на компьютере старая версия Veyon без панели или он занят)"), {});
+			const auto silent = QStringLiteral("нет ответа (на компьютере старая версия Veyon без панели или он занят)");
+			complete(expired, silent, {});
+			for (int i = int(m_waiting.size()) - 1; i >= 0; --i)
+			{
+				if (m_waiting.at(i).computer == expired.computer &&
+					m_waiting.at(i).body.value(QStringLiteral("op")).toString() == QStringLiteral("query"))
+				{
+					complete(m_waiting.takeAt(i), silent, {});
+				}
+			}
 			sendNext();
 			Q_EMIT progressChanged();
 		});
@@ -295,7 +323,14 @@ void RemoteSettingsManager::cancelPending()
 	const auto waiting = std::exchange(m_waiting, {});
 	for (const auto& request : waiting)
 	{
-		complete(request, QStringLiteral("отменено до отправки"), {});
+		if (request.body.value(QStringLiteral("op")).toString() == QStringLiteral("apply"))
+		{
+			complete(request, QStringLiteral("отменено до отправки"), {});
+		}
+		else
+		{
+			m_waiting.append(request);
+		}
 	}
 	Q_EMIT progressChanged();
 }

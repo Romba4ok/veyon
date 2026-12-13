@@ -43,6 +43,7 @@ public:
 	void receive(const ComputerControlInterface::Pointer& computer, const QUuid& id, const QByteArray& data);
 	// убрать из очереди то, что ещё не отправлено
 	void cancelPending();
+	int pendingApply() const;
 	int pending() const
 	{
 		return int(m_waiting.size() + m_running.size());

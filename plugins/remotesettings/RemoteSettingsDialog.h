@@ -65,6 +65,12 @@ private:
 	QString category() const;
 	void showCategory(const QString& id);
 	void load(const QString& id, bool force);
+	// все разделы сразу, чтобы данные были готовы к моменту, когда их откроют
+	void loadAll(bool force);
+	// хоть один компьютер уже прислал этот раздел
+	bool answered(const QString& id) const;
+	// что писать вместо значения, пока его нет
+	QString waiting(const QString& id) const;
 	void received(const QString& host, const QString& category, const QString& error, const QJsonObject& answer);
 	void scheduleRender();
 	void render();

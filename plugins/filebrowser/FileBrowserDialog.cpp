@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <QCloseEvent>
+#include <QDesktopServices>
+#include <QMenu>
+#include <QPlainTextEdit>
+#include <QShortcut>
+#include <QStringConverter>
+#include <QUrl>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -31,6 +37,10 @@ namespace
 // столько ждём ответа: дольше одна часть файла по локальной сети не идёт
 constexpr int ReplyTimeout = 30 * 1000;
 constexpr int MaximumDepth = 20;
+// копирование папки на самом ПК идёт долго
+constexpr int ActionTimeout = 10 * 60 * 1000;
+// больше во встроенном редакторе не открывается
+constexpr qint64 MaximumTextSize = 1024 * 1024;
 
 
 QPushButton* button(const QString& text, const char* name, const char* kind = nullptr)
@@ -69,6 +79,142 @@ QString joined(const QString& folder, const QString& name)
 {
 	return folder.endsWith(QLatin1Char('/')) ? folder + name : folder + QLatin1Char('/') + name;
 }
+
+
+// эти открываются своей программой; всё, что может запуститься (exe, bat, js, py, ярлыки…), — никогда
+bool isDocument(const QString& name)
+{
+	static const QStringList Safe{
+		QStringLiteral("docx"), QStringLiteral("xlsx"), QStringLiteral("pptx"), QStringLiteral("odt"),
+		QStringLiteral("ods"), QStringLiteral("odp"), QStringLiteral("pdf"), QStringLiteral("png"),
+		QStringLiteral("jpg"), QStringLiteral("jpeg"), QStringLiteral("gif"), QStringLiteral("bmp"),
+		QStringLiteral("webp"), QStringLiteral("mp3"), QStringLiteral("wav"), QStringLiteral("mp4"),
+		QStringLiteral("avi"), QStringLiteral("mkv")};
+	return Safe.contains(QFileInfo(name).suffix().toLower());
+}
+
+
+// простой редактор: сохраняет в той же кодировке и с теми же переводами строк
+class TextEditor : public QDialog
+{
+public:
+	TextEditor(const QString& path, const QString& title, QWidget* parent) :
+		QDialog(parent, Qt::Window),
+		m_path(path),
+		m_text(new QPlainTextEdit)
+	{
+		setObjectName(QStringLiteral("fileEditor"));
+		setWindowTitle(QStringLiteral("%1 — редактирование").arg(title));
+		setAttribute(Qt::WA_DeleteOnClose);
+		resize(760, 560);
+		auto layout = new QVBoxLayout(this);
+		m_text->setObjectName(QStringLiteral("fileEditorText"));
+		layout->addWidget(m_text);
+		auto buttons = new QHBoxLayout;
+		buttons->addStretch();
+		auto close = button(QStringLiteral("Закрыть"), "fileEditorClose");
+		auto save = button(QStringLiteral("Сохранить на ПК ученика"), "fileEditorSave", "primary");
+		buttons->addWidget(close);
+		buttons->addWidget(save);
+		layout->addLayout(buttons);
+		connect(close, &QPushButton::clicked, this, &QDialog::close);
+		connect(save, &QPushButton::clicked, this, [this]() { store(); });
+		connect(new QShortcut(QKeySequence::Save, this), &QShortcut::activated, this, [this]() { store(); });
+	}
+
+	std::function<void()> saved;
+
+	// false — это не текст
+	bool load()
+	{
+		QFile file(m_path);
+		if (file.open(QIODevice::ReadOnly) == false)
+		{
+			return false;
+		}
+		const auto data = file.read(MaximumTextSize + 1);
+		const auto detected = QStringConverter::encodingForData(data);
+		m_bom = detected.has_value();
+		m_encoding = detected.value_or(QStringConverter::Utf8);
+		if (data.size() > MaximumTextSize || (m_bom == false && data.contains('\0')))
+		{
+			return false;
+		}
+		QStringDecoder decoder(m_encoding);
+		QString text = decoder(data);
+		// не UTF-8 — старая кодировка Windows
+		if (decoder.hasError() && m_bom == false)
+		{
+			m_encoding = QStringConverter::System;
+			text = QStringDecoder(m_encoding)(data);
+		}
+		m_windows = text.contains(QStringLiteral("\r\n"));
+		text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+		m_text->setPlainText(text);
+		m_text->document()->setModified(false);
+		return true;
+	}
+
+protected:
+	void closeEvent(QCloseEvent* event) override
+	{
+		if (m_text->document()->isModified())
+		{
+			const auto answer = QMessageBox::question(this, windowTitle(), QStringLiteral("Сохранить изменения?"),
+													  QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+			if (answer == QMessageBox::Cancel)
+			{
+				event->ignore();
+				return;
+			}
+			if (answer == QMessageBox::Save)
+			{
+				store();
+			}
+		}
+		QDialog::closeEvent(event);
+	}
+
+	void reject() override
+	{
+		close();
+	}
+
+private:
+	void store()
+	{
+		auto text = m_text->toPlainText();
+		if (m_windows)
+		{
+			text.replace(QStringLiteral("\n"), QStringLiteral("\r\n"));
+		}
+		QStringEncoder encoder(m_encoding, m_bom ? QStringConverter::Flag::WriteBom : QStringConverter::Flag::Default);
+		QByteArray data = encoder(text);
+		// в старую кодировку не всё помещается — тогда UTF-8, чтобы буквы не пропали
+		if (encoder.hasError())
+		{
+			data = text.toUtf8();
+		}
+		QFile file(m_path);
+		if (file.open(QIODevice::WriteOnly | QIODevice::Truncate) == false || file.write(data) != data.size())
+		{
+			QMessageBox::warning(this, windowTitle(), file.errorString());
+			return;
+		}
+		file.close();
+		m_text->document()->setModified(false);
+		if (saved)
+		{
+			saved();
+		}
+	}
+
+	const QString m_path;
+	QPlainTextEdit* m_text;
+	QStringConverter::Encoding m_encoding = QStringConverter::Utf8;
+	bool m_bom = false;
+	bool m_windows = false;
+};
 
 }
 
@@ -172,17 +318,38 @@ FileBrowserDialog::FileBrowserDialog(const QString& computerName, QWidget* paren
 	connect(m_deadline, &QTimer::timeout, this, &FileBrowserDialog::timedOut);
 
 	confirmReplace = [this](const QString& name) { return mayReplace(name); };
+	confirmDelete = [this](const QString& what) {
+		return MapTheme::confirmDestructive(this, QStringLiteral("Удалить на ПК ученика?"),
+											QStringLiteral("%1 попадёт в корзину на компьютере ученика.").arg(what),
+											QStringLiteral("Удалить"));
+	};
+	confirmSaveBack = [this](const QString& name) {
+		return QMessageBox::question(this, windowTitle(),
+									 QStringLiteral("«%1» изменён. Сохранить на ПК ученика?").arg(name)) == QMessageBox::Yes;
+	};
+
+	m_table->setContextMenuPolicy(Qt::CustomContextMenu);
+	connect(m_table, &QWidget::customContextMenuRequested, this, &FileBrowserDialog::showMenu);
+	const auto shortcut = [this](const QKeySequence& keys, const std::function<void()>& action) {
+		auto item = new QShortcut(keys, m_table);
+		item->setContext(Qt::WidgetShortcut);
+		connect(item, &QShortcut::activated, this, action);
+	};
+	shortcut(Qt::Key_Delete, [this]() { removeSelected(); });
+	shortcut(Qt::Key_F2, [this]() { askRename(); });
+	shortcut(QKeySequence::Copy, [this]() { copySelected(false); });
+	shortcut(QKeySequence::Cut, [this]() { copySelected(true); });
+	shortcut(QKeySequence::Paste, [this]() { paste(m_current); });
+	shortcut(Qt::Key_F5, [this]() { open(m_current); });
+	shortcut(Qt::Key_Backspace, [this]() { m_up->click(); });
+	shortcut(Qt::Key_Return, [this]() { openSelected(false); });
+	shortcut(Qt::Key_Enter, [this]() { openSelected(false); });
 
 	connect(m_places, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
 		open(item->data(Qt::UserRole).toString());
 	});
 	connect(m_table, &QTableWidget::itemSelectionChanged, this, &FileBrowserDialog::updateButtons);
-	connect(m_table, &QTableWidget::cellDoubleClicked, this, [this](int row) {
-		if (row < m_entries.size() && m_entries.at(row).directory)
-		{
-			open(m_entries.at(row).path);
-		}
-	});
+	connect(m_table, &QTableWidget::cellDoubleClicked, this, [this]() { openSelected(false); });
 	connect(m_back, &QPushButton::clicked, this, [this]() {
 		if (m_history.size() > 1)
 		{
@@ -236,7 +403,8 @@ FileBrowserDialog::FileBrowserDialog(const QString& computerName, QWidget* paren
 			QMessageBox::warning(this, windowTitle(), QStringLiteral("Такое название папке дать нельзя."));
 			return;
 		}
-		enqueue({Job::Type::MakeDir, joined(m_current, name), {}, 0, 0});
+		startBatch(Batch::Action);
+		enqueue({Job::Type::MakeDir, joined(m_current, name)});
 	});
 
 	updateButtons();
@@ -257,7 +425,9 @@ int FileBrowserDialog::send(const QString& operation, QVariantMap data)
 	++m_sequence;
 	data.insert(QStringLiteral("seq"), m_sequence);
 	data.insert(QStringLiteral("op"), operation);
-	m_deadline->start(ReplyTimeout);
+	const auto slow = operation == QStringLiteral("copy") || operation == QStringLiteral("move") ||
+					  operation == QStringLiteral("delete");
+	m_deadline->start(slow ? ActionTimeout : ReplyTimeout);
 	Q_EMIT request(data);
 	return m_sequence;
 }
@@ -408,7 +578,7 @@ void FileBrowserDialog::updateButtons()
 	m_sendFolder->setEnabled(m_busy == false && open);
 	m_newFolder->setEnabled(m_busy == false && open);
 	m_cancel->setVisible(m_busy);
-	m_progress->setVisible(m_busy);
+	m_progress->setVisible(m_busy && m_total > 0);
 }
 
 
@@ -421,7 +591,7 @@ void FileBrowserDialog::downloadSelected(const QString& folder)
 	}
 	const auto rows = m_table->selectionModel()->selectedRows();
 	m_target = folder;
-	m_uploading = false;
+	startBatch(Batch::Download);
 	for (const auto& index : rows)
 	{
 		if (index.row() >= m_entries.size())
@@ -493,7 +663,7 @@ void FileBrowserDialog::upload(const QStringList& localPaths)
 	{
 		return;
 	}
-	m_uploading = true;
+	startBatch(Batch::Upload);
 	for (const auto& path : localPaths)
 	{
 		addLocal(path, m_current, 0);
@@ -511,7 +681,6 @@ void FileBrowserDialog::enqueue(const Job& job)
 	m_jobs.enqueue(job);
 	if (m_busy == false)
 	{
-		m_uploading = true;
 		nextJob();
 	}
 }
@@ -529,7 +698,7 @@ void FileBrowserDialog::nextJob()
 	m_busy = true;
 	m_job = m_jobs.dequeue();
 	m_offset = 0;
-	m_overwrite = false;
+	m_overwrite = m_job.overwrite;
 	updateButtons();
 
 	const QVariantMap path{{QStringLiteral("path"), m_job.remote}};
@@ -542,6 +711,14 @@ void FileBrowserDialog::nextJob()
 	case Job::Type::MakeDir:
 		m_jobSequence = send(QStringLiteral("mkdir"), path);
 		break;
+	case Job::Type::Action:
+	{
+		auto values = m_job.values;
+		values.insert(QStringLiteral("path"), m_job.remote);
+		m_status->setText(QStringLiteral("Выполняется: %1").arg(name));
+		m_jobSequence = send(m_job.operation, values);
+		break;
+	}
 	case Job::Type::Get:
 		m_status->setText(QStringLiteral("Скачивается: %1").arg(name));
 		if (QFileInfo::exists(m_job.local) && confirmReplace(QFileInfo(m_job.local).fileName()) == false)
@@ -646,6 +823,7 @@ void FileBrowserDialog::jobReply(const QVariantMap& reply)
 		break;
 	}
 	case Job::Type::MakeDir:
+	case Job::Type::Action:
 		nextJob();
 		break;
 	case Job::Type::Get:
@@ -674,6 +852,10 @@ void FileBrowserDialog::jobReply(const QVariantMap& reply)
 			return;
 		}
 		++m_files;
+		if (m_job.done)
+		{
+			m_job.done();
+		}
 		nextJob();
 		break;
 	}
@@ -721,18 +903,25 @@ void FileBrowserDialog::finishBatch()
 	m_busy = false;
 	if (worked)
 	{
-		auto text = m_uploading ? QStringLiteral("Готово: отправлено файлов — %1").arg(m_files) :
-								  QStringLiteral("Готово: скачано файлов — %1 в %2").arg(m_files)
-									  .arg(QDir::toNativeSeparators(m_target));
+		auto text = m_batch == Batch::Upload ? QStringLiteral("Готово: отправлено файлов — %1").arg(m_files) :
+					m_batch == Batch::Download ? QStringLiteral("Готово: скачано файлов — %1 в %2").arg(m_files)
+													 .arg(QDir::toNativeSeparators(m_target)) :
+					m_batch == Batch::Save ? QStringLiteral("Сохранено на ПК ученика") :
+					m_batch == Batch::Open ? QStringLiteral("Открыто у вас. После сохранения вернитесь в это окно") :
+											 QStringLiteral("Готово");
 		if (m_errors.isEmpty() == false)
 		{
+			if (m_batch != Batch::Upload && m_batch != Batch::Download)
+			{
+				text.clear();
+			}
 			text += QStringLiteral("\nНе получилось (%1): %2").arg(m_errors.size())
 						.arg(m_errors.mid(0, 3).join(QStringLiteral("; ")));
 		}
-		m_status->setText(text);
-		if (m_uploading)
+		m_status->setText(text.trimmed());
+		if (m_batch != Batch::Download && m_batch != Batch::Open)
 		{
-			refresh(text);
+			refresh(text.trimmed());
 		}
 	}
 	m_errors.clear();
@@ -812,6 +1001,351 @@ bool FileBrowserDialog::mayReplace(const QString& name)
 
 
 
+void FileBrowserDialog::startBatch(Batch batch)
+{
+	if (m_busy == false)
+	{
+		m_batch = batch;
+	}
+}
+
+
+
+QList<FileBrowserDialog::Entry> FileBrowserDialog::selection() const
+{
+	QList<Entry> result;
+	const auto rows = m_table->selectionModel()->selectedRows();
+	for (const auto& index : rows)
+	{
+		if (index.row() < m_entries.size())
+		{
+			result.append(m_entries.at(index.row()));
+		}
+	}
+	return result;
+}
+
+
+
+void FileBrowserDialog::addAction(const QString& operation, const QString& remote, const QVariantMap& values)
+{
+	Job job{Job::Type::Action, remote};
+	job.operation = operation;
+	job.values = values;
+	m_jobs.enqueue(job);
+}
+
+
+
+void FileBrowserDialog::removeSelected()
+{
+	const auto selected = selection();
+	if (m_busy || selected.isEmpty() ||
+		confirmDelete(selected.size() == 1 ? QStringLiteral("«%1»").arg(selected.first().name) :
+											 QStringLiteral("Выбранное (%1)").arg(selected.size())) == false)
+	{
+		return;
+	}
+	startBatch(Batch::Action);
+	for (const auto& item : selected)
+	{
+		addAction(QStringLiteral("delete"), item.path);
+	}
+	nextJob();
+}
+
+
+
+void FileBrowserDialog::askRename()
+{
+	const auto selected = selection();
+	if (m_busy || selected.size() != 1)
+	{
+		return;
+	}
+	const auto name = QInputDialog::getText(this, windowTitle(), QStringLiteral("Новое имя:"), QLineEdit::Normal,
+											selected.first().name).trimmed();
+	if (name.isEmpty() == false)
+	{
+		renameSelected(name);
+	}
+}
+
+
+
+void FileBrowserDialog::renameSelected(const QString& name)
+{
+	const auto selected = selection();
+	if (m_busy || selected.size() != 1 || name == selected.first().name)
+	{
+		return;
+	}
+	if (FileOps::isSafeName(name) == false)
+	{
+		QMessageBox::warning(this, windowTitle(), QStringLiteral("Такое имя дать нельзя."));
+		return;
+	}
+	startBatch(Batch::Action);
+	addAction(QStringLiteral("rename"), selected.first().path, {{QStringLiteral("name"), name}});
+	nextJob();
+}
+
+
+
+void FileBrowserDialog::createFile(const QString& name)
+{
+	if (m_busy || m_current.isEmpty())
+	{
+		return;
+	}
+	if (FileOps::isSafeName(name) == false)
+	{
+		QMessageBox::warning(this, windowTitle(), QStringLiteral("Такое имя дать нельзя."));
+		return;
+	}
+	startBatch(Batch::Action);
+	addAction(QStringLiteral("newfile"), joined(m_current, name));
+	nextJob();
+}
+
+
+
+void FileBrowserDialog::copySelected(bool cut)
+{
+	const auto selected = selection();
+	if (selected.isEmpty())
+	{
+		return;
+	}
+	m_clipboard.clear();
+	for (const auto& item : selected)
+	{
+		m_clipboard.append(item.path);
+	}
+	m_cut = cut;
+	m_status->setText(QStringLiteral("%1: %2. Откройте папку и нажмите «Вставить»")
+						  .arg(cut ? QStringLiteral("Вырезано") : QStringLiteral("Скопировано")).arg(selected.size()));
+}
+
+
+
+void FileBrowserDialog::paste(const QString& folder)
+{
+	if (m_busy || folder.isEmpty() || m_clipboard.isEmpty())
+	{
+		return;
+	}
+	startBatch(Batch::Action);
+	for (const auto& path : std::as_const(m_clipboard))
+	{
+		addAction(m_cut ? QStringLiteral("move") : QStringLiteral("copy"), path, {{QStringLiteral("to"), folder}});
+	}
+	if (m_cut)
+	{
+		m_clipboard.clear();
+	}
+	nextJob();
+}
+
+
+
+void FileBrowserDialog::openSelected(bool edit)
+{
+	const auto selected = selection();
+	if (selected.size() != 1)
+	{
+		return;
+	}
+	const auto item = selected.first();
+	if (item.directory)
+	{
+		open(item.path);
+		return;
+	}
+	if (m_busy || FileOps::isSafeName(item.name) == false)
+	{
+		return;
+	}
+	const auto document = isDocument(item.name);
+	if (document == false && item.size > MaximumTextSize)
+	{
+		m_status->setText(QStringLiteral("«%1» здесь открыть нельзя — скачайте его к себе").arg(item.name));
+		return;
+	}
+
+	const auto folder = m_temp.filePath(QString::number(++m_openCount));
+	QDir().mkpath(folder);
+	Job job{Job::Type::Get, item.path, joined(folder, item.name), item.size};
+	const auto local = job.local;
+	const auto remote = item.path;
+	job.done = [this, local, remote, document, edit]() {
+		// «Редактировать» у картинки или PDF открывает их программу: текстом это не правится
+		if (document == false)
+		{
+			// после обмена, чтобы окно не открывалось посреди разбора ответа
+			QTimer::singleShot(0, this, [this, local, remote]() { editText(local, remote); });
+			return;
+		}
+		// пометка «из сети»: Office откроет чужой документ в защищённом просмотре
+		QFile zone(local + QStringLiteral(":Zone.Identifier"));
+		if (zone.open(QIODevice::WriteOnly))
+		{
+			zone.write("[ZoneTransfer]\r\nZoneId=3\r\n");
+			zone.close();
+		}
+		const QFileInfo info(local);
+		m_opened.append({local, remote, info.lastModified(), info.size()});
+		QDesktopServices::openUrl(QUrl::fromLocalFile(local));
+	};
+	m_total += item.size;
+	startBatch(Batch::Open);
+	enqueue(job);
+}
+
+
+
+void FileBrowserDialog::editText(const QString& local, const QString& remote)
+{
+	auto editor = new TextEditor(local, QFileInfo(local).fileName(), this);
+	if (editor->load() == false)
+	{
+		delete editor;
+		m_status->setText(QStringLiteral("Это не текстовый файл — скачайте его к себе"));
+		return;
+	}
+	editor->saved = [this, local, remote]() { saveBack(local, remote); };
+	editor->show();
+}
+
+
+
+void FileBrowserDialog::saveBack(const QString& local, const QString& remote)
+{
+	const auto size = QFileInfo(local).size();
+	Job job{Job::Type::Put, remote, local, size};
+	job.overwrite = true;
+	m_total += size;
+	startBatch(Batch::Save);
+	enqueue(job);
+}
+
+
+
+void FileBrowserDialog::checkOpened()
+{
+	if (m_asking || m_busy)
+	{
+		return;
+	}
+	m_asking = true;
+	for (int i = 0; i < m_opened.size(); ++i)
+	{
+		const QFileInfo info(m_opened.at(i).local);
+		if (info.exists() == false ||
+			(info.lastModified() == m_opened.at(i).time && info.size() == m_opened.at(i).size))
+		{
+			continue;
+		}
+		m_opened[i].time = info.lastModified();
+		m_opened[i].size = info.size();
+		const auto local = m_opened.at(i).local;
+		const auto remote = m_opened.at(i).remote;
+		if (confirmSaveBack(info.fileName()))
+		{
+			saveBack(local, remote);
+		}
+	}
+	m_asking = false;
+}
+
+
+
+void FileBrowserDialog::changeEvent(QEvent* event)
+{
+	QDialog::changeEvent(event);
+	if (event->type() == QEvent::ActivationChange && isActiveWindow() && m_opened.isEmpty() == false)
+	{
+		QTimer::singleShot(0, this, &FileBrowserDialog::checkOpened);
+	}
+}
+
+
+
+void FileBrowserDialog::showMenu(const QPoint& position)
+{
+	const auto row = m_table->rowAt(position.y());
+	if (row < 0)
+	{
+		m_table->clearSelection();
+	}
+	else if (m_table->selectionModel()->isRowSelected(row) == false)
+	{
+		m_table->selectRow(row);
+	}
+
+	const auto selected = selection();
+	const auto free = m_busy == false && m_current.isEmpty() == false;
+	QMenu menu(this);
+	menu.setObjectName(QStringLiteral("fileMenu"));
+	const auto add = [](QMenu* target, const QString& text, const char* name, bool enabled,
+						const std::function<void()>& run, const QKeySequence& keys = {}) {
+		auto action = target->addAction(text);
+		action->setObjectName(QLatin1String(name));
+		action->setEnabled(enabled);
+		action->setShortcut(keys);
+		QObject::connect(action, &QAction::triggered, target, run);
+	};
+
+	if (selected.isEmpty() == false)
+	{
+		const auto single = selected.size() == 1;
+		const auto file = single && selected.first().directory == false;
+		add(&menu, QStringLiteral("Открыть"), "menuOpen", single && (selected.first().directory || free),
+			[this]() { openSelected(false); }, Qt::Key_Enter);
+		if (file)
+		{
+			add(&menu, QStringLiteral("Редактировать"), "menuEdit", free, [this]() { openSelected(true); });
+		}
+		add(&menu, QStringLiteral("Скачать к себе…"), "menuDownload", m_busy == false, [this]() { m_download->click(); });
+		menu.addSeparator();
+		add(&menu, QStringLiteral("Вырезать"), "menuCut", free, [this]() { copySelected(true); }, QKeySequence::Cut);
+		add(&menu, QStringLiteral("Копировать"), "menuCopy", free, [this]() { copySelected(false); }, QKeySequence::Copy);
+		if (single && selected.first().directory)
+		{
+			const auto folder = selected.first().path;
+			add(&menu, QStringLiteral("Вставить в эту папку"), "menuPasteInto", free && m_clipboard.isEmpty() == false,
+				[this, folder]() { paste(folder); });
+		}
+		menu.addSeparator();
+		add(&menu, QStringLiteral("Переименовать…"), "menuRename", free && single, [this]() { askRename(); }, Qt::Key_F2);
+		add(&menu, QStringLiteral("Удалить"), "menuDelete", free, [this]() { removeSelected(); }, Qt::Key_Delete);
+	}
+	else
+	{
+		add(&menu, QStringLiteral("Вставить"), "menuPaste", free && m_clipboard.isEmpty() == false,
+			[this]() { paste(m_current); }, QKeySequence::Paste);
+		auto create = menu.addMenu(QStringLiteral("Создать"));
+		create->setEnabled(free);
+		add(create, QStringLiteral("Папку…"), "menuNewFolder", free, [this]() { m_newFolder->click(); });
+		add(create, QStringLiteral("Текстовый документ…"), "menuNewFile", free, [this]() {
+			const auto name = QInputDialog::getText(this, windowTitle(), QStringLiteral("Название файла:"), QLineEdit::Normal,
+													QStringLiteral("Новый документ.txt")).trimmed();
+			if (name.isEmpty() == false)
+			{
+				createFile(name);
+			}
+		});
+		menu.addSeparator();
+		add(&menu, QStringLiteral("Отправить файлы…"), "menuSendFiles", free, [this]() { m_sendFiles->click(); });
+		add(&menu, QStringLiteral("Отправить папку…"), "menuSendFolder", free, [this]() { m_sendFolder->click(); });
+		menu.addSeparator();
+		add(&menu, QStringLiteral("Обновить"), "menuRefresh", true, [this]() { m_refresh->click(); }, Qt::Key_F5);
+	}
+	menu.exec(m_table->viewport()->mapToGlobal(position));
+}
+
+
+
 void FileBrowserDialog::reject()
 {
 	close();
@@ -821,7 +1355,16 @@ void FileBrowserDialog::reject()
 
 void FileBrowserDialog::closeEvent(QCloseEvent* event)
 {
-	if (m_busy && QMessageBox::question(this, windowTitle(), QStringLiteral("Передача не закончена. Прервать и закрыть?"))
+	const auto editors = findChildren<QDialog*>(QStringLiteral("fileEditor"));
+	for (auto editor : editors)
+	{
+		if (editor->isVisible() && editor->close() == false)
+		{
+			event->ignore();
+			return;
+		}
+	}
+	if (m_busy && QMessageBox::question(this, windowTitle(), QStringLiteral("Действие не закончено. Прервать и закрыть?"))
 					  != QMessageBox::Yes)
 	{
 		event->ignore();

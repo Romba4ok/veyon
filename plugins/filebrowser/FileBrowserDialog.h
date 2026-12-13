@@ -6,13 +6,16 @@
 
 #include <functional>
 
+#include <QDateTime>
 #include <QDialog>
 #include <QFile>
 #include <QQueue>
+#include <QTemporaryDir>
 #include <QVariantMap>
 
 class QLabel;
 class QListWidget;
+class QMenu;
 class QProgressBar;
 class QPushButton;
 class QTableWidget;
@@ -32,6 +35,13 @@ public:
 	void downloadSelected(const QString& folder);
 	// отправить файлы и папки в открытую папку ученика
 	void upload(const QStringList& localPaths);
+	// действия из меню по правой кнопке; имена — из открытой папки
+	void removeSelected();
+	void renameSelected(const QString& name);
+	void createFile(const QString& name);
+	void copySelected(bool cut);
+	void paste(const QString& folder);
+	void openSelected(bool edit);
 	bool isBusy() const
 	{
 		return m_busy;
@@ -43,12 +53,16 @@ public:
 
 	// вопрос «заменить?»: true — заменить. Подменяется в проверке
 	std::function<bool(const QString&)> confirmReplace;
+	// вопрос перед удалением и перед записью изменённого файла обратно
+	std::function<bool(const QString&)> confirmDelete;
+	std::function<bool(const QString&)> confirmSaveBack;
 
 Q_SIGNALS:
 	void request(const QVariantMap& data);
 
 protected:
 	void closeEvent(QCloseEvent* event) override;
+	void changeEvent(QEvent* event) override;
 	void dragEnterEvent(QDragEnterEvent* event) override;
 	void dropEvent(QDropEvent* event) override;
 	void reject() override;
@@ -63,12 +77,25 @@ private:
 		QString time;
 	};
 	struct Job {
-		enum class Type { List, Get, Put, MakeDir };
+		enum class Type { List, Get, Put, MakeDir, Action };
 		Type type = Type::Get;
 		QString remote;
 		QString local;
 		qint64 size = 0;
 		int depth = 0;
+		// Action: операция на ПК ученика и её параметры
+		QString operation;
+		QVariantMap values;
+		bool overwrite = false;
+		std::function<void()> done;
+	};
+	enum class Batch { Download, Upload, Action, Open, Save };
+	// скачанное для просмотра: если его изменят, предлагается вернуть на ПК ученика
+	struct Opened {
+		QString local;
+		QString remote;
+		QDateTime time;
+		qint64 size = 0;
 	};
 
 	int send(const QString& operation, QVariantMap data);
@@ -76,6 +103,14 @@ private:
 	void showPlaces(const QVariantList& entries);
 	void showEntries(const QVariantList& entries, bool truncated);
 	void updateButtons();
+	QList<Entry> selection() const;
+	void showMenu(const QPoint& position);
+	void addAction(const QString& operation, const QString& remote, const QVariantMap& values = {});
+	void startBatch(Batch batch);
+	void editText(const QString& local, const QString& remote);
+	void saveBack(const QString& local, const QString& remote);
+	void checkOpened();
+	void askRename();
 	// перечитать открытую папку, оставив в строке состояния этот текст
 	void refresh(const QString& status);
 
@@ -123,7 +158,13 @@ private:
 	qint64 m_total = 0;
 	qint64 m_done = 0;
 	int m_files = 0;
-	bool m_uploading = false;
+	Batch m_batch = Batch::Download;
+	QStringList m_clipboard;
+	bool m_cut = false;
+	QTemporaryDir m_temp;
+	QList<Opened> m_opened;
+	int m_openCount = 0;
+	bool m_asking = false;
 	bool m_keepStatus = false;
 	QString m_target;
 	QStringList m_errors;

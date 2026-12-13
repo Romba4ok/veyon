@@ -438,7 +438,16 @@ function Resolve-Name([string]$text) {
 	if ([Veyon.Shlwapi]::SHLoadIndirectString($text, $result, 512, [IntPtr]::Zero) -eq 0) { "$result" } else { '' }
 }
 
+# названия и списки программ читаются по одному разу: типов много, и без этого раздел открывался минутами
+$script:progNames = @{}
+$script:handlers = @{}
+$script:registered = $null
+
 function Get-ProgIdName([string]$id) {
+	if (-not $script:progNames.ContainsKey($id)) { $script:progNames[$id] = "$(Find-ProgIdName $id)" }
+	$script:progNames[$id]
+}
+function Find-ProgIdName([string]$id) {
 	# у zip-папок Windows в окне выбора называет это «Проводник», а в файле программы — по-английски
 	if ($id -eq 'CompressedFolder') { return 'Проводник' }
 	$sid = (Get-ActiveUser).Sid
@@ -459,22 +468,43 @@ function Get-ProgIdName([string]$id) {
 
 # программы для типа файла или ссылки: заявленные в Windows (для всех и поставленные только вошедшему) и те,
 # что числятся в «Открыть с помощью»
+# программы, объявившие себя в Windows, с их разделами реестра
+function Get-RegisteredApps {
+	if ($null -eq $script:registered) {
+		$sid = (Get-ActiveUser).Sid
+		$script:registered = @(foreach ($source in @(@('HKLM:', 'Machine'), @("Registry::HKEY_USERS\$sid", 'User'))) {
+			$key = Get-Item -LiteralPath "$($source[0])\SOFTWARE\RegisteredApplications" -ErrorAction SilentlyContinue
+			if (-not $key) { continue }
+			foreach ($registered in $key.GetValueNames()) {
+				$path = "$($source[0])\$($key.GetValue($registered))"
+				$entry = @{ registered = $registered; scope = $source[1]; path = $path; name = $null; types = @{} }
+				foreach ($section in 'FileAssociations', 'URLAssociations') {
+					$values = Get-Item -LiteralPath "$path\$section" -ErrorAction SilentlyContinue
+					if ($values) { foreach ($type in $values.GetValueNames()) { $entry.types["$section $type"] = "$($values.GetValue($type))" } }
+				}
+				$entry
+			}
+		})
+	}
+	$script:registered
+}
 function Get-Handlers([string]$type) {
+	if (-not $script:handlers.ContainsKey($type)) { $script:handlers[$type] = @(Find-Handlers $type) }
+	$script:handlers[$type]
+}
+function Find-Handlers([string]$type) {
 	$sid = (Get-ActiveUser).Sid
 	$section = if ($type.StartsWith('.')) { 'FileAssociations' } else { 'URLAssociations' }
 	$found = [ordered]@{}
-	foreach ($source in @(@('HKLM:', 'Machine'), @("Registry::HKEY_USERS\$sid", 'User'))) {
-		$key = Get-Item -LiteralPath "$($source[0])\SOFTWARE\RegisteredApplications" -ErrorAction SilentlyContinue
-		if (-not $key) { continue }
-		foreach ($registered in $key.GetValueNames()) {
-			$path = "$($source[0])\$($key.GetValue($registered))"
-			$progId = Get-Reg "$path\$section" $type
-			if (-not $progId) { continue }
-			$name = Resolve-Name "$(Get-Reg $path 'ApplicationName')"
-			if (-not $name) { $name = Get-ProgIdName $progId }
-			if (-not $name) { $name = $registered -replace '[.-][0-9A-Z]{16,}$', '' }
-			if (-not $found.Contains($name)) { $found[$name] = @{ name = $name; progId = $progId; registered = $registered; scope = $source[1] } }
+	foreach ($app in Get-RegisteredApps) {
+		$progId = $app.types["$section $type"]
+		if (-not $progId) { continue }
+		if ($null -eq $app.name) {
+			$app.name = Resolve-Name "$(Get-Reg $app.path 'ApplicationName')"
+			if (-not $app.name) { $app.name = Get-ProgIdName $progId }
+			if (-not $app.name) { $app.name = $app.registered -replace '[.-][0-9A-Z]{16,}$', '' }
 		}
+		if (-not $found.Contains($app.name)) { $found[$app.name] = @{ name = $app.name; progId = $progId; registered = $app.registered; scope = $app.scope } }
 	}
 	if ($type.StartsWith('.')) {
 		foreach ($path in "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$type\OpenWithProgids",
@@ -1107,6 +1137,17 @@ function Write-PerUser($s, [string]$hives, $values) {
 	}
 }
 
+# что вообще есть в панели, без чтения значений: по этому списку окно показывает функции сразу
+function Get-Catalog {
+	$settings = foreach ($s in $Settings.Values) {
+		$item = @{ category = $s.category; id = $s.id; group = $s.group; title = $s.title; type = $s.type }
+		foreach ($key in 'danger', 'reboot') { if ($null -ne $s[$key]) { $item[$key] = $s[$key] } }
+		$item
+	}
+	$tables = foreach ($t in $Tables.Values) { @{ category = $t.category; id = $t.id; title = $t.title; columns = $t.columns } }
+	@{ settings = @($settings); tables = @($tables) }
+}
+
 function Invoke-Query($category) {
 	$settings = foreach ($s in $Settings.Values) {
 		if ($s.category -ne $category) { continue }
@@ -1188,6 +1229,8 @@ try {
 	if ($Request.op -eq 'apply') {
 		$answer = Invoke-Apply $Request.changes
 		if ($script:desktopChanged) { try { Update-Desktop } catch { $answer.warning = "рабочий стол обновится после входа: $($_.Exception.Message)" } }
+	} elseif ($Request.op -eq 'catalog') {
+		$answer = Get-Catalog
 	} else {
 		$answer = Invoke-Query "$($Request.category)"
 	}

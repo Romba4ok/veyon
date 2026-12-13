@@ -107,6 +107,52 @@ QVariantList list(const QString& path, bool& truncated)
 	return result;
 }
 
+
+// «файл.txt» → «файл — копия.txt», как при вставке в проводнике
+QString freeName(const QString& folder, const QString& name, bool directory)
+{
+	const auto dot = directory ? -1 : name.lastIndexOf(QLatin1Char('.'));
+	const auto base = dot > 0 ? name.left(dot) : name;
+	const auto suffix = dot > 0 ? name.mid(dot) : QString();
+	auto result = QDir(folder).filePath(name);
+	for (int i = 1; QFileInfo::exists(result) && i < 100; ++i)
+	{
+		result = QDir(folder).filePath(base + (i == 1 ? QStringLiteral(" — копия") :
+													   QStringLiteral(" — копия (%1)").arg(i)) + suffix);
+	}
+	return result;
+}
+
+
+bool copyTree(const QString& from, const QString& to, int depth)
+{
+	const QFileInfo info(from);
+	if (info.isShortcut() || info.isDir() == false)
+	{
+		return QFile::copy(from, to);
+	}
+	// по ссылкам на папки не ходим: там может быть что угодно и бесконечно
+	if (info.isSymLink() || info.isJunction() || depth > 20 || QDir().mkpath(to) == false)
+	{
+		return false;
+	}
+	bool complete = true;
+	const auto items = QDir(from).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
+	for (const auto& item : items)
+	{
+		complete = copyTree(item.absoluteFilePath(), QDir(to).filePath(item.fileName()), depth + 1) && complete;
+	}
+	return complete;
+}
+
+
+// папку нельзя вставить в неё саму
+bool isInside(const QString& folder, const QString& parent)
+{
+	const auto child = QDir::cleanPath(folder) + QLatin1Char('/');
+	return child.startsWith(QDir::cleanPath(parent) + QLatin1Char('/'), Qt::CaseInsensitive);
+}
+
 }
 
 
@@ -168,6 +214,86 @@ QVariantMap FileOps::handle(const QVariantMap& request)
 
 	const auto offset = request.value(QStringLiteral("offset")).toLongLong();
 
+	if (operation == QStringLiteral("delete") || operation == QStringLiteral("rename") ||
+		operation == QStringLiteral("copy") || operation == QStringLiteral("move"))
+	{
+		const QFileInfo source(path);
+		if (source.exists() == false && source.isSymLink() == false)
+		{
+			return fail(QStringLiteral("такого файла уже нет"));
+		}
+		// диски и папки профиля целиком не трогаются
+		if (QDir(path).isRoot() || isInside(QDir::homePath(), path))
+		{
+			return fail(QStringLiteral("эту папку менять нельзя"));
+		}
+
+		if (operation == QStringLiteral("delete"))
+		{
+			QFile file(path);
+			if (file.moveToTrash() == false)
+			{
+				return fail(QStringLiteral("не удалось убрать в корзину: файл открыт или на этом диске нет корзины"));
+			}
+			return reply;
+		}
+
+		if (operation == QStringLiteral("rename"))
+		{
+			const auto name = request.value(QStringLiteral("name")).toString();
+			if (isSafeName(name) == false)
+			{
+				return fail(QStringLiteral("недопустимое имя"));
+			}
+			const auto target = source.dir().filePath(name);
+			// смена только регистра букв — это тот же файл
+			if (QFileInfo::exists(target) && target.compare(source.absoluteFilePath(), Qt::CaseInsensitive) != 0)
+			{
+				return fail(QStringLiteral("такое имя уже занято"));
+			}
+			if (QDir().rename(path, target) == false)
+			{
+				return fail(QStringLiteral("не удалось переименовать: файл открыт или защищён"));
+			}
+			return reply;
+		}
+
+		const auto folder = request.value(QStringLiteral("to")).toString();
+		if (QDir::isAbsolutePath(folder) == false || QDir(folder).exists() == false)
+		{
+			return fail(QStringLiteral("такой папки нет"));
+		}
+		if (source.isDir() && isInside(folder, path))
+		{
+			return fail(QStringLiteral("нельзя вставить папку в неё саму"));
+		}
+
+		if (operation == QStringLiteral("copy"))
+		{
+			if (copyTree(path, freeName(folder, source.fileName(), source.isDir()), 0) == false)
+			{
+				return fail(QStringLiteral("скопировано не всё: что-то открыто или защищено"));
+			}
+			return reply;
+		}
+
+		const auto target = QDir(folder).filePath(source.fileName());
+		if (QDir::cleanPath(target).compare(QDir::cleanPath(source.absoluteFilePath()), Qt::CaseInsensitive) == 0)
+		{
+			return reply;
+		}
+		if (QFileInfo::exists(target))
+		{
+			return fail(QStringLiteral("в той папке уже есть такое имя"));
+		}
+		const auto moved = source.isDir() ? QDir().rename(path, target) : QFile::rename(path, target);
+		if (moved == false)
+		{
+			return fail(QStringLiteral("не удалось переместить: открыт, защищён или папка с другого диска"));
+		}
+		return reply;
+	}
+
 	if (operation == QStringLiteral("read"))
 	{
 		QFile file(path);
@@ -197,6 +323,20 @@ QVariantMap FileOps::handle(const QVariantMap& request)
 		if (QDir().mkpath(path) == false)
 		{
 			return fail(QStringLiteral("не удалось создать папку"));
+		}
+		return reply;
+	}
+
+	if (operation == QStringLiteral("newfile"))
+	{
+		QFile file(path);
+		if (QFileInfo::exists(path))
+		{
+			return fail(QStringLiteral("такое имя уже занято"));
+		}
+		if (file.open(QIODevice::WriteOnly | QIODevice::NewOnly) == false)
+		{
+			return fail(QStringLiteral("не удалось создать: %1").arg(file.errorString()));
 		}
 		return reply;
 	}

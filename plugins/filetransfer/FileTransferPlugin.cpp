@@ -59,7 +59,7 @@ FileTransferPlugin::FileTransferPlugin(QObject* parent) :
 							 Feature::Flag::Action | Feature::Flag::AllComponents,
 							 Feature::Uid("4a70bd5a-fab2-4a4b-a92a-a1e81d2b75ed"),
 							 Feature::Uid(),
-							 tr("Distribute"), {},
+							 QStringLiteral("Отправить файл"), {},
 							 tr("Click this button to distribute files from your computer to all computers."),
 							 QStringLiteral(":/filetransfer/distribute-files.png")),
 	m_collectFilesFeature(QStringLiteral("FileCollect"),

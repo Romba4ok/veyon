@@ -25,7 +25,7 @@ static const auto HistoryKey = QStringLiteral("DistributeFolders");
 
 FileTransferDialog::FileTransferDialog(const Source& source, VeyonMasterInterface& master,
 									   const ComputerControlInterfaceList& computers) :
-	CommandDialog(Icon::Folder, QStringLiteral("Раздать файлы"), QStringLiteral("Начать передачу"), master, computers),
+	CommandDialog(Icon::Folder, QStringLiteral("Отправить файл"), QStringLiteral("Начать передачу"), master, computers),
 	m_source(source),
 	m_list(new CommandList("files")),
 	m_options(new QWidget),
@@ -110,7 +110,7 @@ FileTransferDialog::FileTransferDialog(const Source& source, VeyonMasterInterfac
 	m_transferErrors->setTextFormat(Qt::PlainText);
 
 	connect(add, &QPushButton::clicked, this, [this]() {
-		const auto files = QFileDialog::getOpenFileNames(this, QStringLiteral("Файлы для раздачи"), m_source.directory);
+		const auto files = QFileDialog::getOpenFileNames(this, QStringLiteral("Файлы для отправки"), m_source.directory);
 		if (files.isEmpty() == false)
 		{
 			m_source.directory = QFileInfo(files.first()).absolutePath();
