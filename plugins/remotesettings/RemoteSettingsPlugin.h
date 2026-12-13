@@ -100,6 +100,8 @@ private:
 	void finish(const QByteArray& answer);
 
 	const Feature m_feature;
+	// «Навести порядок»: своя кнопка на панели команд, работает тем же сценарием
+	const Feature m_cleanup;
 	const FeatureList m_features;
 
 	// преподаватель

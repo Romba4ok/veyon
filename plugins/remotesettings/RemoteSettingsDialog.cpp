@@ -330,6 +330,9 @@ Icon rowIcon(const QString& id, Icon section)
 }
 
 
+}
+
+
 bool currentUserIsAdministrator()
 {
 	auto& users = VeyonCore::platform().userFunctions();
@@ -344,7 +347,6 @@ bool currentUserIsAdministrator()
 	return VeyonCore::platform().coreFunctions().isRunningAsAdmin();
 }
 
-}
 
 
 
@@ -1457,7 +1459,6 @@ void RemoteSettingsDialog::renderHome(QVBoxLayout* page)
 							  QStringLiteral("Нужна перезагрузка")};
 	const auto saved = RemoteSettingsManager::readProfile(SavedSet).value(QStringLiteral("settings")).toArray();
 
-	renderCleanup(page);
 	renderSavedSet(page);
 	renderTiles(page);
 
@@ -2042,73 +2043,6 @@ void RemoteSettingsDialog::changePassword()
 	showCategory(QStringLiteral("history"));
 	loadAll(false);
 	scheduleRender();
-}
-
-
-
-void RemoteSettingsDialog::renderCleanup(QVBoxLayout* page)
-{
-	auto layout = card(page, QStringLiteral("Привести кабинет в порядок"));
-	const auto option = [this, layout](const QString& text, const char* name, bool& value) {
-		auto box = new MapTheme::CheckBox;
-		box->setObjectName(QString::fromLatin1(name));
-		box->setText(text);
-		box->setChecked(value);
-		connect(box, &QCheckBox::toggled, this, [&value](bool on) { value = on; });
-		layout->addWidget(box);
-	};
-	option(QStringLiteral("Выйти из аккаунтов и сайтов в браузерах"), "cleanSignOut", m_cleanSignOut);
-	option(QStringLiteral("Удалить сохранённые в браузерах пароли"), "cleanPasswords", m_cleanPasswords);
-	option(QStringLiteral("Вернуть стандартные обои Windows"), "cleanWallpaper", m_cleanWallpaper);
-	auto hint = label(QStringLiteral("Браузеры на компьютерах будут закрыты. Файлы учеников не удаляются."), "muted");
-	hint->setWordWrap(true);
-	layout->addWidget(hint);
-	auto line = new QHBoxLayout;
-	auto run = button(QStringLiteral("Привести в порядок (%1)").arg(m_targets.size()), "primary");
-	run->setObjectName(QStringLiteral("cleanRun"));
-	run->setEnabled(m_isAdministrator);
-	connect(run, &QPushButton::clicked, this, &RemoteSettingsDialog::cleanUp);
-	line->addWidget(run);
-	line->addStretch();
-	layout->addLayout(line);
-}
-
-
-
-void RemoteSettingsDialog::cleanUp()
-{
-	QJsonArray list;
-	const auto add = [&list](const char* id, const QString& value, const QString& title) {
-		list.append(QJsonObject{{QStringLiteral("id"), QString::fromLatin1(id)},
-								{QStringLiteral("value"), value},
-								{QStringLiteral("title"), title}});
-	};
-	if (m_cleanSignOut)
-	{
-		add("clean.signout", {}, QStringLiteral("Выход из аккаунтов в браузерах"));
-	}
-	if (m_cleanPasswords)
-	{
-		add("clean.passwords", {}, QStringLiteral("Удаление сохранённых паролей браузеров"));
-	}
-	if (m_cleanWallpaper)
-	{
-		add("desk.wallpaper", QStringLiteral("default"), QStringLiteral("Стандартные обои Windows"));
-	}
-	if (list.isEmpty())
-	{
-		QMessageBox::information(this, windowTitle(), QStringLiteral("Отметьте, что сделать."));
-		return;
-	}
-
-	QHash<QString, QJsonArray> changes;
-	for (const auto& item : std::as_const(m_targets))
-	{
-		changes.insert(item->computer().hostName(), list);
-	}
-	// всем пользователям компьютера, а не только вошедшему
-	send(changes, QStringLiteral("all"),
-		 QStringLiteral("Привести компьютеры в порядок? Открытые браузеры закроются."), m_cleanSignOut || m_cleanPasswords);
 }
 
 

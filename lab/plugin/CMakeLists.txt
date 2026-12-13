@@ -38,6 +38,7 @@ set(PANEL ${VEYON_SOURCE}/plugins/remotesettings)
 add_library(remotesettings MODULE ${PANEL}/RemoteSettingsPlugin.cpp ${PANEL}/RemoteSettingsPlugin.h
 	${PANEL}/RemoteSettingsManager.cpp ${PANEL}/RemoteSettingsManager.h
 	${PANEL}/RemoteSettingsDialog.cpp ${PANEL}/RemoteSettingsDialog.h ${PANEL}/remotesettings.qrc
+	${PANEL}/CleanupDialog.cpp ${PANEL}/CleanupDialog.h ${DIALOG}/CommandDialog.cpp ${DIALOG}/CommandDialog.h
 	${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp ${DIALOG}/MapTheme.cpp ${DIALOG}/AdminCredential.cpp)
 set_target_properties(remotesettings PROPERTIES PREFIX "")
 target_include_directories(remotesettings PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${PANEL} ${DIALOG} ${VEYON_SOURCE}/core/src ${QCA_INCLUDE_DIR})

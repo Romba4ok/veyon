@@ -9,7 +9,12 @@ build_veyon_plugin(remotesettings
 	RemoteSettingsManager.h
 	RemoteSettingsDialog.cpp
 	RemoteSettingsDialog.h
+	CleanupDialog.cpp
+	CleanupDialog.h
 	remotesettings.qrc
+	# общий вид окон команд
+	${CMAKE_SOURCE_DIR}/master/src/CommandDialog.cpp
+	${CMAKE_SOURCE_DIR}/master/src/CommandDialog.h
 	# общий вид окон
 	${CMAKE_SOURCE_DIR}/master/src/MapTheme.cpp
 	${CMAKE_SOURCE_DIR}/master/src/AdminCredential.cpp

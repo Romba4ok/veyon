@@ -27,6 +27,7 @@ Windows: кросс-сборка MinGW из Linux, скрипт `.ci/windows/bui
 - «Файлы ПК» (смотреть, отправить, забрать файлы ученика) — `plugins/filebrowser/`, DLL собирает `lab/plugin` (`filebrowser.dll`, нужна и ученику, и Master); проверка — `mapcheck files`.
 - Командная строка на выбранных ПК — `lab/console.ps1` (вшит в плагин, UTF-8 с BOM); окна хода установки и командной строки вместо консоли — `lab/plugin/TaskWindows.*`; кнопки «Обновить Veyon» и «Командная строка» — в `SettingsPage` у администратора, на панели команд их нет.
 - `lab/install.ps1` — установка по WinRM, вшит в плагин; сохранять в UTF-8 с BOM. Пароли в репозиторий не класть.
+- «Навести порядок» — своя кнопка на панели команд (`plugins/remotesettings/CleanupDialog.*`, действия `clean.*` в `agent.ps1`, раздел `cleanup` в панели не показывается). Закрытие программ на своём ПК не запускать.
 - Общий пароль админа — `master/src/AdminCredential.*` (файл `%APPDATA%\lab-admin.xml`, формат Export-Clixml): «Настройки», «Пароль админа» в окне доступа, `install.ps1`. `mapcheck` подменяет `APPDATA`, чтобы не трогать настоящий файл.
 - Сбор файлов (`plugins/filetransfer/FileCollect*`, `CollectOptions.h`): на ученических ПК официальный плагин, поэтому протокол не менять — всё новое делать на стороне преподавателя.
 - Рабочая ветка `lab` (от тега `v4.11.6`). `origin` — приватный `Romba4ok/veyon` (Actions отключены), `upstream` — официальный Veyon.

@@ -92,7 +92,23 @@ function Set-UserReg([string]$sub, [string]$name, $value, [string]$type = 'Strin
 	foreach ($root in Get-Hives $scope) { Set-Reg "$root\$sub" $name $value $type }
 }
 
-# обновить рабочий стол вошедшего пользователя: из SYSTEM это не сделать, поэтому разовая задача от его имени
+# то, что из SYSTEM не сделать (окна и рабочий стол вошедшего), выполняется разовой задачей от его имени
+function Invoke-InSession([string]$userName, [string]$code) {
+	$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
+	$task = "VeyonRemoteSettings-$([guid]::NewGuid().ToString('N'))"
+	try {
+		$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $encoded"
+		$principal = New-ScheduledTaskPrincipal -UserId $userName -LogonType Interactive
+		Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Force | Out-Null
+		Start-ScheduledTask -TaskName $task
+		$timer = [Diagnostics.Stopwatch]::StartNew()
+		do { Start-Sleep -Milliseconds 300 } while ((Get-ScheduledTask -TaskName $task).State -eq 'Running' -and $timer.Elapsed.TotalSeconds -lt 20)
+	} finally {
+		Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+	}
+}
+
+# обновить рабочий стол вошедшего пользователя
 function Update-Desktop {
 	$user = try { Get-ActiveUser } catch { return }
 	$code = @'
@@ -105,18 +121,7 @@ rundll32.exe user32.dll,UpdatePerUserSystemParameters 1, True
 $r = [IntPtr]::Zero
 foreach ($area in 'ImmersiveColorSet', 'Policy', 'Environment') { [Veyon.Shell]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [IntPtr]::Zero, $area, 2, 3000, [ref]$r) | Out-Null }
 '@
-	$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
-	$task = "VeyonRemoteSettings-$([guid]::NewGuid().ToString('N'))"
-	try {
-		$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $encoded"
-		$principal = New-ScheduledTaskPrincipal -UserId $user.Name -LogonType Interactive
-		Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Force | Out-Null
-		Start-ScheduledTask -TaskName $task
-		$timer = [Diagnostics.Stopwatch]::StartNew()
-		do { Start-Sleep -Milliseconds 300 } while ((Get-ScheduledTask -TaskName $task).State -eq 'Running' -and $timer.Elapsed.TotalSeconds -lt 20)
-	} finally {
-		Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
-	}
+	Invoke-InSession $user.Name $code
 }
 
 # --- описание настроек ------------------------------------------------------------------------------------
@@ -868,6 +873,42 @@ function Close-Browsers {
 	Start-Sleep -Seconds 1
 }
 
+# программы пользователя: всё, что запущено в сеансах с рабочим столом и лежит не в папке Windows.
+# Veyon, антивирусы и утилиты драйверов не трогаются
+$SystemTools = @('notepad', 'mspaint', 'wordpad', 'write', 'cmd', 'powershell', 'pwsh', 'taskmgr', 'regedit', 'mmc', 'calc', 'magnify', 'snippingtool', 'charmap')
+$KeepFolders = '\\(Veyon|Windows Defender|Kaspersky Lab|ESET|DrWeb|Dr\.Web|Avast Software|NVIDIA Corporation|AMD|Intel|Realtek)\\'
+$script:closeFolders = $true
+
+function Get-SessionProcesses {
+	$sessions = @(Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.SessionId } | Sort-Object -Unique)
+	Get-Process | Where-Object { $sessions -contains $_.SessionId }
+}
+
+function Get-UserPrograms {
+	Get-SessionProcesses | Where-Object {
+		$_.Path -and $_.Name -notlike 'veyon*' -and $_.Path -notmatch $KeepFolders -and
+		($SystemTools -contains $_.Name -or -not $_.Path.StartsWith("$env:SystemRoot\", [StringComparison]::OrdinalIgnoreCase))
+	}
+}
+
+# сначала по-хорошему, из сеанса пользователя; там же закрываются окна проводника
+function Close-Windows([int[]]$ids) {
+	$user = try { Get-ActiveUser } catch { return }
+	$code = if ($script:closeFolders) { '(New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() }' } else { '' }
+	if ($ids) { $code += "`nGet-Process -Id $($ids -join ',') -ErrorAction SilentlyContinue | ForEach-Object { `$null = `$_.CloseMainWindow() }" }
+	try { Invoke-InSession $user.Name $code } catch {}
+}
+
+function Close-Programs {
+	Close-Windows @(Get-UserPrograms | ForEach-Object { $_.Id })
+	Start-Sleep -Seconds 3
+	# что не закрылось само (спрашивает о сохранении, сидит в трее), завершается
+	Get-UserPrograms | Stop-Process -Force -ErrorAction SilentlyContinue
+	Start-Sleep -Milliseconds 700
+	$left = @(Get-UserPrograms | ForEach-Object { $_.Name } | Sort-Object -Unique)
+	if ($left) { throw "не закрылись: $($left -join ', ')" }
+}
+
 # удаляются только перечисленные файлы самих браузеров
 function Clear-Browsers([string[]]$chromium, [string[]]$firefox) {
 	Close-Browsers
@@ -898,12 +939,17 @@ function Clear-Browsers([string[]]$chromium, [string[]]$firefox) {
 	if ($failed) { throw "не удалось очистить файлов браузеров: $failed (браузер открыт снова?)" }
 }
 
-Add-Setting accounts 'Уборка после пары' 'clean.signout' 'Выйти из аккаунтов и сайтов в браузерах' 'action' @{
+# раздел cleanup в панели не показывается: эти действия запускает кнопка «Навести порядок»
+Add-Setting cleanup 'Порядок' 'clean.programs' 'Закрыть все программы и окна' 'action' @{
+	danger = $true
+	set = { Close-Programs }
+}
+Add-Setting cleanup 'Порядок' 'clean.signout' 'Выйти из аккаунтов и сайтов в браузерах' 'action' @{
 	danger = $true
 	set = { Clear-Browsers @('Network\Cookies', 'Network\Cookies-journal', 'Cookies', 'Cookies-journal', 'Web Data', 'Web Data-journal') `
 		@('cookies.sqlite', 'cookies.sqlite-wal', 'signedInUser.json') }
 }
-Add-Setting accounts 'Уборка после пары' 'clean.passwords' 'Удалить сохранённые в браузерах пароли' 'action' @{
+Add-Setting cleanup 'Порядок' 'clean.passwords' 'Удалить сохранённые в браузерах пароли' 'action' @{
 	danger = $true
 	set = { Clear-Browsers @('Login Data', 'Login Data-journal', 'Login Data For Account', 'Login Data For Account-journal', 'Ya Passman Data') `
 		@('logins.json', 'logins-backup.json') }

@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QTimer>
 
+#include "CleanupDialog.h"
 #include "FeatureMessage.h"
 #include "RemoteSettingsDialog.h"
 #include "RemoteSettingsManager.h"
@@ -52,7 +53,12 @@ RemoteSettingsPlugin::RemoteSettingsPlugin(QObject* parent) :
 			  Feature::Uid(QStringLiteral("7f1d6a3b-2c4e-4d8a-9b17-5e0c3a8f2d11")), Feature::Uid(),
 			  QStringLiteral("Панель управления"), {},
 			  QStringLiteral("Настройки Windows на выбранных компьютерах"), QString{}),
-	m_features({m_feature})
+	m_cleanup(QStringLiteral("RoomCleanup"),
+			  Feature::Flags(Feature::Flag::Action) | Feature::Flag::Master,
+			  Feature::Uid(QStringLiteral("a94d2c7e-61b0-4f35-8c1a-7d5e2b930f46")), Feature::Uid(),
+			  QStringLiteral("Навести порядок"), {},
+			  QStringLiteral("Закрыть программы учеников, выйти из аккаунтов и вернуть обои"), QString{}),
+	m_features({m_feature, m_cleanup})
 {
 }
 
@@ -61,7 +67,7 @@ RemoteSettingsPlugin::RemoteSettingsPlugin(QObject* parent) :
 bool RemoteSettingsPlugin::startFeature(VeyonMasterInterface& master, const Feature& feature,
 										const ComputerControlInterfaceList& computerControlInterfaces)
 {
-	if (feature.uid() != m_feature.uid())
+	if (feature.uid() != m_feature.uid() && feature.uid() != m_cleanup.uid())
 	{
 		return false;
 	}
@@ -69,6 +75,17 @@ bool RemoteSettingsPlugin::startFeature(VeyonMasterInterface& master, const Feat
 	if (m_manager == nullptr)
 	{
 		m_manager = new RemoteSettingsManager(m_feature.uid(), master, this);
+	}
+
+	if (feature.uid() == m_cleanup.uid())
+	{
+		if (computerControlInterfaces.isEmpty() == false)
+		{
+			auto dialog = new CleanupDialog(*m_manager, master, computerControlInterfaces);
+			dialog->setAttribute(Qt::WA_DeleteOnClose);
+			dialog->show();
+		}
+		return true;
 	}
 
 	if (m_dialog)

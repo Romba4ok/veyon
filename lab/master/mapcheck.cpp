@@ -1335,6 +1335,7 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 		const auto elsewhere = feature.name() == QStringLiteral("RemoteView") || feature.name() == QStringLiteral("RemoteControl") ||
 							   feature.name() == QStringLiteral("Screenshot") || feature.name() == QStringLiteral("MonitoringMode") ||
 							   feature.name() == QStringLiteral("RemoteSettings") ||
+							   feature.name() == QStringLiteral("RoomCleanup") ||
 							   feature.name() == QStringLiteral("LabUpdate") ||
 							   feature.name() == QStringLiteral("LabConsole");
 		const auto found = command(page, feature.name()) != nullptr;
@@ -1346,6 +1347,7 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 	std::printf("      не на месте: %s\n", missing.join(QLatin1Char(',')).toUtf8().constData());
 	check(missing.isEmpty(), "каждая функция ровно в одном месте, команды правой панели не дублируются");
 	check(visible("controlPanel"), "у «Панели управления» своя кнопка");
+	check(visible("roomCleanup"), "у «Навести порядок» своя кнопка");
 
 	auto powerDown = command(page, QStringLiteral("PowerDown"));
 	check(powerDown && powerDown->menu() && powerDown->menu()->actions().size() > 1, "варианты выключения сохранены");
@@ -2426,37 +2428,50 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 		wait(600);
 	};
 
-	// уборка после пары: на «Главной», отмеченное уходит только после подтверждения
-	open("home");
-	const auto run = dialog->findChild<QPushButton*>(QStringLiteral("cleanRun"));
-	check(run != nullptr, "на «Главной» есть «Привести в порядок»");
-	dialog->grab().save(shots + QStringLiteral("/panel-cleanup.png"));
-	bool asked = false;
-	QTimer::singleShot(500, dialog, [dialog, &asked]() {
-		if (const auto box = dialog->findChild<QMessageBox*>(QStringLiteral("panelConfirm")))
+	// уборка после пары — отдельное окно с кнопки на панели команд; тестовые ПК не в сети
+	Feature cleanupFeature;
+	for (const auto& feature : master.features())
+	{
+		if (feature.name() == QStringLiteral("RoomCleanup"))
 		{
-			asked = true;
-			box->findChild<QPushButton*>(QStringLiteral("panelConfirmApply"))->click();
+			cleanupFeature = feature;
 		}
-	});
-	if (run)
+	}
+	check(cleanupFeature.isValid(), "есть функция «Навести порядок»");
+	VeyonCore::featureManager().startFeature(master, cleanupFeature, computers);
+	const auto window = static_cast<QWidget*>(master.mainWindow())->findChild<QDialog*>(QStringLiteral("commandDialog"));
+	check(window != nullptr, "открылось окно «Навести порядок»");
+	if (window)
 	{
+		wait(400);
+		window->grab().save(shots + QStringLiteral("/cleanup.png"));
+		const auto run = window->findChild<QPushButton*>(QStringLiteral("runCommand"));
 		run->click();
+		wait(200);
+		const auto later = window->findChild<QCheckBox*>(QStringLiteral("cleanLater"));
+		check(window->isVisible() && later && window->findChild<QListWidget*>(QStringLiteral("cleanProgress"))->isVisible() == false,
+			  "выключенным компьютерам без отметки ничего не отправляется");
+		if (later)
+		{
+			later->setChecked(true);
+			run->click();
+			wait(400);
+			window->grab().save(shots + QStringLiteral("/cleanup-progress.png"));
+		}
+		QFile queue(qEnvironmentVariable("APPDATA") + QStringLiteral("/Veyon/RemoteSettings/queue.json"));
+		queue.open(QIODevice::ReadOnly);
+		const auto tasks = QJsonDocument::fromJson(queue.readAll()).array();
+		QStringList ids;
+		const auto changes = tasks.first().toObject().value(QStringLiteral("changes")).toArray();
+		for (const auto& value : changes)
+		{
+			ids.append(value.toObject().value(QStringLiteral("id")).toString());
+		}
+		check(tasks.size() == computers.size() &&
+			  ids == QStringList{QStringLiteral("clean.programs"), QStringLiteral("clean.signout"), QStringLiteral("desk.wallpaper")},
+			  "в очередь ушли программы, выход из браузеров и обои; пароли без отметки не трогаются");
+		window->close();
 	}
-	wait(600);
-	check(asked, "перед уборкой спрашивается подтверждение");
-	QFile journal(qEnvironmentVariable("APPDATA") + QStringLiteral("/Veyon/RemoteSettings/history.json"));
-	journal.open(QIODevice::ReadOnly);
-	QStringList sent;
-	const auto entries = QJsonDocument::fromJson(journal.readAll()).array();
-	for (const auto& value : entries)
-	{
-		sent.append(value.toObject().value(QStringLiteral("id")).toString());
-	}
-	sent.removeDuplicates();
-	sent.sort();
-	check(sent == QStringList{QStringLiteral("clean.signout"), QStringLiteral("desk.wallpaper")},
-		  "отправлены выход из браузеров и обои, пароли браузеров без отметки не трогаются");
 
 	open("accounts");
 	const auto password = dialog->findChild<QPushButton*>(QStringLiteral("passwordOpen"));

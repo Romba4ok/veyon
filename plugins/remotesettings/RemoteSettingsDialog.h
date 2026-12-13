@@ -26,6 +26,10 @@ class QComboBox;
 class RemoteSettingsManager;
 class VeyonMasterInterface;
 
+// изменения разрешены только администратору компьютера преподавателя
+bool currentUserIsAdministrator();
+
+
 class RemoteSettingsDialog : public QDialog
 {
 	Q_OBJECT
@@ -80,9 +84,7 @@ private:
 	void renderSettings(QVBoxLayout* page);
 	void renderTables(QVBoxLayout* page);
 	void renderPassword(QVBoxLayout* page);
-	void renderCleanup(QVBoxLayout* page);
 	void changePassword();
-	void cleanUp();
 	void renderHome(QVBoxLayout* page);
 	void renderProfiles(QVBoxLayout* page);
 	void renderHistory(QVBoxLayout* page);
@@ -127,10 +129,6 @@ private:
 	QString m_sentScope;
 	QUuid m_batch;
 
-	// что входит в уборку после пары
-	bool m_cleanSignOut = true;
-	bool m_cleanPasswords = false;
-	bool m_cleanWallpaper = true;
 
 	QString m_captureName;
 	QString m_captureHost;
