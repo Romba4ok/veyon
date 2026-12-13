@@ -14,11 +14,14 @@
 
 static constexpr double GridStep = 25;
 // размеры места в редакторе (координаты кабинета)
-static constexpr double SeatWidth = 108;
+// узкий стол: у стены в ряд встают одиннадцать компьютеров
+static constexpr double SeatWidth = 88;
 static constexpr double SeatHeight = 58;
-// повёрнутое на бок место: уже имя в нём не помещается
-static constexpr double TurnedWidth = 92;
-// во сколько раз кабинет можно растянуть по одной оси относительно другой
+// стол, повёрнутый на 90°
+static constexpr double TurnedWidth = 80;
+static constexpr double TurnedHeight = 82;
+// сильнее тесный стол не ужимается: имя перестанет читаться
+static constexpr double SmallestSeat = 0.62;
 static constexpr double Stretch = 1.7;
 static constexpr double CardGap = 8;
 static constexpr double DoorWidth = 90;
@@ -66,7 +69,7 @@ QRectF RoomCanvas::selectedRect() const
 		return cards().value(m_computer);
 	}
 	const auto all = seats();
-	return all.contains(m_computer) ? itemRect(all[m_computer].position) : QRectF();
+	return all.contains(m_computer) ? seatRect(all[m_computer]) : QRectF();
 }
 
 
@@ -240,10 +243,52 @@ QHash<QUuid, Seat> RoomCanvas::seats() const
 
 
 
-QRectF RoomCanvas::itemRect(QPointF roomPoint) const
+QSizeF RoomCanvas::seatSize(const Seat& seat) const
 {
-	const auto size = QSizeF(SeatWidth, SeatHeight) * scale();
-	return {toWidget(roomPoint) - QPointF(size.width(), size.height()) / 2, size};
+	return (seat.rotation % 180 != 0 ? QSizeF(TurnedWidth, TurnedHeight) : QSizeF(SeatWidth, SeatHeight)) * scale();
+}
+
+
+
+// 1 — стол в полную величину; меньше, только если он налез бы на соседний. Места на плане не меняются
+double RoomCanvas::fit(const Seat& seat) const
+{
+	if (m_layout == nullptr)
+	{
+		return 1;
+	}
+	auto others = seats().values();
+	for (const auto& desk : std::as_const(m_layout->desks))
+	{
+		if (isOccupied(desk) == false)
+		{
+			others.append(desk);
+		}
+	}
+
+	const auto centre = toWidget(seat.position);
+	const auto size = seatSize(seat);
+	double result = 1;
+	for (const auto& other : std::as_const(others))
+	{
+		if (QLineF(other.position, seat.position).length() < 1)
+		{
+			continue;
+		}
+		const auto delta = toWidget(other.position) - centre;
+		const auto both = size + seatSize(other);
+		result = std::min(result, std::max((std::abs(delta.x()) - 3) / (both.width() / 2),
+										   (std::abs(delta.y()) - 3) / (both.height() / 2)));
+	}
+	return std::max(result, SmallestSeat);
+}
+
+
+
+QRectF RoomCanvas::seatRect(const Seat& seat) const
+{
+	const auto size = seatSize(seat) * fit(seat);
+	return {toWidget(seat.position) - QPointF(size.width(), size.height()) / 2, size};
 }
 
 
@@ -351,9 +396,7 @@ QUuid RoomCanvas::computerAt(QPointF widgetPoint) const
 		const auto all = seats();
 		for (auto it = all.constBegin(); it != all.constEnd(); ++it)
 		{
-			const auto turned = it->rotation % 180 != 0;
-			const auto size = (turned ? QSizeF(TurnedWidth, SeatWidth * 0.8) : QSizeF(SeatWidth, SeatHeight)) * scale();
-			if (QRectF(toWidget(it->position) - QPointF(size.width(), size.height()) / 2, size).contains(widgetPoint))
+			if (seatRect(*it).contains(widgetPoint))
 			{
 				return it.key();
 			}
@@ -380,7 +423,7 @@ int RoomCanvas::deskAt(QPointF widgetPoint) const
 	{
 		for (int i = int(m_layout->desks.size()) - 1; i >= 0; --i)
 		{
-			if (itemRect(m_layout->desks[i].position).contains(widgetPoint))
+			if (seatRect(m_layout->desks[i]).contains(widgetPoint))
 			{
 				return i;
 			}
@@ -528,13 +571,14 @@ void RoomCanvas::paintThumbnail(QPainter& p, const Computer& computer, const QRe
 
 void RoomCanvas::paintSeat(QPainter& p, const QString& name, bool online, const Seat& seat, bool selected)
 {
-	const auto s = scale();
+	const auto shrink = fit(seat);
+	const auto s = scale() * shrink;
+	const auto size = seatSize(seat) * shrink;
 	p.save();
 	p.translate(toWidget(seat.position));
 
 	// при повороте на 90° стол «стоит» вертикально, подпись остаётся горизонтальной
 	const auto turned = seat.rotation % 180 != 0;
-	const QSizeF size(turned ? TurnedWidth * s : SeatWidth * s, turned ? SeatWidth * s * 0.8 : SeatHeight * s);
 	const QRectF box(-size.width() / 2, -size.height() / 2, size.width(), size.height());
 
 	// стул показывает, с какой стороны сидят
@@ -557,28 +601,41 @@ void RoomCanvas::paintSeat(QPainter& p, const QString& name, bool online, const 
 		p.setPen(QPen(selected ? MapTheme::Primary : online ? MapTheme::Success : MapTheme::Wall, selected ? 3 : 1.2));
 		p.setBrush(selected ? MapTheme::SelectedBackground : online ? MapTheme::SuccessLight : MapTheme::Neutral);
 	}
-	p.drawRoundedRect(box, 12, 12);
+	const auto corner = std::min(12.0, size.height() / 5);
+	p.drawRoundedRect(box, corner, corner);
 
 	auto font = this->font();
 	font.setBold(empty == false);
-	font.setPixelSize(qBound(10, int((turned ? 13.5 : 14.5) * s), 17));
-	p.setFont(font);
+	font.setPixelSize(qBound(10, int(14.5 * s), 17));
 	p.setPen(MapTheme::TextPrimary);
 
 	if (empty)
 	{
+		p.setFont(font);
 		p.drawText(box, Qt::AlignCenter | Qt::TextWordWrap, QStringLiteral("Свободное место"));
 	}
 	else
 	{
+		const auto text = box.adjusted(2, 2, -2, -2);
+		// имя важнее красоты: сначала меньше буквы, потом срезается начало — номер ПК остаётся виден
+		while (font.pixelSize() > 8 && QFontMetricsF(font).horizontalAdvance(name) > text.width())
+		{
+			font.setPixelSize(font.pixelSize() - 1);
+		}
+		p.setFont(font);
+
+		// значок над именем; на совсем низком столе остаётся одно имя
 		const auto iconSize = 17 * s;
-		auto text = box.adjusted(3, 3, -3, -3);
-		const QRectF icon = turned ? QRectF(-iconSize / 2, box.top() + 6, iconSize, iconSize)
-								   : QRectF(box.left() + 5 * s, -iconSize / 2, iconSize, iconSize);
-		turned ? text.setTop(icon.bottom()) : text.setLeft(icon.right() + 2);
-		MapTheme::paintIcon(p, online ? MapTheme::Icon::Monitor : MapTheme::Icon::MonitorOff, icon,
-							online ? MapTheme::Success : MapTheme::Offline);
-		p.drawText(text, Qt::AlignCenter, p.fontMetrics().elidedText(name, Qt::ElideRight, int(text.width())));
+		const auto picture = box.height() >= iconSize + font.pixelSize() + 8;
+		auto label = text;
+		if (picture)
+		{
+			const QRectF icon(-iconSize / 2, box.top() + (box.height() - iconSize - font.pixelSize()) / 3, iconSize, iconSize);
+			MapTheme::paintIcon(p, online ? MapTheme::Icon::Monitor : MapTheme::Icon::MonitorOff, icon,
+								online ? MapTheme::Success : MapTheme::Offline);
+			label.setTop(icon.bottom());
+		}
+		p.drawText(label, Qt::AlignCenter, p.fontMetrics().elidedText(name, Qt::ElideLeft, int(label.width())));
 	}
 
 	p.restore();

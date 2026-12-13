@@ -80,7 +80,10 @@ private:
 	// карточки кабинета в координатах виджета: самые крупные, при которых не перекрываются
 	const QHash<QUuid, QRectF>& cards() const;
 	QHash<QUuid, Seat> seats() const;
-	QRectF itemRect(QPointF roomPoint) const;
+	// стол в редакторе: размер, насколько он ужат из-за соседей, и место на экране
+	QSizeF seatSize(const Seat& seat) const;
+	double fit(const Seat& seat) const;
+	QRectF seatRect(const Seat& seat) const;
 	QPointF placementPoint(QPointF roomPoint) const;
 	QUuid computerAt(QPointF widgetPoint) const;
 	int deskAt(QPointF widgetPoint) const;

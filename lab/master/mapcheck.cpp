@@ -12,6 +12,8 @@
 //   mapcheck live    <пустая папка>   -              -                 (настоящая служба Veyon этого ПК как
 //     ученический ПК-04: проверяет «Файлы ПК» по сети и оставляет окна на экране, пока не закрыт Master;
 //     с «check» вместо последнего прочерка окна не показываются, проверяется ответ панели, и программа выходит)
+//   mapcheck room    <пустая папка>   <схема.json>   <папка снимков>   (редактор расстановки и вид кабинета
+//     по копии настоящей схемы: кабинет берётся тот, где компьютеров больше всего)
 //   mapcheck files   <пустая папка>   -              <папка снимков>   («Файлы ПК»: обмен через настоящие
 //     сообщения Veyon, но без сети: «ученик» — это папка на этом же компьютере)
 // Статусы и миниатюры подставные (DemoData); адреса 192.0.2.x никуда не ведут.
@@ -110,6 +112,43 @@ static QUuid fixedUid(int number)
 
 
 // два кабинета: в 604 восемь компьютеров, в 605 один
+// кабинет из присланной схемы: те же места, компьютеры подставные
+static QUuid definePlanRoom(const FloorPlan& plan)
+{
+	QUuid location;
+	for (auto it = plan.rooms.constBegin(); it != plan.rooms.constEnd(); ++it)
+	{
+		if (location.isNull() || it->computers.size() > plan.rooms.value(location).computers.size())
+		{
+			location = it.key();
+		}
+	}
+	QString number = QStringLiteral("605");
+	for (const auto& floor : plan.floors)
+	{
+		for (const auto& room : floor.rooms)
+		{
+			if (room.location == location)
+			{
+				number = room.number;
+			}
+		}
+	}
+	QJsonArray objects{QJsonObject{{QStringLiteral("Type"), 2}, {QStringLiteral("Uid"), location.toString()},
+								   {QStringLiteral("Name"), QStringLiteral("Кабинет %1").arg(number)}}};
+	const auto uids = plan.rooms.value(location).computers.keys();
+	for (int i = 0; i < uids.size(); ++i)
+	{
+		objects.append(QJsonObject{{QStringLiteral("Type"), 3}, {QStringLiteral("Uid"), uids.at(i).toString()},
+								   {QStringLiteral("Name"), QStringLiteral("%1-pk-%2").arg(number).arg(i + 1)},
+								   {QStringLiteral("HostAddress"), QStringLiteral("192.0.2.%1").arg(i + 1)},
+								   {QStringLiteral("ParentUid"), location.toString()}});
+	}
+	VeyonCore::config().setValue(QStringLiteral("NetworkObjects"), objects, QStringLiteral("BuiltinDirectory"));
+	return location;
+}
+
+
 static void defineComputers(int demoPort = 0)
 {
 	QJsonArray objects;
@@ -2141,6 +2180,20 @@ static int showLive(VeyonMaster& master, MainWindow* window, const QString& work
 			check(panel->findChild<QComboBox*>(QStringLiteral("def.txt")) != nullptr,
 				  "настройки прочитаны службой и пришли в панель");
 			std::printf("      секунд: %d\n", int(limit.elapsed() / 1000));
+			// остальные разделы читаются в фоне, пока открыт этот
+			const auto summary = panel->findChild<QLabel*>(QStringLiteral("panelSummary"));
+			while (summary && summary->text().contains(QStringLiteral("собираются")) && limit.elapsed() < 400000)
+			{
+				wait(1000);
+			}
+			check(summary && summary->text().contains(QStringLiteral("собираются")) == false,
+				  "все разделы собраны в фоне");
+			std::printf("      всего секунд: %d\n", int(limit.elapsed() / 1000));
+			const auto silent = panel->findChildren<QLabel*>();
+			check(std::none_of(silent.cbegin(), silent.cend(), [](const QLabel* item) {
+					  return item->text().contains(QStringLiteral("нет ответа"));
+				  }),
+				  "ни один раздел не остался без ответа");
 			panel->grab().save(work + QStringLiteral("/panel.png"));
 		}
 		std::printf("ошибок: %d\n", failures);
@@ -2291,7 +2344,8 @@ int main(int argc, char** argv)
 	const auto viewer = args[1] == QStringLiteral("viewer");
 	const auto collect = args[1] == QStringLiteral("collect");
 	const auto panel = args[1] == QStringLiteral("panel");
-	const auto restore = demo == false && live == false && viewer == false && collect == false && panel == false &&
+	const auto roomShots = args[1] == QStringLiteral("room");
+	const auto restore = roomShots == false && demo == false && live == false && viewer == false && collect == false && panel == false &&
 						 args[1] != QStringLiteral("create") && args[1] != QStringLiteral("style");
 	const auto settings = args[2];
 	const auto shots = args[4];
@@ -2323,7 +2377,19 @@ int main(int argc, char** argv)
 		makeStudentFiles(settings + QStringLiteral("/ученик"));
 		serveStudentFiles(*server, settings + QStringLiteral("/ученик"));
 	}
-	if (collect)
+	FloorPlan plan;
+	QUuid planRoom;
+	if (roomShots)
+	{
+		QFile file(args[3]);
+		if (file.open(QIODevice::ReadOnly) == false)
+		{
+			return 2;
+		}
+		plan = FloorPlan::fromJson(QString::fromUtf8(file.readAll()));
+		planRoom = definePlanRoom(plan);
+	}
+	else if (collect)
 	{
 		defineCollectComputers(server->port);
 	}
@@ -2387,6 +2453,29 @@ int main(int argc, char** argv)
 		window->show();
 		wait(500);
 		return checkCollect(master, window, settings, shots);
+	}
+	if (roomShots)
+	{
+		master.userConfig().setFloorPlan(plan.toJson());
+		window->createShell(new DemoData(master));
+		for (const auto& size : {QSize(1920, 1032), QSize(1366, 728)})
+		{
+			window->resize(size);
+			window->show();
+			wait(500);
+			window->shell()->showSection(MasterShell::MapSection);
+			const auto map = window->shell()->map();
+			map->editPlacement(planRoom);
+			wait(800);
+			const auto suffix = QStringLiteral("-%1.png").arg(size.width());
+			window->grab().save(shots + QStringLiteral("/room-edit") + suffix);
+			const auto canvas = map->widget(MapWidget::PlacementPage)->findChild<RoomCanvas*>();
+			std::printf("      холст %dx%d\n", canvas->width(), canvas->height());
+			map->widget(MapWidget::PlacementPage)->findChild<QPushButton*>(QStringLiteral("placementBack"))->click();
+			wait(800);
+			window->grab().save(shots + QStringLiteral("/room-view") + suffix);
+		}
+		return 0;
 	}
 	if (demo && master.userConfig().floorPlan().isEmpty())
 	{
