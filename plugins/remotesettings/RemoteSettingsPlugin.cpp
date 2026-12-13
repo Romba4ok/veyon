@@ -149,7 +149,8 @@ bool RemoteSettingsPlugin::handleFeatureMessage(VeyonServerInterface& server, co
 	{
 		error = QStringLiteral("версии программы преподавателя и ученического ПК различаются: обновите Veyon");
 	}
-	else if (operation != QStringLiteral("query") && operation != QStringLiteral("apply"))
+	else if (QStringList{QStringLiteral("query"), QStringLiteral("apply"), QStringLiteral("key"),
+					  QStringLiteral("password")}.contains(operation) == false)
 	{
 		error = QStringLiteral("неизвестная операция");
 	}
@@ -177,6 +178,10 @@ bool RemoteSettingsPlugin::handleFeatureMessage(VeyonServerInterface& server, co
 			changed.append(change.toObject().value(QStringLiteral("id")).toString());
 		}
 		vInfo() << "remote settings apply" << changed;
+	}
+	else if (operation == QStringLiteral("password"))
+	{
+		vInfo() << "remote settings: new password for account" << request.value(QStringLiteral("account")).toString();
 	}
 
 	runNext();

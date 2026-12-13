@@ -2082,6 +2082,102 @@ static int showLive(VeyonMaster& master, MainWindow* window, const QString& work
 		}
 		return false;
 	};
+	// смена пароля по сети: только временной учётной записи, которую создаёт и удаляет сама проверка
+	const auto password = qEnvironmentVariable("VEYON_TEST_PASSWORD");
+	if (password.isEmpty() == false)
+	{
+		const auto account = QStringLiteral("veyontest-tmp");
+		// журнал проверки — в своей папке, а не в настоящем журнале панели
+		qputenv("APPDATA", work.toLocal8Bit());
+		const auto since = QDateTime::currentDateTime().addSecs(-1).toString(Qt::ISODate);
+		check(start("RemoteSettings"), "плагин «Панели управления» загружен");
+		QWidget* panel = nullptr;
+		for (auto widget : qApp->topLevelWidgets())
+		{
+			if (widget->objectName() == QStringLiteral("remoteSettings"))
+			{
+				panel = widget;
+			}
+		}
+		if (panel == nullptr)
+		{
+			return 1;
+		}
+		panel->hide();
+		panel->setAttribute(Qt::WA_DontShowOnScreen);
+		panel->resize(1200, 820);
+		panel->show();
+		wait(1000);
+		panel->grab().save(work + QStringLiteral("/panel-home.png"));
+		const auto nav = panel->findChild<QListWidget*>(QStringLiteral("remoteSettingsNav"));
+		for (int row = 0; row < nav->count(); ++row)
+		{
+			if (nav->item(row)->data(Qt::UserRole).toString() == QStringLiteral("accounts"))
+			{
+				nav->setCurrentRow(row);
+			}
+		}
+		QElapsedTimer limit;
+		limit.start();
+		while (panel->findChild<QTableWidget*>(QStringLiteral("users")) == nullptr && limit.elapsed() < 120000)
+		{
+			wait(500);
+		}
+		check(panel->findChild<QTableWidget*>(QStringLiteral("users")) != nullptr, "список учётных записей пришёл по сети");
+		wait(500);
+		panel->grab().save(work + QStringLiteral("/panel-accounts.png"));
+		QTimer::singleShot(1000, panel, [&]() {
+			const auto box = panel->findChild<QDialog*>(QStringLiteral("passwordDialog"));
+			check(box != nullptr, "открылось окно смены пароля");
+			if (box == nullptr)
+			{
+				return;
+			}
+			box->findChild<QComboBox*>(QStringLiteral("passwordAccount"))->setEditText(account);
+			box->findChild<QLineEdit*>(QStringLiteral("passwordNew"))->setText(password);
+			box->findChild<QLineEdit*>(QStringLiteral("passwordRepeat"))->setText(password + QStringLiteral("x"));
+			box->findChild<QPushButton*>(QStringLiteral("passwordApply"))->click();
+			check(box->isVisible(), "несовпадающие пароли не принимаются");
+			box->grab().save(work + QStringLiteral("/password.png"));
+			box->findChild<QLineEdit*>(QStringLiteral("passwordRepeat"))->setText(password);
+			box->findChild<QPushButton*>(QStringLiteral("passwordApply"))->click();
+		});
+		const auto open = panel->findChild<QPushButton*>(QStringLiteral("passwordOpen"));
+		check(open != nullptr, "на странице учётных записей есть кнопка смены пароля");
+		if (open)
+		{
+			open->click();
+		}
+		const auto journal = qEnvironmentVariable("APPDATA") + QStringLiteral("/Veyon/RemoteSettings/history.json");
+		QJsonObject entry;
+		limit.restart();
+		while (entry.isEmpty() && limit.elapsed() < 180000)
+		{
+			wait(500);
+			QFile file(journal);
+			if (file.open(QIODevice::ReadOnly))
+			{
+				const auto all = QJsonDocument::fromJson(file.readAll()).array();
+				for (const auto& value : all)
+				{
+					if (value.toObject().value(QStringLiteral("id")).toString() == QStringLiteral("accounts.password") &&
+						value.toObject().value(QStringLiteral("time")).toString() >= since)
+					{
+						entry = value.toObject();
+					}
+				}
+			}
+		}
+		check(entry.value(QStringLiteral("ok")).toBool(), "служба сменила пароль");
+		std::printf("      %s %s\n", entry.value(QStringLiteral("title")).toString().toUtf8().constData(),
+					entry.value(QStringLiteral("message")).toString().toUtf8().constData());
+		QFile file(journal);
+		check(file.open(QIODevice::ReadOnly) && file.readAll().contains(password.toUtf8()) == false,
+			  "пароля нет в журнале");
+		std::printf("ошибок: %d\n", failures);
+		return failures ? 1 : 0;
+	}
+
 	check(start("FileBrowser"), "плагин «Файлы ПК» загружен");
 	QWidget* found = nullptr;
 	for (auto widget : qApp->topLevelWidgets())
@@ -2227,6 +2323,9 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 	{
 		return 1;
 	}
+	// журнал проверки — не в настоящем журнале панели
+	qputenv("APPDATA", (shots + QStringLiteral("/appdata")).toLocal8Bit());
+	QDir(shots + QStringLiteral("/appdata")).removeRecursively();
 	VeyonCore::featureManager().startFeature(master, panelFeature, computers);
 
 	QWidget* dialog = nullptr;
@@ -2315,6 +2414,63 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 			check(bar && bar->isVisible(), "после выбора другой программы полоса «Применить» появилась");
 			dialog->grab().save(shots + QStringLiteral("/panel-change.png"));
 		}
+	}
+	const auto open = [nav](const char* category) {
+		for (int row = 0; row < nav->count(); ++row)
+		{
+			if (nav->item(row)->data(Qt::UserRole).toString() == QLatin1String(category))
+			{
+				nav->setCurrentRow(row);
+			}
+		}
+		wait(600);
+	};
+
+	// уборка после пары: на «Главной», отмеченное уходит только после подтверждения
+	open("home");
+	const auto run = dialog->findChild<QPushButton*>(QStringLiteral("cleanRun"));
+	check(run != nullptr, "на «Главной» есть «Привести в порядок»");
+	dialog->grab().save(shots + QStringLiteral("/panel-cleanup.png"));
+	bool asked = false;
+	QTimer::singleShot(500, dialog, [dialog, &asked]() {
+		if (const auto box = dialog->findChild<QMessageBox*>(QStringLiteral("panelConfirm")))
+		{
+			asked = true;
+			box->findChild<QPushButton*>(QStringLiteral("panelConfirmApply"))->click();
+		}
+	});
+	if (run)
+	{
+		run->click();
+	}
+	wait(600);
+	check(asked, "перед уборкой спрашивается подтверждение");
+	QFile journal(qEnvironmentVariable("APPDATA") + QStringLiteral("/Veyon/RemoteSettings/history.json"));
+	journal.open(QIODevice::ReadOnly);
+	QStringList sent;
+	const auto entries = QJsonDocument::fromJson(journal.readAll()).array();
+	for (const auto& value : entries)
+	{
+		sent.append(value.toObject().value(QStringLiteral("id")).toString());
+	}
+	sent.removeDuplicates();
+	sent.sort();
+	check(sent == QStringList{QStringLiteral("clean.signout"), QStringLiteral("desk.wallpaper")},
+		  "отправлены выход из браузеров и обои, пароли браузеров без отметки не трогаются");
+
+	open("accounts");
+	const auto password = dialog->findChild<QPushButton*>(QStringLiteral("passwordOpen"));
+	check(password != nullptr, "на «Учётных записях» есть смена пароля");
+	QTimer::singleShot(500, dialog, [dialog, &shots]() {
+		if (const auto box = dialog->findChild<QDialog*>(QStringLiteral("passwordDialog")))
+		{
+			box->grab().save(shots + QStringLiteral("/password.png"));
+			box->reject();
+		}
+	});
+	if (password)
+	{
+		password->click();
 	}
 	return 0;
 }

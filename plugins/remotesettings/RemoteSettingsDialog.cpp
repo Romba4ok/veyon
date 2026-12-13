@@ -6,6 +6,7 @@
 #include <QBuffer>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QDialog>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -27,6 +28,8 @@
 #include <QTimer>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+
+#include "AdminCredential.h"
 
 #include "FeatureManager.h"
 #include "MapTheme.h"
@@ -827,6 +830,10 @@ void RemoteSettingsDialog::render()
 		}
 		else
 		{
+			if (id == QStringLiteral("accounts") && m_isAdministrator)
+			{
+				renderPassword(page);
+			}
 			renderSettings(page);
 			renderTables(page);
 		}
@@ -1450,6 +1457,7 @@ void RemoteSettingsDialog::renderHome(QVBoxLayout* page)
 							  QStringLiteral("Нужна перезагрузка")};
 	const auto saved = RemoteSettingsManager::readProfile(SavedSet).value(QStringLiteral("settings")).toArray();
 
+	renderCleanup(page);
 	renderSavedSet(page);
 	renderTiles(page);
 
@@ -1860,6 +1868,247 @@ void RemoteSettingsDialog::chooseTargets()
 	{
 		setTargets(checked());
 	}
+}
+
+
+
+void RemoteSettingsDialog::renderPassword(QVBoxLayout* page)
+{
+	auto layout = card(page, QStringLiteral("Пароль учётной записи"));
+	auto hint = label(QStringLiteral("Задать новый пароль, даже если ученик его сменил. Старый знать не нужно."), "muted");
+	hint->setWordWrap(true);
+	layout->addWidget(hint);
+	auto line = new QHBoxLayout;
+	auto open = button(QStringLiteral("Сменить пароль на выбранных ПК (%1)…").arg(m_targets.size()), "primary");
+	open->setObjectName(QStringLiteral("passwordOpen"));
+	connect(open, &QPushButton::clicked, this, &RemoteSettingsDialog::changePassword);
+	line->addWidget(open);
+	line->addStretch();
+	layout->addLayout(line);
+}
+
+
+
+void RemoteSettingsDialog::changePassword()
+{
+	if (mayChange() == false || m_targets.isEmpty())
+	{
+		return;
+	}
+
+	// имена учётных записей из ответов компьютеров, администраторы первыми
+	QStringList admins;
+	QStringList others;
+	const auto answers = m_answers.value(QStringLiteral("accounts"));
+	for (const auto& answer : answers)
+	{
+		const auto tables = answer.data.value(QStringLiteral("tables")).toArray();
+		for (const auto& value : tables)
+		{
+			const auto object = value.toObject();
+			if (object.value(QStringLiteral("id")).toString() != QStringLiteral("users"))
+			{
+				continue;
+			}
+			const auto rows = object.value(QStringLiteral("rows")).toArray();
+			for (const auto& row : rows)
+			{
+				const auto cells = row.toObject().value(QStringLiteral("cells")).toArray();
+				const auto name = cells.at(0).toString();
+				auto& list = cells.at(2).toString().isEmpty() || cells.at(1).toString() != QStringLiteral("включена") ? others : admins;
+				if (admins.contains(name, Qt::CaseInsensitive) == false && others.contains(name, Qt::CaseInsensitive) == false)
+				{
+					list.append(name);
+				}
+			}
+		}
+	}
+
+	QDialog box(this);
+	box.setObjectName(QStringLiteral("passwordDialog"));
+	box.setWindowTitle(QStringLiteral("Смена пароля"));
+	box.setFixedWidth(500);
+	auto layout = new QVBoxLayout(&box);
+	layout->setSpacing(8);
+
+	layout->addWidget(label(QStringLiteral("Учётная запись")));
+	auto account = new QComboBox;
+	account->setObjectName(QStringLiteral("passwordAccount"));
+	account->setEditable(true);
+	account->addItems(admins + others);
+	if (account->count() == 0)
+	{
+		account->setEditText(AdminCredential::userName());
+	}
+	layout->addWidget(account);
+
+	const auto field = [&](const QString& title, const char* name) {
+		layout->addWidget(label(title));
+		auto edit = new QLineEdit;
+		edit->setObjectName(QString::fromLatin1(name));
+		edit->setEchoMode(QLineEdit::Password);
+		edit->setMaxLength(64);
+		layout->addWidget(edit);
+		return edit;
+	};
+	auto first = field(QStringLiteral("Новый пароль"), "passwordNew");
+	auto second = field(QStringLiteral("Ещё раз"), "passwordRepeat");
+
+	auto show = new MapTheme::CheckBox;
+	show->setText(QStringLiteral("Показать пароль"));
+	connect(show, &QCheckBox::toggled, &box, [first, second](bool on) {
+		first->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password);
+		second->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password);
+	});
+	layout->addWidget(show);
+
+	const auto common = AdminCredential::password();
+	if (common.isEmpty() == false)
+	{
+		auto fill = button(QStringLiteral("Подставить общий пароль админа из «Настроек»"), "link");
+		fill->setObjectName(QStringLiteral("passwordCommon"));
+		fill->setAutoDefault(false);
+		connect(fill, &QPushButton::clicked, &box, [first, second, common]() {
+			first->setText(common);
+			second->setText(common);
+		});
+		layout->addWidget(fill);
+	}
+
+	auto forbid = new MapTheme::CheckBox;
+	forbid->setObjectName(QStringLiteral("passwordForbid"));
+	forbid->setText(QStringLiteral("Запретить этой учётной записи самой менять пароль"));
+	forbid->setChecked(true);
+	layout->addWidget(forbid);
+
+	QStringList names;
+	for (const auto& item : std::as_const(m_targets))
+	{
+		names.append(item->computerName());
+	}
+	names.sort();
+	auto note = label(QStringLiteral("Компьютеры (%1): %2\n\nВыключенные будут пропущены. У этой учётной записи пропадут "
+									 "сохранённые в браузере пароли. Администратор всё равно может сменить пароль "
+									 "через «Управление компьютером» — тогда задайте его здесь ещё раз.")
+						  .arg(names.size())
+						  .arg(names.join(QStringLiteral(", "))),
+					  "muted");
+	note->setWordWrap(true);
+	layout->addWidget(note);
+	// высоту переносимой подписи окно само не учитывает: без этого конец обрезается
+	note->ensurePolished();
+	const auto margins = layout->contentsMargins();
+	note->setMinimumHeight(note->heightForWidth(box.width() - margins.left() - margins.right()));
+
+	auto error = label({}, "error");
+	error->setWordWrap(true);
+	error->hide();
+	layout->addWidget(error);
+
+	auto actions = new QHBoxLayout;
+	actions->addStretch();
+	auto accept = button(QStringLiteral("Сменить пароль"), "destructive");
+	accept->setObjectName(QStringLiteral("passwordApply"));
+	auto cancel = button(QStringLiteral("Отмена"));
+	actions->addWidget(accept);
+	actions->addWidget(cancel);
+	layout->addLayout(actions);
+	connect(cancel, &QPushButton::clicked, &box, &QDialog::reject);
+	connect(accept, &QPushButton::clicked, &box, [&box, account, first, second, error]() {
+		const auto problem = account->currentText().trimmed().isEmpty() ? QStringLiteral("Укажите учётную запись.")
+							 : first->text().isEmpty()					? QStringLiteral("Введите новый пароль.")
+							 : first->text() != second->text()			? QStringLiteral("Пароли не совпадают.")
+																		: QString();
+		if (problem.isEmpty())
+		{
+			box.accept();
+			return;
+		}
+		error->setText(problem);
+		error->show();
+	});
+
+	if (box.exec() != QDialog::Accepted)
+	{
+		return;
+	}
+
+	const auto batch = QUuid::createUuid();
+	for (const auto& item : std::as_const(m_targets))
+	{
+		m_manager.setPassword(item, account->currentText().trimmed(), first->text(), forbid->isChecked(), batch);
+	}
+	m_answers.clear();
+	showCategory(QStringLiteral("history"));
+	loadAll(false);
+	scheduleRender();
+}
+
+
+
+void RemoteSettingsDialog::renderCleanup(QVBoxLayout* page)
+{
+	auto layout = card(page, QStringLiteral("Привести кабинет в порядок"));
+	const auto option = [this, layout](const QString& text, const char* name, bool& value) {
+		auto box = new MapTheme::CheckBox;
+		box->setObjectName(QString::fromLatin1(name));
+		box->setText(text);
+		box->setChecked(value);
+		connect(box, &QCheckBox::toggled, this, [&value](bool on) { value = on; });
+		layout->addWidget(box);
+	};
+	option(QStringLiteral("Выйти из аккаунтов и сайтов в браузерах"), "cleanSignOut", m_cleanSignOut);
+	option(QStringLiteral("Удалить сохранённые в браузерах пароли"), "cleanPasswords", m_cleanPasswords);
+	option(QStringLiteral("Вернуть стандартные обои Windows"), "cleanWallpaper", m_cleanWallpaper);
+	auto hint = label(QStringLiteral("Браузеры на компьютерах будут закрыты. Файлы учеников не удаляются."), "muted");
+	hint->setWordWrap(true);
+	layout->addWidget(hint);
+	auto line = new QHBoxLayout;
+	auto run = button(QStringLiteral("Привести в порядок (%1)").arg(m_targets.size()), "primary");
+	run->setObjectName(QStringLiteral("cleanRun"));
+	run->setEnabled(m_isAdministrator);
+	connect(run, &QPushButton::clicked, this, &RemoteSettingsDialog::cleanUp);
+	line->addWidget(run);
+	line->addStretch();
+	layout->addLayout(line);
+}
+
+
+
+void RemoteSettingsDialog::cleanUp()
+{
+	QJsonArray list;
+	const auto add = [&list](const char* id, const QString& value, const QString& title) {
+		list.append(QJsonObject{{QStringLiteral("id"), QString::fromLatin1(id)},
+								{QStringLiteral("value"), value},
+								{QStringLiteral("title"), title}});
+	};
+	if (m_cleanSignOut)
+	{
+		add("clean.signout", {}, QStringLiteral("Выход из аккаунтов в браузерах"));
+	}
+	if (m_cleanPasswords)
+	{
+		add("clean.passwords", {}, QStringLiteral("Удаление сохранённых паролей браузеров"));
+	}
+	if (m_cleanWallpaper)
+	{
+		add("desk.wallpaper", QStringLiteral("default"), QStringLiteral("Стандартные обои Windows"));
+	}
+	if (list.isEmpty())
+	{
+		QMessageBox::information(this, windowTitle(), QStringLiteral("Отметьте, что сделать."));
+		return;
+	}
+
+	QHash<QString, QJsonArray> changes;
+	for (const auto& item : std::as_const(m_targets))
+	{
+		changes.insert(item->computer().hostName(), list);
+	}
+	// всем пользователям компьютера, а не только вошедшему
+	send(changes, QStringLiteral("all"),
+		 QStringLiteral("Привести компьютеры в порядок? Открытые браузеры закроются."), m_cleanSignOut || m_cleanPasswords);
 }
 
 

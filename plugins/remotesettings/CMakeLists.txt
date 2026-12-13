@@ -12,6 +12,10 @@ build_veyon_plugin(remotesettings
 	remotesettings.qrc
 	# общий вид окон
 	${CMAKE_SOURCE_DIR}/master/src/MapTheme.cpp
+	${CMAKE_SOURCE_DIR}/master/src/AdminCredential.cpp
 	)
 
 target_include_directories(remotesettings PRIVATE ${CMAKE_SOURCE_DIR}/master/src)
+if(WIN32)
+	target_link_libraries(remotesettings PRIVATE crypt32)
+endif()

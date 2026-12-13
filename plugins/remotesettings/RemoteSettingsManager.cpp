@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#ifdef _WIN32
+#include <windows.h>
+#include <wincrypt.h>
+#endif
+
+#include <algorithm>
+
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -33,6 +40,42 @@ bool writeJson(const QString& path, const QJsonDocument& document)
 	QDir().mkpath(QFileInfo(path).absolutePath());
 	QSaveFile file(path);
 	return file.open(QIODevice::WriteOnly) && file.write(document.toJson()) >= 0 && file.commit();
+}
+
+
+// открытый ключ пришёл от .NET (PUBLICKEYBLOB); CryptoAPI отдаёт шифр задом наперёд по сравнению с .NET
+QByteArray encryptFor(const QByteArray& publicKey, const QString& secret)
+{
+	QByteArray result;
+#ifdef Q_OS_WIN
+	const auto plain = secret.toUtf8();
+	HCRYPTPROV provider = 0;
+	HCRYPTKEY key = 0;
+	if (CryptAcquireContextW(&provider, nullptr, nullptr, PROV_RSA_AES, CRYPT_VERIFYCONTEXT) &&
+		CryptImportKey(provider, reinterpret_cast<const BYTE*>(publicKey.constData()), DWORD(publicKey.size()), 0, 0, &key))
+	{
+		QByteArray buffer(512, 0);
+		std::copy(plain.begin(), plain.end(), buffer.begin());
+		auto size = DWORD(plain.size());
+		if (CryptEncrypt(key, 0, TRUE, CRYPT_OAEP, reinterpret_cast<BYTE*>(buffer.data()), &size, DWORD(buffer.size())))
+		{
+			result = buffer.left(int(size));
+			std::reverse(result.begin(), result.end());
+		}
+	}
+	if (key)
+	{
+		CryptDestroyKey(key);
+	}
+	if (provider)
+	{
+		CryptReleaseContext(provider, 0);
+	}
+#else
+	Q_UNUSED(publicKey)
+	Q_UNUSED(secret)
+#endif
+	return result;
 }
 
 
@@ -70,7 +113,7 @@ QString RemoteSettingsManager::directory()
 int RemoteSettingsManager::pendingApply() const
 {
 	const auto isApply = [](const Request& request) {
-		return request.body.value(QStringLiteral("op")).toString() == QStringLiteral("apply");
+		return request.body.value(QStringLiteral("op")).toString() != QStringLiteral("query");
 	};
 	return int(std::count_if(m_waiting.cbegin(), m_waiting.cend(), isApply) +
 			   std::count_if(m_running.cbegin(), m_running.cend(), isApply));
@@ -101,6 +144,20 @@ void RemoteSettingsManager::apply(const ComputerControlInterface::Pointer& compu
 			 {{QStringLiteral("op"), QStringLiteral("apply")},
 			  {QStringLiteral("scope"), scope},
 			  {QStringLiteral("changes"), changes}}, batch});
+}
+
+
+
+void RemoteSettingsManager::setPassword(const ComputerControlInterface::Pointer& computer, const QString& account,
+										const QString& password, bool forbid, const QUuid& batch)
+{
+	// сначала спрашивается ключ компьютера, пароль отправляется вторым запросом
+	Request request{QUuid::createUuid(), computer,
+					{{QStringLiteral("op"), QStringLiteral("key")},
+					 {QStringLiteral("account"), account},
+					 {QStringLiteral("forbid"), forbid}}, batch};
+	request.secret = password;
+	enqueue(std::move(request));
 }
 
 
@@ -201,7 +258,7 @@ void RemoteSettingsManager::enqueue(Request request)
 int RemoteSettingsManager::nextRequest() const
 {
 	const auto isApply = [](const Request& request) {
-		return request.body.value(QStringLiteral("op")).toString() == QStringLiteral("apply");
+		return request.body.value(QStringLiteral("op")).toString() != QStringLiteral("query");
 	};
 
 	QList<ComputerControlInterface::Pointer> busy;
@@ -311,6 +368,22 @@ void RemoteSettingsManager::receive(const ComputerControlInterface::Pointer& com
 	{
 		error = QStringLiteral("непонятный ответ");
 	}
+	if (error.isEmpty() && request.body.value(QStringLiteral("op")).toString() == QStringLiteral("key"))
+	{
+		const auto data = encryptFor(QByteArray::fromBase64(answer.value(QStringLiteral("key")).toString().toLatin1()),
+									 request.secret);
+		if (data.isEmpty() == false)
+		{
+			auto body = request.body;
+			body.insert(QStringLiteral("op"), QStringLiteral("password"));
+			body.insert(QStringLiteral("data"), QString::fromLatin1(data.toBase64()));
+			m_waiting.prepend({QUuid::createUuid(), computer, body, request.batch});
+			sendNext();
+			Q_EMIT progressChanged();
+			return;
+		}
+		error = QStringLiteral("на компьютере старая версия панели: пароль не отправлен");
+	}
 	complete(request, error, answer);
 	sendNext();
 	Q_EMIT progressChanged();
@@ -323,7 +396,7 @@ void RemoteSettingsManager::cancelPending()
 	const auto waiting = std::exchange(m_waiting, {});
 	for (const auto& request : waiting)
 	{
-		if (request.body.value(QStringLiteral("op")).toString() == QStringLiteral("apply"))
+		if (request.body.value(QStringLiteral("op")).toString() != QStringLiteral("query"))
 		{
 			complete(request, QStringLiteral("отменено до отправки"), {});
 		}
@@ -343,6 +416,18 @@ void RemoteSettingsManager::complete(const Request& request, const QString& erro
 	{
 		Q_EMIT queried(request.computer->computer().hostName(),
 					   request.body.value(QStringLiteral("category")).toString(), error, answer);
+		return;
+	}
+
+	const auto op = request.body.value(QStringLiteral("op")).toString();
+	if (op == QStringLiteral("key") || op == QStringLiteral("password"))
+	{
+		// в журнал идёт только сам факт смены
+		addHistory(request,
+				   {{QStringLiteral("id"), QStringLiteral("accounts.password")},
+					{QStringLiteral("title"), QStringLiteral("Новый пароль учётной записи «%1»")
+												  .arg(request.body.value(QStringLiteral("account")).toString())}},
+				   {{QStringLiteral("ok"), error.isEmpty()}, {QStringLiteral("message"), error}});
 		return;
 	}
 

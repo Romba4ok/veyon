@@ -38,10 +38,10 @@ set(PANEL ${VEYON_SOURCE}/plugins/remotesettings)
 add_library(remotesettings MODULE ${PANEL}/RemoteSettingsPlugin.cpp ${PANEL}/RemoteSettingsPlugin.h
 	${PANEL}/RemoteSettingsManager.cpp ${PANEL}/RemoteSettingsManager.h
 	${PANEL}/RemoteSettingsDialog.cpp ${PANEL}/RemoteSettingsDialog.h ${PANEL}/remotesettings.qrc
-	${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp ${DIALOG}/MapTheme.cpp)
+	${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp ${DIALOG}/MapTheme.cpp ${DIALOG}/AdminCredential.cpp)
 set_target_properties(remotesettings PROPERTIES PREFIX "")
 target_include_directories(remotesettings PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${PANEL} ${DIALOG} ${VEYON_SOURCE}/core/src ${QCA_INCLUDE_DIR})
-target_link_libraries(remotesettings PRIVATE Qt6::Widgets Qt6::Network ${VEYON_DIR}/veyon-core.dll)
+target_link_libraries(remotesettings PRIVATE Qt6::Widgets Qt6::Network ${VEYON_DIR}/veyon-core.dll crypt32)
 
 # «Файлы ПК»: тот же DLL на ПК преподавателя и учеников
 set(BROWSER ${VEYON_SOURCE}/plugins/filebrowser)

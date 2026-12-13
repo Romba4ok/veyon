@@ -37,6 +37,10 @@ public:
 	// changes: [{id, value, key, title}]; batch объединяет одну операцию в журнале
 	void apply(const ComputerControlInterface::Pointer& computer, const QJsonArray& changes,
 			   const QString& scope, const QUuid& batch);
+	// новый пароль локальной учётной записи; старый не нужен. forbid — запретить ей менять пароль самой.
+	// Пароль уходит зашифрованным ключом самого компьютера и нигде не сохраняется
+	void setPassword(const ComputerControlInterface::Pointer& computer, const QString& account, const QString& password,
+					 bool forbid, const QUuid& batch);
 	// отложить до появления компьютера в сети, но не дольше hours часов
 	void postpone(const ComputerControlInterface::Pointer& computer, const QJsonArray& changes,
 				  const QString& scope, int hours);
@@ -79,6 +83,7 @@ private:
 		QJsonObject body;
 		QUuid batch;
 		QTimer* deadline = nullptr;
+		QString secret;	// пароль, пока не получен ключ компьютера
 	};
 
 	void enqueue(Request request);

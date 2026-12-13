@@ -4,6 +4,8 @@
 #
 # Запрос:  { op: "query", category: "power", scope: "user" }
 #          { op: "apply", scope: "user", changes: [ { id, value, key } ] }
+#          { op: "key" }                                        открытый ключ, чтобы зашифровать пароль
+#          { op: "password", account, data, forbid }            data — пароль, зашифрованный этим ключом
 # Ответ:   { settings: [...], tables: [...], results: [...] }
 param($Request)
 $ErrorActionPreference = 'Stop'
@@ -167,7 +169,8 @@ Add-Setting personalization 'Рабочий стол' 'desk.wallpaper' 'Карт
 	set = {
 		param($s, $v)
 		# значение — путь (откат) или base64 новой картинки
-		$path = if ($v.Length -lt 260 -and ($v -eq '' -or (Test-Path -LiteralPath $v))) { $v } else { Save-Image $v }
+		$path = if ($v -eq 'default') { "$env:SystemRoot\Web\Wallpaper\Windows\img0.jpg" }
+			elseif ($v.Length -lt 260 -and ($v -eq '' -or (Test-Path -LiteralPath $v))) { $v } else { Save-Image $v }
 		Set-UserReg 'Control Panel\Desktop' 'WallPaper' $path
 		$script:desktopChanged = $true
 		$path
@@ -853,6 +856,85 @@ function Set-Account($key, [bool]$enabled) {
 	} else { Enable-LocalUser -SID $account.SID }
 }
 
+# --- уборка после пары: выход из браузеров. Файлы учеников не трогаются ----------------------------------
+
+function Get-ProfileFolders {
+	@(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' |
+		Where-Object { $_.PSChildName -match '^S-1-(5-21|12-1)-' } | ForEach-Object { "$($_.GetValue('ProfileImagePath'))" })
+}
+
+function Close-Browsers {
+	Get-Process chrome, msedge, firefox, browser, opera -ErrorAction SilentlyContinue | Stop-Process -Force
+	Start-Sleep -Seconds 1
+}
+
+# удаляются только перечисленные файлы самих браузеров
+function Clear-Browsers([string[]]$chromium, [string[]]$firefox) {
+	Close-Browsers
+	$failed = 0
+	foreach ($home_ in Get-ProfileFolders) {
+		$folders = @()
+		foreach ($root in 'AppData\Local\Google\Chrome\User Data', 'AppData\Local\Microsoft\Edge\User Data',
+				'AppData\Local\Yandex\YandexBrowser\User Data', 'AppData\Roaming\Opera Software\Opera Stable',
+				'AppData\Roaming\Opera Software\Opera GX Stable') {
+			$path = Join-Path $home_ $root
+			if (-not (Test-Path -LiteralPath $path)) { continue }
+			$inner = @(Get-ChildItem -LiteralPath $path -Directory -Force -ErrorAction SilentlyContinue |
+				Where-Object { $_.Name -eq 'Default' -or $_.Name -like 'Profile *' } | ForEach-Object { $_.FullName })
+			foreach ($folder in @($path) + $inner) { $folders += @{ path = $folder; names = $chromium } }
+		}
+		$mozilla = Join-Path $home_ 'AppData\Roaming\Mozilla\Firefox\Profiles'
+		if (Test-Path -LiteralPath $mozilla) {
+			Get-ChildItem -LiteralPath $mozilla -Directory -Force | ForEach-Object { $folders += @{ path = $_.FullName; names = $firefox } }
+		}
+		foreach ($folder in $folders) {
+			foreach ($name in $folder.names) {
+				$file = Join-Path $folder.path $name
+				if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+				try { Remove-Item -LiteralPath $file -Force } catch { $failed++ }
+			}
+		}
+	}
+	if ($failed) { throw "не удалось очистить файлов браузеров: $failed (браузер открыт снова?)" }
+}
+
+Add-Setting accounts 'Уборка после пары' 'clean.signout' 'Выйти из аккаунтов и сайтов в браузерах' 'action' @{
+	danger = $true
+	set = { Clear-Browsers @('Network\Cookies', 'Network\Cookies-journal', 'Cookies', 'Cookies-journal', 'Web Data', 'Web Data-journal') `
+		@('cookies.sqlite', 'cookies.sqlite-wal', 'signedInUser.json') }
+}
+Add-Setting accounts 'Уборка после пары' 'clean.passwords' 'Удалить сохранённые в браузерах пароли' 'action' @{
+	danger = $true
+	set = { Clear-Browsers @('Login Data', 'Login Data-journal', 'Login Data For Account', 'Login Data For Account-journal', 'Ya Passman Data') `
+		@('logins.json', 'logins-backup.json') }
+}
+
+# --- пароль учётной записи --------------------------------------------------------------------------------
+# Соединение Veyon само не шифруется, поэтому пароль приходит зашифрованным ключом этого компьютера.
+# Ключ лежит в хранилище компьютера (доступ только системе и администраторам) до первой смены.
+
+function Open-PasswordKey {
+	$p = New-Object Security.Cryptography.CspParameters 24
+	$p.KeyContainerName = 'VeyonPanelPassword'
+	$p.Flags = [Security.Cryptography.CspProviderFlags]::UseMachineKeyStore
+	New-Object Security.Cryptography.RSACryptoServiceProvider 2048, $p
+}
+
+# старый пароль не нужен: служба Veyon работает от имени системы
+function Set-AccountPassword($request) {
+	$rsa = Open-PasswordKey
+	try { $plain = [Text.Encoding]::UTF8.GetString($rsa.Decrypt([Convert]::FromBase64String("$($request.data)"), $true)) }
+	finally { $rsa.PersistKeyInCsp = $false; $rsa.Clear() }
+	if (-not $plain) { throw 'пустой пароль' }
+	$account = Get-LocalUser | Where-Object { $_.Name -eq "$($request.account)" }
+	if (-not $account) { throw "учётной записи «$($request.account)» на компьютере нет" }
+	$secure = New-Object Security.SecureString
+	foreach ($c in $plain.ToCharArray()) { $secure.AppendChar($c) }
+	Set-LocalUser -SID $account.SID -Password $secure
+	Enable-LocalUser -SID $account.SID
+	Set-LocalUser -SID $account.SID -UserMayChangePassword (-not $request.forbid)
+}
+
 Add-Table accounts 'users' 'Локальные пользователи' @('Имя', 'Состояние', 'Администратор', 'Последний вход', 'Тип') {
 	$admins = Get-AdminSids
 	Get-LocalUser | ForEach-Object {
@@ -1229,6 +1311,11 @@ try {
 	if ($Request.op -eq 'apply') {
 		$answer = Invoke-Apply $Request.changes
 		if ($script:desktopChanged) { try { Update-Desktop } catch { $answer.warning = "рабочий стол обновится после входа: $($_.Exception.Message)" } }
+	} elseif ($Request.op -eq 'key') {
+		$answer = @{ key = [Convert]::ToBase64String((Open-PasswordKey).ExportCspBlob($false)) }
+	} elseif ($Request.op -eq 'password') {
+		Set-AccountPassword $Request
+		$answer = @{ ok = $true }
 	} elseif ($Request.op -eq 'catalog') {
 		$answer = Get-Catalog
 	} else {
