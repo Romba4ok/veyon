@@ -17,7 +17,7 @@ $env:PATH = "$gcc;$env:PATH"
 # свежие сборки -> dist
 $masterPlugins = 'remoteaccess', 'desktopservices', 'textmessage', 'filetransfer', 'powercontrol', 'usersessioncontrol'
 New-Item -ItemType Directory -Force $dist | Out-Null
-foreach ($name in 'lab', 'remotesettings') { Copy-Item "$Toolchain\build\$name.dll" $dist -Force }
+foreach ($name in 'lab', 'remotesettings', 'filebrowser') { Copy-Item "$Toolchain\build\$name.dll" $dist -Force }
 foreach ($name in $masterPlugins) { Copy-Item "$Toolchain\build-master\$name.dll" $dist -Force }
 Copy-Item "$Toolchain\build-master\veyon-master.exe" $dist -Force
 
@@ -38,7 +38,7 @@ if ($keys) {
 		if ($LASTEXITCODE) { throw "открытый ключ $name не выгружен" }
 	}
 } else { Write-Warning 'на этом ПК нет открытого ключа Veyon: новые ПК придётся настроить вручную' }
-foreach ($name in 'lab', 'remotesettings') { Copy-Item "$dist\$name.dll" "$payload\student\" }
+foreach ($name in 'lab', 'remotesettings', 'filebrowser') { Copy-Item "$dist\$name.dll" "$payload\student\" }
 foreach ($name in $masterPlugins) { Copy-Item "$dist\$name.dll" "$payload\master\plugins\" }
 Copy-Item "$dist\veyon-master.exe" "$payload\master\"
 if (Test-Path "$dist\ffmpeg.exe") { Copy-Item "$dist\ffmpeg.exe" "$payload\master\" }

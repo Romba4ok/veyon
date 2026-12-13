@@ -127,7 +127,7 @@ try {
 	Stop-Veyon $veyon
 	# все файлы Veyon, а не один: модули собраны под одну версию, на смеси версий сервер не работает
 	$old = @(Get-ChildItem "$veyon\veyon-*.dll", "$veyon\veyon-*.exe", "$veyon\plugins\*.dll" |
-		Where-Object { $_.Name -notin 'lab.dll', 'remotesettings.dll' -and $_.Name -ne 'veyon-master.exe' } |
+		Where-Object { $_.Name -notin 'lab.dll', 'remotesettings.dll', 'filebrowser.dll' -and $_.Name -ne 'veyon-master.exe' } |
 		Where-Object { $_.VersionInfo.FileVersion -like '4.*' -and $_.VersionInfo.FileVersion -ne $expected })
 	if ($old) { Note "остались старые файлы: $(($old.Name) -join ', ')"; Start-Service VeyonService; exit 1 }
 	$found = $expected

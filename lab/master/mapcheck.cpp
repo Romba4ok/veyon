@@ -9,11 +9,18 @@
 //   mapcheck collect <пустая папка>   -              <папка снимков>   (сбор файлов целиком)
 //   mapcheck panel   <пустая папка>   <ответы>       <папка снимков>   («Панель управления» по разделам;
 //     в папке ответов файлы <раздел>.json — вывод plugins/remotesettings/agent.ps1, снимаются только разделы)
+//   mapcheck files   <пустая папка>   -              <папка снимков>   («Файлы ПК»: обмен через настоящие
+//     сообщения Veyon, но без сети: «ученик» — это папка на этом же компьютере)
 // Статусы и миниатюры подставные (DemoData); адреса 192.0.2.x никуда не ведут.
 // В режиме viewer соединение настоящее: с тестовым VNC-сервером на этом же компьютере.
-// Все режимы, кроме demo, ждут новый plugins/remoteaccess.dll рядом с копией Veyon.
+// Все режимы, кроме demo, ждут новые plugins/remoteaccess.dll и filebrowser.dll рядом с копией Veyon.
 
 #include <QTemporaryDir>
+#include <QRandomGenerator>
+#include <QTableWidget>
+#include "FeatureMessage.h"
+#include "FileBrowserDialog.h"
+#include "FileOps.h"
 #include <QApplication>
 #include <QBuffer>
 #include <QDirIterator>
@@ -1271,7 +1278,7 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 		std::printf("      %s: %s\n", group, commandsOf(page, group).join(QLatin1Char(',')).toUtf8().constData());
 	}
 	check(commandsOf(page, "groupLesson") == QStringList({"Demo", "ScreenLock", "TextMessage", "LabExam"}), "«Урок»");
-	check(commandsOf(page, "groupFiles") == QStringList({"DistributeFiles", "FileCollect"}), "«Файлы»");
+	check(commandsOf(page, "groupFiles") == QStringList({"FileBrowser", "DistributeFiles", "FileCollect"}), "«Файлы»");
 	check(commandsOf(page, "groupPrograms") == QStringList({"StartApp", "OpenWebsite", "LabInstall"}), "«Программы»");
 	check(commandsOf(page, "groupPower") == QStringList({"PowerOn", "Reboot", "PowerDown"}), "«Питание»");
 	check(commandsOf(page, "groupSession") == QStringList({"UserLogin", "UserLogoff"}), "«Сеанс»");
@@ -1709,6 +1716,174 @@ static int checkStyle(VeyonMaster& master, MainWindow* window, const QString& sh
 }
 
 
+// «Файлы ПК»: запрос и ответ проходят ту же упаковку и те же проверки Veyon, что и по сети
+static int checkFiles(const QString& work, const QString& shots)
+{
+	MapTheme::apply();
+	const auto pc = work + QStringLiteral("/pc");
+	const auto mine = work + QStringLiteral("/mine");
+	const auto back = work + QStringLiteral("/back");
+	for (const auto& folder : {pc, mine + QStringLiteral("/Задания/вложенная"), back})
+	{
+		QDir().mkpath(folder);
+	}
+	const auto write = [](const QString& path, const QByteArray& data) {
+		QFile file(path);
+		return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+	};
+	const auto read = [](const QString& path) {
+		QFile file(path);
+		return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray("нет файла");
+	};
+	QByteArray big(700 * 1024, 0);
+	for (auto& byte : big)
+	{
+		byte = char(QRandomGenerator::global()->bounded(256));
+	}
+	const QStringList files{QStringLiteral("Задания/урок 1.txt"), QStringLiteral("Задания/большой.bin"),
+							QStringLiteral("Задания/пустой.txt"), QStringLiteral("Задания/вложенная/ответ.txt")};
+	write(mine + QLatin1Char('/') + files.at(0), "text");
+	write(mine + QLatin1Char('/') + files.at(1), big);
+	write(mine + QLatin1Char('/') + files.at(2), {});
+	write(mine + QLatin1Char('/') + files.at(3), "answer");
+
+	// пересылка: сообщение пишется и читается так же, как между программами
+	bool transported = true;
+	const auto carry = [&transported](const QVariantMap& values) {
+		QByteArray data;
+		QByteArray chunk;
+		FileOps::pack(values, data, chunk);
+		QBuffer buffer;
+		buffer.open(QIODevice::ReadWrite);
+		FeatureMessage sent{QUuid::createUuid(), FeatureMessage::Command::Default};
+		sent.addArgument(1, data).addArgument(2, chunk);
+		sent.sendPlain(&buffer);
+		buffer.seek(0);
+		FeatureMessage received;
+		if (received.isReadyForReceive(&buffer) == false || received.receive(&buffer) == false)
+		{
+			transported = false;
+		}
+		return FileOps::unpack(received.argument(1).toByteArray(), received.argument(2).toByteArray());
+	};
+
+	FileBrowserDialog dialog(QStringLiteral("604-pk-1"), nullptr);
+	dialog.setAttribute(Qt::WA_DontShowOnScreen);
+	int pending = 0;
+	bool silent = false;
+	QObject::connect(&dialog, &FileBrowserDialog::request, &dialog, [&](const QVariantMap& values) {
+		if (silent)
+		{
+			return;
+		}
+		++pending;
+		const auto request = carry(values);
+		QTimer::singleShot(0, &dialog, [&, request]() {
+			--pending;
+			dialog.received(carry(FileOps::handle(request)));
+		});
+	});
+	const auto settle = [&]() {
+		QElapsedTimer timer;
+		timer.start();
+		do
+		{
+			QApplication::processEvents(QEventLoop::AllEvents, 50);
+		} while ((pending || dialog.isBusy()) && timer.elapsed() < 30000);
+	};
+	const auto table = dialog.findChild<QTableWidget*>(QStringLiteral("fileTable"));
+	const auto status = dialog.findChild<QLabel*>(QStringLiteral("fileStatus"));
+	dialog.show();
+	dialog.start();
+	settle();
+	check(dialog.findChild<QListWidget*>(QStringLiteral("filePlaces"))->count() > 0, "слева есть папки и диски");
+
+	dialog.open(pc);
+	settle();
+	check(dialog.currentPath() == pc && table->rowCount() == 0, "открыта пустая папка «ученика»");
+
+	dialog.upload({mine + QStringLiteral("/Задания")});
+	settle();
+	bool same = true;
+	for (const auto& file : files)
+	{
+		same = same && read(pc + QLatin1Char('/') + file) == read(mine + QLatin1Char('/') + file);
+	}
+	check(same, "отправлена папка: вложенные, пустой и большой файлы совпадают");
+	check(status->text().contains(QStringLiteral("отправлено файлов — 4")), "в строке состояния итог отправки");
+	check(table->rowCount() == 1, "список обновился после отправки");
+
+	// повторная отправка: сначала пропустить, потом заменить
+	write(pc + QLatin1Char('/') + files.at(0), "student");
+	dialog.confirmReplace = [](const QString&) { return false; };
+	dialog.upload({mine + QStringLiteral("/Задания")});
+	settle();
+	check(read(pc + QLatin1Char('/') + files.at(0)) == "student", "без согласия файл ученика не заменяется");
+	dialog.confirmReplace = [](const QString&) { return true; };
+	dialog.upload({mine + QStringLiteral("/Задания")});
+	settle();
+	check(read(pc + QLatin1Char('/') + files.at(0)) == "text", "с согласия файл заменяется");
+
+	table->selectAll();
+	wait(100);
+	dialog.downloadSelected(back);
+	settle();
+	same = true;
+	for (const auto& file : files)
+	{
+		same = same && read(back + QLatin1Char('/') + file) == read(pc + QLatin1Char('/') + file);
+	}
+	check(same, "скачанная папка совпадает с папкой ученика");
+
+	// больше 1024 записей: обычный список Veyon такое не передаёт
+	QDir().mkpath(pc + QStringLiteral("/много"));
+	for (int i = 0; i < 1500; ++i)
+	{
+		write(pc + QStringLiteral("/много/файл %1.txt").arg(i), "x");
+	}
+	dialog.open(pc + QStringLiteral("/много"));
+	settle();
+	check(table->rowCount() == 1500, "папка с 1500 файлами передаётся целиком");
+
+	const auto refused = [&](const QString& op, const QString& path) {
+		return FileOps::handle({{QStringLiteral("op"), op}, {QStringLiteral("path"), path},
+								{QStringLiteral("data"), QByteArray("x")}, {QStringLiteral("last"), true}})
+			.contains(QStringLiteral("error"));
+	};
+	check(refused(QStringLiteral("write"), pc + QStringLiteral("/CON.txt")) &&
+		  refused(QStringLiteral("write"), pc + QStringLiteral("/точка.")) &&
+		  refused(QStringLiteral("write"), QStringLiteral("относительный.txt")) &&
+		  refused(QStringLiteral("delete"), pc + QLatin1Char('/') + files.at(0)) &&
+		  refused(QStringLiteral("read"), pc + QStringLiteral("/нет такого")) &&
+		  QFileInfo::exists(pc + QLatin1Char('/') + files.at(0)),
+		  "плохие имена, чужие операции и пропавший файл отклоняются");
+
+	// отмена посреди большой отправки не оставляет кусков
+	write(mine + QStringLiteral("/отмена.bin"), big);
+	dialog.open(pc);
+	settle();
+	dialog.upload({mine + QStringLiteral("/отмена.bin")});
+	QApplication::processEvents();
+	dialog.findChild<QPushButton*>(QStringLiteral("fileCancel"))->click();
+	settle();
+	wait(200);
+	check(QFileInfo::exists(pc + QStringLiteral("/отмена.bin")) == false &&
+		  QDir(pc).entryList({QStringLiteral("*.veyon-part")}, QDir::Files).isEmpty(),
+		  "отмена передачи убирает недописанный файл");
+	check(transported, "все сообщения проходят проверки Veyon при приёме");
+
+	dialog.open(pc + QStringLiteral("/Задания"));
+	settle();
+	dialog.grab().save(shots + QStringLiteral("/files.png"));
+	silent = true;
+	dialog.open(pc);
+	wait(31000);
+	check(status->text().contains(QStringLiteral("не отвечает")), "молчащий компьютер: понятное сообщение");
+	std::printf("ошибок: %d\n", failures);
+	return failures ? 1 : 0;
+}
+
+
 // «Панель управления»: вместо ученических ПК — заранее полученные ответы agent.ps1, чтобы увидеть вид окна
 static int checkPanel(VeyonMaster& master, const QString& answers, const QString& shots)
 {
@@ -1837,6 +2012,10 @@ int main(int argc, char** argv)
 		VeyonCore::config().setUserConfigurationDirectory(settings);
 	}
 	VeyonCore::config().setNetworkObjectDirectoryPlugin(Plugin::Uid(QStringLiteral("14bacaaa-ebe5-449c-b881-5b382f952571")));
+	if (args[1] == QStringLiteral("files"))
+	{
+		return checkFiles(settings, shots);
+	}
 	std::unique_ptr<FakeVnc> server;
 	if (viewer || demo || collect)
 	{

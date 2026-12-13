@@ -671,6 +671,10 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 	const auto own = updateVeyon && QFileInfo(installer).fileName().startsWith(QStringLiteral("veyon-lab-"), Qt::CaseInsensitive);
 	const auto pluginDirectory = QDir::toNativeSeparators(QCoreApplication::applicationDirPath() + QStringLiteral("/plugins/"));
 	QStringList plugins{pluginDirectory + QStringLiteral("lab.dll")};
+	if (QFile::exists(pluginDirectory + QStringLiteral("filebrowser.dll")))
+	{
+		plugins.append(pluginDirectory + QStringLiteral("filebrowser.dll"));
+	}
 	if (QFile::exists(pluginDirectory + QStringLiteral("remotesettings.dll")))
 	{
 		plugins.append(pluginDirectory + QStringLiteral("remotesettings.dll"));

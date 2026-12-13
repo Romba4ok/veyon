@@ -51,7 +51,7 @@ const QList<CommandGroup>& commandGroups()
 		{QStringLiteral("Урок"), "groupLesson", Icon::Monitor,
 		 {{QStringLiteral("Demo"), QStringLiteral("ScreenLock"), QStringLiteral("TextMessage")}, {QStringLiteral("LabExam")}}},
 		{QStringLiteral("Файлы"), "groupFiles", Icon::Folder,
-		 {{QStringLiteral("DistributeFiles")}, {QStringLiteral("FileCollect")}}},
+		 {{QStringLiteral("FileBrowser")}, {QStringLiteral("DistributeFiles")}, {QStringLiteral("FileCollect")}}},
 		{QStringLiteral("Программы"), "groupPrograms", Icon::Window,
 		 {{QStringLiteral("StartApp"), QStringLiteral("OpenWebsite")}, {QStringLiteral("LabInstall")}}},
 		{QStringLiteral("Питание"), "groupPower", Icon::Power,
@@ -70,6 +70,7 @@ QIcon featureIcon(const Feature& item, Icon fallback = Icon::Briefcase)
 		{QStringLiteral("Demo"), Icon::Monitor}, {QStringLiteral("ScreenLock"), Icon::Lock},
 		{QStringLiteral("TextMessage"), Icon::Message}, {QStringLiteral("LabExam"), Icon::Shield},
 		{QStringLiteral("DistributeFiles"), Icon::External}, {QStringLiteral("FileCollect"), Icon::Folder},
+		{QStringLiteral("FileBrowser"), Icon::Folder},
 		{QStringLiteral("StartApp"), Icon::Play}, {QStringLiteral("OpenWebsite"), Icon::Globe},
 		{QStringLiteral("LabInstall"), Icon::Download}, {QStringLiteral("LabUpdate"), Icon::Refresh},
 		{QStringLiteral("PowerOn"), Icon::Power}, {QStringLiteral("Reboot"), Icon::Rotate},
@@ -540,6 +541,7 @@ bool CommandBar::isAvailable(const Feature& item, int online) const
 	static const QStringList needsConnection{
 		QStringLiteral("Demo"), QStringLiteral("ScreenLock"), QStringLiteral("TextMessage"),
 		QStringLiteral("DistributeFiles"), QStringLiteral("FileCollect"), QStringLiteral("StartApp"),
+		QStringLiteral("FileBrowser"),
 		QStringLiteral("OpenWebsite"), QStringLiteral("Reboot"), QStringLiteral("PowerDown"),
 		QStringLiteral("UserLogin"), QStringLiteral("UserLogoff")};
 

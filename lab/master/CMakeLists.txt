@@ -70,5 +70,9 @@ target_link_libraries(usersessioncontrol PRIVATE ${VEYON_DIR}/libqca-qt6.dll)
 # штатная сборка Veyon подключает эти заголовки общим precompiled header
 target_precompile_headers(filetransfer PRIVATE <QApplication> <QUuid>)
 
-add_executable(mapcheck mapcheck.cpp)
+# окно «Файлы ПК» и операции с файлами — прямо из исходников плагина (mapcheck files)
+set(BROWSER ${SOURCE}/plugins/filebrowser)
+add_executable(mapcheck mapcheck.cpp ${BROWSER}/FileBrowserDialog.cpp ${BROWSER}/FileBrowserDialog.h
+	${BROWSER}/FileOps.cpp ${BROWSER}/FileOps.h)
+target_include_directories(mapcheck PRIVATE ${BROWSER})
 target_link_libraries(mapcheck PRIVATE -Wl,--whole-archive master-ui -Wl,--no-whole-archive)

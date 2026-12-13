@@ -43,5 +43,14 @@ set_target_properties(remotesettings PROPERTIES PREFIX "")
 target_include_directories(remotesettings PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${PANEL} ${DIALOG} ${VEYON_SOURCE}/core/src ${QCA_INCLUDE_DIR})
 target_link_libraries(remotesettings PRIVATE Qt6::Widgets Qt6::Network ${VEYON_DIR}/veyon-core.dll)
 
+# «Файлы ПК»: тот же DLL на ПК преподавателя и учеников
+set(BROWSER ${VEYON_SOURCE}/plugins/filebrowser)
+add_library(filebrowser MODULE ${BROWSER}/FileBrowserPlugin.cpp ${BROWSER}/FileBrowserPlugin.h
+	${BROWSER}/FileBrowserDialog.cpp ${BROWSER}/FileBrowserDialog.h ${BROWSER}/FileOps.cpp ${BROWSER}/FileOps.h
+	${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp ${DIALOG}/MapTheme.cpp)
+set_target_properties(filebrowser PROPERTIES PREFIX "")
+target_include_directories(filebrowser PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${BROWSER} ${DIALOG} ${VEYON_SOURCE}/core/src ${QCA_INCLUDE_DIR})
+target_link_libraries(filebrowser PRIVATE Qt6::Widgets Qt6::Network ${VEYON_DIR}/veyon-core.dll)
+
 add_executable(selftest selftest.cpp ExamGuard.cpp ExamGuard.h Recorder.h)
 target_link_libraries(selftest PRIVATE Qt6::Widgets)
