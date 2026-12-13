@@ -293,6 +293,24 @@ QString csv(QString value)
 }
 
 
+// значок строки настройки: по смыслу там, где он есть, иначе значок раздела
+Icon rowIcon(const QString& id, Icon section)
+{
+	static const QList<std::pair<const char*, Icon>> Prefixes{
+		{"def.browser", Icon::Globe}, {"def.mail", Icon::Message}, {"def.maps", Icon::Building},
+		{"def.audio", Icon::Play}, {"def.photo", Icon::Image}, {"def.video", Icon::Camera},
+		{"def.open", Icon::External}, {"def.", Icon::Folder}};
+	for (const auto& [prefix, icon] : Prefixes)
+	{
+		if (id.startsWith(QLatin1String(prefix)))
+		{
+			return icon;
+		}
+	}
+	return section;
+}
+
+
 bool currentUserIsAdministrator()
 {
 	auto& users = VeyonCore::platform().userFunctions();
@@ -320,57 +338,86 @@ RemoteSettingsDialog::RemoteSettingsDialog(RemoteSettingsManager& manager, Veyon
 {
 	setObjectName(QStringLiteral("remoteSettings"));
 	setWindowTitle(QStringLiteral("Панель управления"));
-	resize(1180, 760);
+	resize(1220, 800);
+	// расположение как в «Параметрах» Windows: слева компьютеры, поиск и разделы, справа страница с карточками
 	setStyleSheet(MapTheme::resolve(QStringLiteral(
 		"#remoteSettings { background: @Background; }"
-		"#remoteSettingsNav { background: @Surface; border: 1px solid @Border; border-radius: 12px; padding: 6px; outline: 0; }"
-		"#remoteSettingsNav::item { padding: 8px 10px; border-radius: 8px; color: @TextPrimary; }"
-		"#remoteSettingsNav::item:selected { background: @Neutral; color: @TextPrimary; border-left: 3px solid @Primary; }"
+		"#remoteSettingsNav { background: transparent; border: none; outline: 0; font-weight: 600; }"
+		"#remoteSettingsNav::item { height: 38px; padding-left: 8px; border-radius: 8px; border-left: 3px solid transparent;"
+		" color: @TextPrimary; }"
+		"#remoteSettingsNav::item:hover { background: @Neutral; }"
+		"#remoteSettingsNav::item:selected { background: @Surface; color: @TextPrimary; border-left: 3px solid @Primary; }"
 		"#remoteSettingsPage, QScrollArea { background: @Background; border: none; }"
-		// плитки разделов на главной, как в «Параметрах» Windows
+		"#remoteSettings QPushButton#panelTargets { text-align: left; padding: 10px 12px; min-height: 42px;"
+		" background: transparent; border: 1px solid transparent; border-radius: 10px; color: @TextPrimary; }"
+		"#remoteSettings QPushButton#panelTargets:hover { background: @Neutral; }"
+		"#remoteSettings QPushButton#panelTargets:focus { border: 1px solid @Primary; }"
+		"#remoteSettings QFrame[kind=\"row\"] { background: @Surface; border: 1px solid @Border; border-radius: 8px; }"
+		"#remoteSettings QLabel[kind=\"group\"] { font-weight: 800; padding: 12px 2px 2px 2px; }"
+		"#remoteSettings QLabel[kind=\"page\"] { font-family: Manrope; font-size: 28px; font-weight: 800; }"
 		"#remoteSettings QPushButton[tile=\"true\"] { text-align: left; padding: 12px 14px; }")));
 
-	auto layout = new QVBoxLayout(this);
-	layout->setContentsMargins(16, 14, 16, 14);
-	layout->setSpacing(12);
+	auto layout = new QHBoxLayout(this);
+	layout->setContentsMargins(12, 14, 16, 14);
+	layout->setSpacing(18);
 
-	auto header = new QHBoxLayout;
-	auto titles = new QVBoxLayout;
-	titles->setSpacing(2);
-	titles->addWidget(label(QStringLiteral("Панель управления"), "title"));
-	m_summary = label({}, "muted");
-	m_summary->setObjectName(QStringLiteral("panelSummary"));
-	titles->addWidget(m_summary);
-	header->addLayout(titles, 1);
-	auto change = button(QStringLiteral("Изменить список…"));
-	change->setObjectName(QStringLiteral("panelTargets"));
-	header->addWidget(change);
+	auto side = new QVBoxLayout;
+	side->setSpacing(10);
+	m_computers = button({});
+	m_computers->setObjectName(QStringLiteral("panelTargets"));
+	m_computers->setToolTip(QStringLiteral("Изменить список компьютеров"));
+	m_computers->setIcon(QIcon(MapTheme::badge(Icon::Monitor, MapTheme::ActionFill, MapTheme::PrimaryLight)));
+	m_computers->setIconSize({40, 40});
+	side->addWidget(m_computers);
 	m_search = new QLineEdit;
 	m_search->setObjectName(QStringLiteral("panelSearch"));
-	m_search->setPlaceholderText(QStringLiteral("Поиск настроек"));
+	m_search->setPlaceholderText(QStringLiteral("Найти настройку"));
 	m_search->setClearButtonEnabled(true);
-	m_search->setFixedWidth(260);
-	header->addWidget(m_search);
-	layout->addLayout(header);
-
-	auto middle = new QHBoxLayout;
-	middle->setSpacing(12);
+	m_search->addAction(MapTheme::icon(Icon::Search), QLineEdit::LeadingPosition);
+	side->addWidget(m_search);
 	m_nav = new QListWidget;
 	m_nav->setObjectName(QStringLiteral("remoteSettingsNav"));
-	m_nav->setFixedWidth(230);
 	m_nav->setIconSize({20, 20});
 	for (const auto& item : Categories)
 	{
-		auto entry = new QListWidgetItem(MapTheme::icon(item.icon), QString::fromUtf8(item.title), m_nav);
+		auto entry = new QListWidgetItem(MapTheme::icon(item.icon, MapTheme::ActionFill), QString::fromUtf8(item.title), m_nav);
 		entry->setData(Qt::UserRole, QString::fromUtf8(item.id));
 	}
-	middle->addWidget(m_nav);
+	side->addWidget(m_nav, 1);
+	auto sidebar = new QWidget;
+	sidebar->setFixedWidth(252);
+	side->setContentsMargins(0, 0, 0, 0);
+	sidebar->setLayout(side);
+	layout->addWidget(sidebar);
+
+	auto main = new QVBoxLayout;
+	main->setSpacing(8);
+	auto header = new QHBoxLayout;
+	m_title = label({}, "page");
+	m_title->setObjectName(QStringLiteral("panelTitle"));
+	header->addWidget(m_title, 1);
+	auto restore = button(QStringLiteral("Восстановить прежние"));
+	restore->setObjectName(QStringLiteral("panelRestore"));
+	restore->setToolTip(QStringLiteral("Вернуть значения, которые были до последней отправки"));
+	auto refresh = button(QStringLiteral("Обновить"));
+	refresh->setObjectName(QStringLiteral("panelRefresh"));
+	header->addWidget(restore);
+	header->addWidget(refresh);
+	main->addLayout(header);
+	m_summary = label({}, "muted");
+	m_summary->setObjectName(QStringLiteral("panelSummary"));
+	main->addWidget(m_summary);
 	m_scroll = new QScrollArea;
 	m_scroll->setWidgetResizable(true);
-	middle->addWidget(m_scroll, 1);
-	layout->addLayout(middle, 1);
+	main->addWidget(m_scroll, 1);
+	layout->addLayout(main, 1);
 
-	auto footer = new QHBoxLayout;
+	// полоса изменений появляется, только когда есть что применить или операции ещё идут
+	m_bar = new QFrame;
+	m_bar->setObjectName(QStringLiteral("panelBar"));
+	m_bar->setProperty("kind", QStringLiteral("card"));
+	auto footer = new QHBoxLayout(m_bar);
+	footer->setContentsMargins(16, 10, 16, 10);
 	m_status = label({}, "muted");
 	m_status->setObjectName(QStringLiteral("panelStatus"));
 	footer->addWidget(m_status, 1);
@@ -386,26 +433,19 @@ RemoteSettingsDialog::RemoteSettingsDialog(RemoteSettingsManager& manager, Veyon
 	m_remember->setToolTip(QStringLiteral("Дописать эти настройки в «Мой набор» на главной странице"));
 	m_remember->setChecked(true);
 	footer->addWidget(m_remember);
-	auto refresh = button(QStringLiteral("Обновить"));
-	refresh->setObjectName(QStringLiteral("panelRefresh"));
 	m_revert = button(QStringLiteral("Отменить изменения"));
 	m_revert->setObjectName(QStringLiteral("panelRevert"));
-	auto restore = button(QStringLiteral("Восстановить прежние"));
-	restore->setObjectName(QStringLiteral("panelRestore"));
-	restore->setToolTip(QStringLiteral("Вернуть значения, которые были до последней отправки"));
 	m_apply = button(QStringLiteral("Применить"), "primary");
 	m_apply->setObjectName(QStringLiteral("panelApply"));
-	footer->addWidget(refresh);
 	footer->addWidget(m_revert);
-	footer->addWidget(restore);
 	footer->addWidget(m_apply);
-	layout->addLayout(footer);
+	main->addWidget(m_bar);
 
 	m_render = new QTimer(this);
 	m_render->setSingleShot(true);
 	connect(m_render, &QTimer::timeout, this, &RemoteSettingsDialog::render);
 
-	connect(change, &QPushButton::clicked, this, &RemoteSettingsDialog::chooseTargets);
+	connect(m_computers, &QPushButton::clicked, this, &RemoteSettingsDialog::chooseTargets);
 	connect(refresh, &QPushButton::clicked, this, [this]() {
 		m_answers.clear();
 		load(category(), true);
@@ -423,6 +463,10 @@ RemoteSettingsDialog::RemoteSettingsDialog(RemoteSettingsManager& manager, Veyon
 		m_scroll->verticalScrollBar()->setValue(0);
 		// открытый раздел читается первым, даже если другие уже стоят в очереди
 		m_manager.focus(category());
+		if (const auto item = m_nav->currentItem())
+		{
+			m_title->setText(item->text());
+		}
 		load(category(), false);
 		render();
 	});
@@ -613,6 +657,14 @@ void RemoteSettingsDialog::updateHeader()
 	parts.append(QStringLiteral("доступно: %1").arg(online));
 	parts.append(QStringLiteral("недоступно: %1").arg(m_targets.size() - online));
 	m_summary->setText(parts.join(QStringLiteral(" · ")));
+
+	const auto name = m_targets.size() == 1 ? m_targets.first()->computerName() :
+					  rooms.isEmpty()		? QStringLiteral("Компьютеры") :
+					  rooms.size() == 1		? (rooms.first().startsWith(QStringLiteral("Кабинет")) ?
+										   rooms.first() : QStringLiteral("Кабинет %1").arg(rooms.first())) :
+											  QStringLiteral("Кабинеты: %1").arg(rooms.size());
+	m_computers->setText(m_targets.isEmpty() ? QStringLiteral("Компьютеры не выбраны\nнажмите, чтобы выбрать") :
+											   QStringLiteral("%1\nвыбрано: %2 · изменить").arg(name).arg(m_targets.size()));
 }
 
 
@@ -637,6 +689,7 @@ void RemoteSettingsDialog::updateFooter()
 	m_revert->setEnabled(m_changes.isEmpty() == false);
 	m_scope->setVisible(std::any_of(m_changes.cbegin(), m_changes.cend(), [](const Change& change) { return change.user; }));
 	m_remember->setVisible(m_changes.isEmpty() == false);
+	m_bar->setVisible(m_status->text().isEmpty() == false);
 }
 
 
@@ -741,10 +794,20 @@ void RemoteSettingsDialog::renderSettings(QVBoxLayout* page)
 		}
 	}
 
+	auto section = Icon::Gear;
+	for (const auto& item : Categories)
+	{
+		if (category() == QLatin1String(item.id))
+		{
+			section = item.icon;
+		}
+	}
+
 	const auto needle = m_search->text().trimmed();
+	page->setSpacing(6);
 	for (const auto& group : std::as_const(groups))
 	{
-		QVBoxLayout* layout = nullptr;
+		bool titled = false;
 		for (const auto& id : std::as_const(ids))
 		{
 			const auto list = items.value(id);
@@ -759,11 +822,25 @@ void RemoteSettingsDialog::renderSettings(QVBoxLayout* page)
 			{
 				continue;
 			}
-			if (layout == nullptr)
+			if (titled == false)
 			{
-				layout = card(page, group);
+				page->addWidget(label(group, "group"));
+				titled = true;
 			}
-			addRow(layout, id, list);
+			auto frame = new QFrame;
+			frame->setProperty("kind", QStringLiteral("row"));
+			frame->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+			frame->setMinimumHeight(60);
+			auto line = new QHBoxLayout(frame);
+			line->setContentsMargins(16, 10, 16, 10);
+			line->setSpacing(14);
+			auto picture = new QLabel;
+			picture->setPixmap(MapTheme::icon(rowIcon(id, section), MapTheme::TextPrimary).pixmap(22, 22));
+			line->addWidget(picture, 0, Qt::AlignVCenter);
+			auto body = new QVBoxLayout;
+			line->addLayout(body, 1);
+			addRow(body, id, list);
+			page->addWidget(frame);
 		}
 	}
 }
@@ -871,8 +948,7 @@ void RemoteSettingsDialog::addRow(QVBoxLayout* layout, const QString& id, const 
 	else if (type == QStringLiteral("choice"))
 	{
 		auto combo = new MapTheme::ComboBox;
-		combo->setMinimumWidth(240);
-		combo->setMaximumWidth(360);
+		combo->setFixedWidth(280);
 		if (changed == false && mixed)
 		{
 			combo->addItem(QStringLiteral("Разные значения"));

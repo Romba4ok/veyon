@@ -7,6 +7,8 @@
 //   mapcheck demo    <пустая папка>   -              -                 (окно на экране, для показа)
 //   mapcheck viewer  <пустая папка>   -              <папка снимков>   (окно удалённого просмотра)
 //   mapcheck collect <пустая папка>   -              <папка снимков>   (сбор файлов целиком)
+//   mapcheck panel   <пустая папка>   <ответы>       <папка снимков>   («Панель управления» по разделам;
+//     в папке ответов файлы <раздел>.json — вывод plugins/remotesettings/agent.ps1, снимаются только разделы)
 // Статусы и миниатюры подставные (DemoData); адреса 192.0.2.x никуда не ведут.
 // В режиме viewer соединение настоящее: с тестовым VNC-сервером на этом же компьютере.
 // Все режимы, кроме demo, ждут новый plugins/remoteaccess.dll рядом с копией Veyon.
@@ -63,6 +65,7 @@
 #include "ComputerMonitoringWidget.h"
 #include "ComputersPage.h"
 #include "FeatureManager.h"
+#include "PluginManager.h"
 #include "FeatureMessage.h"
 #include "FloorCanvas.h"
 #include "MainWindow.h"
@@ -1706,6 +1709,94 @@ static int checkStyle(VeyonMaster& master, MainWindow* window, const QString& sh
 }
 
 
+// «Панель управления»: вместо ученических ПК — заранее полученные ответы agent.ps1, чтобы увидеть вид окна
+static int checkPanel(VeyonMaster& master, const QString& answers, const QString& shots)
+{
+	Feature panelFeature;
+	for (const auto& feature : master.features())
+	{
+		if (feature.name() == QStringLiteral("RemoteSettings"))
+		{
+			panelFeature = feature;
+		}
+	}
+	check(panelFeature.isValid(), "плагин «Панели управления» загружен");
+	ComputerControlInterfaceList computers;
+	for (const auto& computer : master.computerControlListModel().computerControlInterfaces().mid(0, 3))
+	{
+		computers.append(computer);
+	}
+	check(computers.isEmpty() == false, "есть тестовые компьютеры");
+	if (panelFeature.isValid() == false || computers.isEmpty())
+	{
+		return 1;
+	}
+	VeyonCore::featureManager().startFeature(master, panelFeature, computers);
+
+	QWidget* dialog = nullptr;
+	for (auto widget : qApp->topLevelWidgets())
+	{
+		if (widget->objectName() == QStringLiteral("remoteSettings"))
+		{
+			dialog = widget;
+		}
+	}
+	QObject* manager = nullptr;
+	for (auto object : VeyonCore::pluginManager().pluginObjects())
+	{
+		for (auto child : object->children())
+		{
+			if (child->inherits("RemoteSettingsManager"))
+			{
+				manager = child;
+			}
+		}
+	}
+	check(dialog && manager, "окно панели открыто");
+	if (dialog == nullptr || manager == nullptr)
+	{
+		return 1;
+	}
+	// окно на экране пользователю не показывается
+	dialog->hide();
+	dialog->setAttribute(Qt::WA_DontShowOnScreen);
+	dialog->show();
+	auto nav = dialog->findChild<QListWidget*>(QStringLiteral("remoteSettingsNav"));
+	for (int row = 0; row < nav->count(); ++row)
+	{
+		const auto category = nav->item(row)->data(Qt::UserRole).toString();
+		QFile file(answers + QLatin1Char('/') + category + QStringLiteral(".json"));
+		if (file.open(QIODevice::ReadOnly) == false)
+		{
+			continue;
+		}
+		const auto answer = QJsonDocument::fromJson(file.readAll()).object();
+		nav->setCurrentRow(row);
+		wait(200);
+		for (const auto& computer : computers)
+		{
+			QMetaObject::invokeMethod(manager, "queried", Q_ARG(QString, computer->computer().hostName()),
+									  Q_ARG(QString, category), Q_ARG(QString, QString()), Q_ARG(QJsonObject, answer));
+		}
+		wait(600);
+		dialog->grab().save(shots + QStringLiteral("/panel-") + category + QStringLiteral(".png"));
+		// выбранное другое значение: внизу появляется полоса с «Применить»
+		if (const auto combo = dialog->findChild<QComboBox*>(QStringLiteral("def.txt")); combo && combo->count() > 1)
+		{
+			const auto bar = dialog->findChild<QFrame*>(QStringLiteral("panelBar"));
+			check(bar && bar->isVisible() == false, "без изменений полосы «Применить» нет");
+			const auto other = combo->currentIndex() == 0 ? 1 : 0;
+			combo->setCurrentIndex(other);
+			Q_EMIT combo->activated(other);
+			wait(300);
+			check(bar && bar->isVisible(), "после выбора другой программы полоса «Применить» появилась");
+			dialog->grab().save(shots + QStringLiteral("/panel-change.png"));
+		}
+	}
+	return 0;
+}
+
+
 int main(int argc, char** argv)
 {
 	const auto demo = argc > 1 && qstrcmp(argv[1], "demo") == 0;
@@ -1728,8 +1819,9 @@ int main(int argc, char** argv)
 	}
 	const auto viewer = args[1] == QStringLiteral("viewer");
 	const auto collect = args[1] == QStringLiteral("collect");
-	const auto restore = demo == false && viewer == false && collect == false && args[1] != QStringLiteral("create") &&
-						 args[1] != QStringLiteral("style");
+	const auto panel = args[1] == QStringLiteral("panel");
+	const auto restore = demo == false && viewer == false && collect == false && panel == false &&
+						 args[1] != QStringLiteral("create") && args[1] != QStringLiteral("style");
 	const auto settings = args[2];
 	const auto shots = args[4];
 
@@ -1850,6 +1942,17 @@ int main(int argc, char** argv)
 		window->resize(scale > 1.5 ? wanted.boundedTo(bounds) : wanted);
 		wait(500);
 		return checkStyle(master, window, shots);
+	}
+
+	if (panel)
+	{
+		// кабинет выбирается как в «Компьютерах»: панель открывается для его ПК
+		window->shell()->showSection(MasterShell::ComputersSection);
+		auto rooms = window->findChild<QComboBox*>(QStringLiteral("computersRoom"));
+		rooms->setCurrentIndex(rooms->findData(fixedUid(604)));
+		Q_EMIT rooms->activated(rooms->currentIndex());
+		wait(800);
+		return checkPanel(master, args[3], shots);
 	}
 
 	auto shell = window->shell();

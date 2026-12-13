@@ -14,6 +14,7 @@
 #include "ComputerControlInterface.h"
 
 class QCheckBox;
+class QFrame;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -122,6 +123,9 @@ private:
 	QString m_selectedProfile;
 
 	QListWidget* m_nav;
+	QPushButton* m_computers;
+	QLabel* m_title;
+	QFrame* m_bar;
 	QLabel* m_summary;
 	QLineEdit* m_search;
 	QScrollArea* m_scroll;

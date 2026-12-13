@@ -411,25 +411,42 @@ Add-Info home 'Обзор' 'home.reboot' 'Требуется перезагру�
 # --- приложения по умолчанию ------------------------------------------------------------------------------
 
 # Записать выбор пользователя напрямую Windows не даёт (защита UserChoice), а политика сопоставлений действует
-# лишь в домене. Защиту не обходим: браузер выбирается в окне самой Windows, которое прощёлкивается на экране
-# ученика в его сеансе. Остальное только читается
-$PackageNames = @{ 'Microsoft.Windows.Photos' = 'Фотографии'; 'Microsoft.ZuneVideo' = 'Кино и ТВ'; 'Microsoft.ZuneMusic' = 'Музыка Groove / Медиаплеер' }
+# лишь в домене. Защиту не обходим: программа выбирается в окнах самой Windows, которые прощёлкиваются на
+# экране ученика в его сеансе. index — место категории на странице Windows 10 (-1 — там её нет)
+$DefaultKinds = @(
+	@('Приложения по умолчанию', 'def.browser', 'Веб-браузер', 'http', 5),
+	@('Приложения по умолчанию', 'def.mail', 'Электронная почта', 'mailto', 0),
+	@('Приложения по умолчанию', 'def.maps', 'Карты', 'bingmaps', 1),
+	@('Приложения по умолчанию', 'def.audio', 'Музыкальный проигрыватель (.mp3)', '.mp3', 2),
+	@('Приложения по умолчанию', 'def.photo', 'Просмотр фотографий (.jpg)', '.jpg', 3),
+	@('Приложения по умолчанию', 'def.video', 'Видеопроигрыватель (.mp4)', '.mp4', 4),
+	@('Типы файлов', 'def.pdf', 'Документы PDF', '.pdf', -1),
+	@('Типы файлов', 'def.txt', 'Текстовые файлы (.txt)', '.txt', -1),
+	@('Типы файлов', 'def.png', 'Картинки (.png)', '.png', -1),
+	@('Типы файлов', 'def.zip', 'Архивы (.zip)', '.zip', -1),
+	@('Типы файлов', 'def.docx', 'Документы (.docx)', '.docx', -1),
+	@('Типы файлов', 'def.xlsx', 'Таблицы (.xlsx)', '.xlsx', -1),
+	@('Типы файлов', 'def.pptx', 'Презентации (.pptx)', '.pptx', -1))
 
-function Get-DefaultApp([string]$type) {
+# названия вида «@{пакет?ms-resource://…}» и «@файл.dll,-номер» — так, как их показывает Windows
+function Resolve-Name([string]$text) {
+	if (-not $text.StartsWith('@')) { return $text }
+	if (-not ('Veyon.Shlwapi' -as [type])) {
+		Add-Type -Namespace Veyon -Name Shlwapi -MemberDefinition '[DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] public static extern int SHLoadIndirectString(string source, System.Text.StringBuilder result, int size, IntPtr reserved);'
+	}
+	$result = New-Object Text.StringBuilder 512
+	if ([Veyon.Shlwapi]::SHLoadIndirectString($text, $result, 512, [IntPtr]::Zero) -eq 0) { "$result" } else { '' }
+}
+
+function Get-ProgIdName([string]$id) {
+	# у zip-папок Windows в окне выбора называет это «Проводник», а в файле программы — по-английски
+	if ($id -eq 'CompressedFolder') { return 'Проводник' }
 	$sid = (Get-ActiveUser).Sid
-	$key = if ($type.StartsWith('.')) { "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$type\UserChoice" }
-		else { "Software\Microsoft\Windows\Shell\Associations\UrlAssociations\$type\UserChoice" }
-	$id = Get-Reg "Registry::HKEY_USERS\$sid\$key" 'ProgId'
-	if (-not $id) { return 'не выбрано (Windows спросит при открытии)' }
 	foreach ($root in "Registry::HKEY_USERS\$($sid)_Classes", 'HKLM:\SOFTWARE\Classes') {
-		$app = "$root\$id\Application"
-		$model = Get-Reg $app 'AppUserModelID'
-		if ($model) {
-			$package = ($model -split '_')[0]
-			if ($PackageNames[$package]) { return $PackageNames[$package] }
+		foreach ($value in @((Get-Reg "$root\$id\Application" 'ApplicationName'), (Get-Reg "$root\$id\shell\open" 'FriendlyAppName'))) {
+			$name = Resolve-Name "$value"
+			if ($name) { return $name }
 		}
-		$name = Get-Reg $app 'ApplicationName'
-		if ($name -and $name -notlike '@*') { return $name }
 		$command = Get-Reg "$root\$id\shell\open\command" '(default)'
 		if ($command -match '^\s*"([^"]+\.exe)"' -or $command -match '^\s*(\S+\.exe)') {
 			$file = [Environment]::ExpandEnvironmentVariables($Matches[1])
@@ -437,34 +454,67 @@ function Get-DefaultApp([string]$type) {
 			return $(if ($title) { $title } else { Split-Path $file -Leaf })
 		}
 	}
-	# выбор остался, а самой программы уже нет: Windows при открытии спросит заново
-	"не найдена: $(($id -split '\.')[0])"
+	''
 }
 
-function Get-BrowserProgId {
-	Get-Reg "Registry::HKEY_USERS\$((Get-ActiveUser).Sid)\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice" 'ProgId'
-}
-
-# установленные браузеры, как их показывает Windows: для всех пользователей и поставленные только вошедшему
-function Get-Browsers {
+# программы для типа файла или ссылки: заявленные в Windows (для всех и поставленные только вошедшему) и те,
+# что числятся в «Открыть с помощью»
+function Get-Handlers([string]$type) {
+	$sid = (Get-ActiveUser).Sid
+	$section = if ($type.StartsWith('.')) { 'FileAssociations' } else { 'URLAssociations' }
 	$found = [ordered]@{}
-	foreach ($source in @(@('HKLM:', 'Machine'), @("Registry::HKEY_USERS\$((Get-ActiveUser).Sid)", 'User'))) {
+	foreach ($source in @(@('HKLM:', 'Machine'), @("Registry::HKEY_USERS\$sid", 'User'))) {
 		$key = Get-Item -LiteralPath "$($source[0])\SOFTWARE\RegisteredApplications" -ErrorAction SilentlyContinue
 		if (-not $key) { continue }
 		foreach ($registered in $key.GetValueNames()) {
 			$path = "$($source[0])\$($key.GetValue($registered))"
-			$progId = Get-Reg "$path\URLAssociations" 'http'
+			$progId = Get-Reg "$path\$section" $type
 			if (-not $progId) { continue }
-			$name = Get-Reg $path 'ApplicationName'
-			if (-not $name -or $name -like '@*') { $name = $registered -replace '[.-][0-9A-Z]{16,}$', '' }
+			$name = Resolve-Name "$(Get-Reg $path 'ApplicationName')"
+			if (-not $name) { $name = Get-ProgIdName $progId }
+			if (-not $name) { $name = $registered -replace '[.-][0-9A-Z]{16,}$', '' }
 			if (-not $found.Contains($name)) { $found[$name] = @{ name = $name; progId = $progId; registered = $registered; scope = $source[1] } }
+		}
+	}
+	if ($type.StartsWith('.')) {
+		foreach ($path in "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$type\OpenWithProgids",
+			"Registry::HKEY_USERS\$($sid)_Classes\$type\OpenWithProgids", "HKLM:\SOFTWARE\Classes\$type\OpenWithProgids") {
+			$key = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+			if (-not $key) { continue }
+			foreach ($progId in $key.GetValueNames()) {
+				$name = if ($progId) { Get-ProgIdName $progId }
+				# та же программа под именем файла («Word» и «Microsoft Word») вторым пунктом не нужна
+				if ($name -and -not @($found.Keys | Where-Object { $_.Contains($name) -or $name.Contains($_) }).Count) {
+					$found[$name] = @{ name = $name; progId = $progId; registered = ''; scope = '' }
+				}
+			}
 		}
 	}
 	@($found.Values)
 }
 
-# выполняется в сеансе ученика: Windows 11 — кнопка на странице браузера, Windows 10 — список «Веб-браузер»
-$ChooseBrowser = @'
+function Get-ChosenProgId([string]$type) {
+	$sub = if ($type.StartsWith('.')) { "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$type" }
+		else { "Software\Microsoft\Windows\Shell\Associations\UrlAssociations\$type" }
+	$key = "Registry::HKEY_USERS\$((Get-ActiveUser).Sid)\$sub"
+	# новые сборки Windows 11 пишут выбор в UserChoiceLatest, а в UserChoice остаётся прежний
+	$id = Get-Reg "$key\UserChoiceLatest\ProgId" 'ProgId'
+	if ($id) { $id } else { Get-Reg "$key\UserChoice" 'ProgId' }
+}
+
+function Get-DefaultName([string]$type, $handlers) {
+	$id = Get-ChosenProgId $type
+	if (-not $id) { return 'не выбрано (Windows спросит при открытии)' }
+	$known = $handlers | Where-Object { $_.progId -eq $id } | Select-Object -First 1
+	if ($known) { return $known.name }
+	$name = Get-ProgIdName $id
+	# выбор остался, а самой программы уже нет: Windows при открытии спросит заново
+	if ($name) { $name } elseif ($id -like 'AppX*') { 'программа удалена' } else { "не найдена: $(($id -split '\.')[0])" }
+}
+
+# выполняется в сеансе ученика. Windows 11: для браузера — кнопка на его странице, для остального — поиск типа
+# и окно «Выберите приложение»; Windows 10 — списки на странице «Приложения по умолчанию»
+$ChooseDefault = @'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type -Namespace Veyon -Name Input -MemberDefinition '
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -474,54 +524,109 @@ Add-Type -Namespace Veyon -Name Input -MemberDefinition '
 [Veyon.Input]::SetProcessDPIAware() | Out-Null
 $A = [Windows.Automation.AutomationElement]
 function Text([string]$b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) }
-$name = Text '{name}'; $registered = Text '{registered}'
+$name = Text '{name}'; $type = Text '{type}'; $registered = Text '{registered}'; $index = {index}
 
-# ищет в окнах приложений Windows и сразу щёлкает мышью: программное нажатие эти кнопки не принимают
-function Press($property, $value, [string]$id = '*', $seconds = 8) {
+function Condition($property, $value) { New-Object Windows.Automation.PropertyCondition($property, $value) }
+function Frames { $A::RootElement.FindAll('Children', (Condition $A::ClassNameProperty 'ApplicationFrameWindow')) }
+# элемент в окнах приложений Windows; ждёт, пока появится
+function Find($property, $value, [scriptblock]$suits = { $true }, $seconds = 8) {
 	$until = (Get-Date).AddSeconds($seconds)
 	do {
-		$frames = $A::RootElement.FindAll('Children', (New-Object Windows.Automation.PropertyCondition($A::ClassNameProperty, 'ApplicationFrameWindow')))
-		foreach ($frame in $frames) {
-			foreach ($e in $frame.FindAll('Descendants', (New-Object Windows.Automation.PropertyCondition($property, $value)))) {
-				$r = $e.Current.BoundingRectangle
-				if ($e.Current.AutomationId -notlike $id -or $r.IsEmpty) { continue }
-				[Veyon.Input]::SetForegroundWindow([IntPtr]$frame.Current.NativeWindowHandle) | Out-Null
-				Start-Sleep -Milliseconds 700
-				$r = $e.Current.BoundingRectangle
-				[Veyon.Input]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
-				[Veyon.Input]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
-				[Veyon.Input]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
-				return $true
-			}
+		foreach ($frame in Frames) {
+			foreach ($e in $frame.FindAll('Descendants', (Condition $property $value))) { if (& $suits $e) { return $e } }
 		}
 		Start-Sleep -Milliseconds 400
 	} while ((Get-Date) -lt $until)
-	$false
 }
+# только щелчком мыши: программное нажатие эти кнопки не принимают
+function Click($element) {
+	if (-not $element) { throw 'нет элемента' }
+	$pattern = $null
+	if ($element.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern, [ref]$pattern)) { $pattern.ScrollIntoView() }
+	Start-Sleep -Milliseconds 700
+	$r = $element.Current.BoundingRectangle
+	if ($r.IsEmpty) { throw 'элемент не виден' }
+	[Veyon.Input]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null
+	[Veyon.Input]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+	[Veyon.Input]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+}
+function Front { foreach ($frame in Frames) { [Veyon.Input]::SetForegroundWindow([IntPtr]$frame.Current.NativeWindowHandle) | Out-Null } }
 
+$chooserBefore = @(Get-Process OpenWith -ErrorAction SilentlyContinue | ForEach-Object Id)
 Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force
-if ([Environment]::OSVersion.Version.Build -ge 22000) {
-	Start-Process "ms-settings:defaultapps?registeredApp{scope}=$([Uri]::EscapeDataString($registered))"
-	$null = Press $A::AutomationIdProperty 'SystemSettings_DefaultApps_DefaultBrowserAction_Button' '*' 12
-} else {
-	Start-Process 'ms-settings:defaultapps'
-	if (Press $A::AutomationIdProperty 'SystemSettings_DefaultApps_Browser_Button' '*' 12) {
-		$null = Press $A::NameProperty $name 'SystemSettings_DefaultApps_Browser_App*'
+try {
+	if ([Environment]::OSVersion.Version.Build -lt 22000) {
+		Start-Process 'ms-settings:defaultapps'
+		if (Find $A::AutomationIdProperty 'SystemSettings_DefaultApps_Browser_Button' -seconds 12) {
+			$buttons = @(foreach ($frame in Frames) {
+				$frame.FindAll('Descendants', (Condition $A::ControlTypeProperty ([Windows.Automation.ControlType]::Button))) |
+					Where-Object { $_.Current.AutomationId -like 'SystemSettings_DefaultApps_*_Button' -and $_.Current.AutomationId -notmatch '_App\d|Reset' } })
+			$buttons = @($buttons | Sort-Object { $_.Current.BoundingRectangle.Y })
+			# порядок категорий проверяется по браузеру: он последний из шести
+			if ($buttons.Count -ge 6 -and $buttons[5].Current.AutomationId -eq 'SystemSettings_DefaultApps_Browser_Button') {
+				Front
+				Click $buttons[$index]
+				Click (Find $A::NameProperty $name { param($e) $e.Current.AutomationId -like 'SystemSettings_DefaultApps_*_App*' })
+			}
+		}
+	} elseif ($type -eq 'http' -and $registered) {
+		Start-Process "ms-settings:defaultapps?registeredApp{scope}=$([Uri]::EscapeDataString($registered))"
+		$button = Find $A::AutomationIdProperty 'SystemSettings_DefaultApps_DefaultBrowserAction_Button' -seconds 12
+		Front
+		Click $button
+	} else {
+		Start-Process 'ms-settings:defaultapps'
+		$box = Find $A::AutomationIdProperty 'TextBox' -seconds 12
+		$box.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($type)
+		# строка называется по-разному, если программа уже выбрана и если ещё нет
+		$row = Find $A::ControlTypeProperty ([Windows.Automation.ControlType]::Group) { param($e) $e.Current.AutomationId -like 'SystemSettings_DefaultApps_SetAnyDefault*ButtonEntityItem' -and $e.Current.Name -like "$type,*" }
+		Front
+		Click ($row.FindFirst('Descendants', (Condition $A::AutomationIdProperty 'EntityItemButton')))
+		# окно выбора принадлежит другому процессу: берём его от элемента с фокусом
+		$list = $null
+		$until = (Get-Date).AddSeconds(10)
+		while (-not $list -and (Get-Date) -lt $until) {
+			Start-Sleep -Milliseconds 500
+			# поднимаемся от него до первого элемента, внутри которого есть список программ
+			$e = $A::FocusedElement
+			for ($depth = 0; $e -and -not $list -and $depth -lt 5; $depth++) {
+				$list = $e.FindFirst('Descendants', (Condition $A::AutomationIdProperty 'OpenWith_GroupedAppList'))
+				$dialog = $e
+				$e = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($e)
+			}
+		}
+		if (-not $list) { throw 'окно выбора не открылось' }
+		$items = @($list.FindAll('Descendants', (Condition $A::ControlTypeProperty ([Windows.Automation.ControlType]::ListItem))))
+		$item = $items | Where-Object { $_.Current.Name -eq $name } | Select-Object -First 1
+		if (-not $item) { $item = $items | Where-Object { $_.Current.Name -like "$name*" } | Select-Object -First 1 }
+		Click $item
+		Click ($dialog.FindFirst('Descendants', (Condition $A::AutomationIdProperty 'OpenWith_SingleButton')))
 	}
+	Start-Sleep -Seconds 2
+} finally {
+	Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force
+	Get-Process OpenWith -ErrorAction SilentlyContinue | Where-Object { $chooserBefore -notcontains $_.Id } | Stop-Process -Force
 }
-Start-Sleep -Seconds 2
-Get-Process SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force
 '@
 
-function Set-DefaultBrowser([string]$name) {
-	$browser = Get-Browsers | Where-Object { $_.name -eq $name } | Select-Object -First 1
-	if (-not $browser) { Unsupported "на компьютере нет браузера «$name»" }
-	if ((Get-BrowserProgId) -eq $browser.progId) { return }
+function Set-DefaultApp($kind, [string]$name) {
+	$type = $kind[3]
+	$handlers = Get-Handlers $type
+	if ((Get-DefaultName $type $handlers) -eq $name) { return }
+	$app = $handlers | Where-Object { $_.name -eq $name } | Select-Object -First 1
+	if (-not $app) { Unsupported "на компьютере нет программы «$name» для этого типа" }
+	if ($kind[4] -lt 0 -and [Environment]::OSVersion.Version.Build -lt 22000) { Unsupported 'на Windows 10 этот тип меняется только на самом компьютере' }
 	$pack = { param($text) [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text)) }
-	$code = $ChooseBrowser.Replace('{name}', (& $pack $browser.name)).Replace('{registered}', (& $pack $browser.registered)).Replace('{scope}', $browser.scope)
+	$code = $ChooseDefault.Replace('{name}', (& $pack $app.name)).Replace('{type}', (& $pack $type)).Replace('{registered}', (& $pack $app.registered)).Replace('{scope}', $app.scope).Replace('{index}', "$($kind[4])")
+	# сценарий не влезает в командную строку задачи, поэтому сжимается
+	$memory = New-Object IO.MemoryStream
+	$zip = New-Object IO.Compression.GZipStream($memory, [IO.Compression.CompressionMode]::Compress)
+	$bytes = [Text.Encoding]::UTF8.GetBytes($code)
+	$zip.Write($bytes, 0, $bytes.Length); $zip.Close()
+	$start = "`$m=New-Object IO.MemoryStream(,[Convert]::FromBase64String('$([Convert]::ToBase64String($memory.ToArray()))'));iex (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream(`$m,[IO.Compression.CompressionMode]::Decompress)),[Text.Encoding]::UTF8)).ReadToEnd()"
 	$task = "VeyonRemoteSettings-$([guid]::NewGuid().ToString('N'))"
 	try {
-		$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code)))"
+		$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -Command `"$start`""
 		$principal = New-ScheduledTaskPrincipal -UserId (Get-ActiveUser).Name -LogonType Interactive
 		Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Force | Out-Null
 		Start-ScheduledTask -TaskName $task
@@ -530,21 +635,29 @@ function Set-DefaultBrowser([string]$name) {
 	} finally {
 		Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
 	}
-	if ((Get-BrowserProgId) -ne $browser.progId) {
+	if ((Get-ChosenProgId $type) -ne $app.progId -and (Get-DefaultName $type $handlers) -ne $name) {
 		throw 'Windows не приняла выбор: экран заблокирован, за компьютером мешали или «Параметры» закрыты ограничением'
 	}
 }
 
-Add-Setting defaults 'Браузер (у вошедшего пользователя)' 'def.browser' 'Браузер по умолчанию' 'choice' @{
-	check = { $null = Get-ActiveUser }
-	options = { $map = [ordered]@{}; foreach ($b in Get-Browsers) { $map[$b.name] = $b.name }; New-Options $map }
-	get = { $id = Get-BrowserProgId; $found = Get-Browsers | Where-Object { $_.progId -eq $id } | Select-Object -First 1; if ($found) { $found.name } else { Get-DefaultApp 'http' } }
-	set = { param($s, $v) Set-DefaultBrowser "$v" }
+foreach ($kind in $DefaultKinds) {
+	Add-Setting defaults $kind[0] $kind[1] $kind[2] 'choice' @{
+		kind = $kind
+		check = { $null = Get-ActiveUser }
+		options = {
+			param($s)
+			$handlers = Get-Handlers $s.kind[3]
+			$map = [ordered]@{}
+			$current = Get-DefaultName $s.kind[3] $handlers
+			# текущее значение видно в списке, даже если это не программа («не выбрано»)
+			if ($handlers.name -notcontains $current) { $map[$current] = $current }
+			foreach ($h in $handlers) { $map[$h.name] = $h.name }
+			New-Options $map
+		}
+		get = { param($s) Get-DefaultName $s.kind[3] (Get-Handlers $s.kind[3]) }
+		set = { param($s, $v) Set-DefaultApp $s.kind "$v" }
+	}
 }
-Add-Info defaults 'Сейчас открывается в (у вошедшего пользователя)' 'def.pdf' 'Документы PDF' { Get-DefaultApp '.pdf' }
-Add-Info defaults 'Сейчас открывается в (у вошедшего пользователя)' 'def.photo' 'Фото (.jpg)' { Get-DefaultApp '.jpg' }
-Add-Info defaults 'Сейчас открывается в (у вошедшего пользователя)' 'def.video' 'Видео (.mp4)' { Get-DefaultApp '.mp4' }
-Add-Info defaults 'Сейчас открывается в (у вошедшего пользователя)' 'def.audio' 'Музыка (.mp3)' { Get-DefaultApp '.mp3' }
 Add-Setting defaults 'Выбор приложений' 'def.open' 'Открыть окно выбора на экране ученика' 'action' @{
 	check = { $null = Get-ActiveUser }
 	set = {
