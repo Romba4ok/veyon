@@ -213,24 +213,15 @@ CommandBar::CommandBar(MapData& data, const Source& source) :
 
 	// отмечен, пока есть выделение; щелчок снимает его. Выбирает всё только ссылка рядом
 	m_selection = new MapTheme::CheckBox;
-	m_selection->setObjectName(QStringLiteral("clearSelection"));
-	m_selection->setAccessibleName(QStringLiteral("Снять выделение"));
-	m_selection->setToolTip(m_selection->accessibleName());
+	// одна отметка и выделяет все показанные ПК, и снимает выделение; чёрточка — выделена часть
+	m_selection->setObjectName(QStringLiteral("selectAll"));
 	m_counter = new QLabel;
 	m_counter->setObjectName(QStringLiteral("counter"));
 	m_counter->setMinimumWidth(170);
-	m_selectAll = new QPushButton(QStringLiteral("Выбрать все"));
-	m_selectAll->setObjectName(QStringLiteral("selectAll"));
-	m_selectAll->setProperty("kind", QStringLiteral("link"));
-	m_selectAll->setCursor(Qt::PointingHandCursor);
-	m_selectAll->setAutoDefault(false);
-	m_selectAll->setToolTip(QStringLiteral("Выбрать все показанные ПК"));
-	m_selectAll->setVisible(bool(m_source.selectAll));
 	auto divider = new QFrame;
 	divider->setProperty("kind", QStringLiteral("divider"));
 	row->addWidget(m_selection);
 	row->addWidget(m_counter);
-	row->addWidget(m_selectAll);
 	row->addWidget(divider);
 
 	m_commands = new FlowRow;
@@ -269,8 +260,18 @@ CommandBar::CommandBar(MapData& data, const Source& source) :
 		VeyonCore::featureManager().startFeature(m_data.master(), feature(QStringLiteral("RemoteSettings")), computers);
 	});
 
-	connect(m_selection, &QCheckBox::clicked, this, [this]() { m_source.clearSelection(); });
-	connect(m_selectAll, &QPushButton::clicked, this, [this]() { m_source.selectAll(); });
+	connect(m_selection, &QCheckBox::clicked, this, [this]() {
+		if (m_source.selectAll && m_source.selected().size() < m_source.shown().size())
+		{
+			m_source.selectAll();
+		}
+		else
+		{
+			m_source.clearSelection();
+		}
+		// щелчок сам переключил отметку — вернуть её к тому, что выделено на самом деле
+		refresh();
+	});
 
 	auto layout = new QVBoxLayout(this);
 	layout->setContentsMargins(16, 8, 16, 8);
@@ -291,7 +292,6 @@ void CommandBar::setSingleComputer(const ComputerControlInterface::Pointer& comp
 	m_single = computer;
 	m_singleCaption = caption;
 	m_selection->hide();
-	m_selectAll->hide();
 	refresh();
 }
 
@@ -305,12 +305,16 @@ void CommandBar::refresh()
 	const auto online = m_single ? int(m_single->state() == ComputerControlInterface::State::Connected)
 								 : connectedCount(m_data, target);
 
+	const auto all = shown.isEmpty() == false && selected.size() >= shown.size();
 	{
 		const QSignalBlocker blocker(m_selection);
-		m_selection->setChecked(selected.isEmpty() == false);
+		m_selection->setCheckState(selected.isEmpty() ? Qt::Unchecked : all ? Qt::Checked : Qt::PartiallyChecked);
 	}
-	m_selection->setEnabled(selected.isEmpty() == false);
-	m_selectAll->setEnabled(selected.size() < shown.size());
+	const auto canSelect = m_source.selectAll && shown.isEmpty() == false;
+	m_selection->setEnabled(canSelect || selected.isEmpty() == false);
+	m_selection->setAccessibleName(all || canSelect == false ? QStringLiteral("Снять выделение") :
+															   QStringLiteral("Выбрать все показанные ПК"));
+	m_selection->setToolTip(m_selection->accessibleName());
 
 	const auto n = int(selected.size());
 	m_counter->setText(m_single ? m_singleCaption : n == 0 ? m_source.idleText(int(shown.size())) :

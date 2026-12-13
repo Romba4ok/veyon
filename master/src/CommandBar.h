@@ -69,7 +69,6 @@ private:
 	MapData& m_data;
 	const Source m_source;
 	QCheckBox* m_selection;
-	QPushButton* m_selectAll;
 	QLabel* m_counter;
 	FlowRow* m_commands;
 	QList<QPushButton*> m_groups;

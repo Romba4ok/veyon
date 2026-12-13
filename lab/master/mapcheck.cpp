@@ -1093,7 +1093,7 @@ static void checkRoomCommands(VeyonMaster& master, MainWindow* window, const std
 		  target(QStringLiteral("TextMessage")).startsWith(QStringLiteral("ПК-04 · Кабинет 604")),
 		  "выбранный на плане ПК получает команду один");
 	shot("02-classroom");
-	find<QCheckBox>(page, "clearSelection")->click();
+	find<QCheckBox>(page, "selectAll")->click();
 	wait(200);
 	check(counter() == QStringLiteral("Все ПК кабинета: 8"), "отметка слева снимает выбор на плане");
 
@@ -1144,8 +1144,8 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 	const auto anyGroup = [&enabled]() {
 		return std::any_of(std::begin(Groups), std::end(Groups), [&enabled](const char* group) { return enabled(group); });
 	};
-	check(anyGroup() == false && enabled("selectAll") == false && enabled("clearSelection") == false,
-		  "в пустом состоянии все группы и «Выбрать все» выключены");
+	check(anyGroup() == false && enabled("selectAll") == false,
+		  "в пустом состоянии все группы и отметка «все» выключены");
 	check(visible("computersRoom") == false && visible("commandBar") == false && visible("computersFilters") == false &&
 		  visible("screenshotsPanel") == false, "в пустом состоянии только заголовок и одна кнопка");
 	click(page, "chooseRoom");
@@ -1175,7 +1175,8 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 	check(rooms->currentData().toUuid() == fixedUid(604), "выбранный кабинет показан в списке");
 	check(text("counter") == QStringLiteral("Все показанные: 8 ПК"), "без выделения счётчик говорит про все показанные");
 	check(actions->isVisibleTo(view) == false && enabled("screenshot") && enabled("selectAll") &&
-		  enabled("clearSelection") == false, "без выделения нет действий на карточке, снимок — со всех показанных");
+		  find<QCheckBox>(page, "selectAll")->checkState() == Qt::Unchecked,
+		  "без выделения нет действий на карточке, снимок — со всех показанных");
 
 	select(view, {7});
 	check(enabled("viewScreen") == false && enabled("control") == false && enabled("screenshot") == false,
@@ -1350,13 +1351,16 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 	check(examAsks().contains(QStringLiteral("ПК-04 · Кабинет 604")), "один ПК: команда идёт ему");
 	select(view, {4, 5});
 	check(examAsks().contains(QStringLiteral("Выбранные ПК: 2")), "несколько ПК: команда идёт выделенным");
-	click(page, "selectAll");
+	const auto mark = find<QCheckBox>(page, "selectAll");
+	check(mark->checkState() == Qt::PartiallyChecked, "выделена часть — в отметке чёрточка");
+	mark->click();
 	wait(200);
-	check(text("counter") == QStringLiteral("Выбрано 8 ПК") && enabled("selectAll") == false && enabled("clearSelection"),
-		  "«Выбрать все» выделяет все показанные");
-	find<QCheckBox>(page, "clearSelection")->click();
+	check(text("counter") == QStringLiteral("Выбрано 8 ПК") && mark->checkState() == Qt::Checked,
+		  "отметка выделяет все показанные");
+	mark->click();
 	wait(200);
-	check(view->selectedComputerControlInterfaces().isEmpty() && enabled("selectAll"), "отметка слева снимает выделение");
+	check(view->selectedComputerControlInterfaces().isEmpty() && mark->checkState() == Qt::Unchecked,
+		  "повторный щелчок по отметке снимает выделение");
 	check(examAsks().contains(QStringLiteral("Все показанные ПК: 8")), "без выделения команда идёт всем показанным");
 
 	search->setText(QStringLiteral("ПК-0"));
@@ -1364,10 +1368,10 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 	wait(200);
 	check(text("counter") == QStringLiteral("Все показанные: 1 ПК") && examAsks().contains(QStringLiteral("Все показанные ПК: 1")),
 		  "после поиска команда идёт только видимым");
-	click(page, "selectAll");
+	find<QCheckBox>(page, "selectAll")->click();
 	wait(200);
 	check(text("counter") == QStringLiteral("Выбран 1 ПК") && master.selectedComputerControlInterfaces().size() == 1,
-		  "«Выбрать все» после поиска берёт только видимые");
+		  "отметка «все» после поиска берёт только видимые");
 	view->clearSelection();
 	search->setText(QStringLiteral("такого нет"));
 	wait(200);
@@ -1427,7 +1431,7 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 		});
 	};
 	const auto rowsUsed = [page]() {
-		const auto selection = find<QWidget>(page, "clearSelection")->parentWidget();
+		const auto selection = find<QWidget>(page, "selectAll")->parentWidget();
 		const auto lesson = find<QWidget>(page, "groupLesson");
 		return lesson->y() > selection->geometry().center().y() ? 2 : 1;
 	};
