@@ -79,6 +79,34 @@ function Import-TeacherKey([string]$veyon, [string]$payload) {
 	Note "ключ преподавателя добавлен: $($keys.BaseName -join ', ')"
 }
 
+# Ключ преподавателя обычно читают только администраторы, и тогда Master, открытый с ярлыка без повышения, пишет
+# «Невозможно выполнить аутентификацию». Ставим ярлыкам «Запуск от имени администратора». Права на ключ не меняем;
+# где его читает и группа преподавателей, ярлыки не трогаем: лишний запрос пароля им не нужен.
+function Set-MasterElevation {
+	$keys = @(Get-ChildItem -Path "$env:ProgramData\Veyon\keys\private\*\key" -ErrorAction SilentlyContinue)
+	if (-not $keys) { return }
+	$others = $keys | ForEach-Object { (Get-Acl -LiteralPath $_.FullName).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) } |
+		Where-Object { "$($_.AccessControlType)" -eq 'Allow' -and $_.IdentityReference.Value -notin 'S-1-5-32-544', 'S-1-5-18' }
+	if ($others) { return }
+	$folders = @("$env:ProgramData\Microsoft\Windows\Start Menu", "$env:PUBLIC\Desktop") + @(
+		foreach ($userProfile in Get-ChildItem -LiteralPath "$env:SystemDrive\Users" -Directory) {
+			foreach ($folder in 'Desktop', 'AppData\Roaming\Microsoft\Windows\Start Menu',
+								'AppData\Roaming\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar') {
+				"$($userProfile.FullName)\$folder"
+			}
+		})
+	$shell = New-Object -ComObject WScript.Shell
+	foreach ($link in Get-ChildItem -Path ($folders | Where-Object { Test-Path -LiteralPath $_ }) -Filter *.lnk -Recurse -ErrorAction SilentlyContinue) {
+		if ($shell.CreateShortcut($link.FullName).TargetPath -notlike '*\veyon-master.exe') { continue }
+		$bytes = [IO.File]::ReadAllBytes($link.FullName)
+		# бит RunAsUser в заголовке ярлыка
+		if ($bytes[0x15] -band 0x20) { continue }
+		$bytes[0x15] = $bytes[0x15] -bor 0x20
+		[IO.File]::WriteAllBytes($link.FullName, $bytes)
+		Note "ярлык запускает Master от имени администратора: $($link.FullName)"
+	}
+}
+
 # WinRM — для «Обновить Veyon», «Установить программу» и «Командной строки». Закрыт для всех: Veyon Master
 # открывает его для своего адреса по ключу (plugin\ManagementAccess.cpp), поэтому адреса здесь не нужны.
 function Enable-Management {
@@ -143,6 +171,7 @@ try {
 		Start-Service VeyonService
 	}
 	# не получилось — Veyon всё равно установлен
+	if ($withMaster) { try { Set-MasterElevation } catch { Note "ярлыки Master: $($_.Exception.Message)" } }
 	try { Enable-WakeOnLan } catch { Note "Wake-on-LAN: $($_.Exception.Message)" }
 	$server = foreach ($i in 1..30) {
 		if (Get-Process veyon-server -ErrorAction SilentlyContinue) { $true; break }
