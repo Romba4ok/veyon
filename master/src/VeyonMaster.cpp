@@ -12,6 +12,7 @@
 #include "MainWindow.h"
 #include "MonitoringMode.h"
 #include "PluginManager.h"
+#include "StartFeature.h"
 #include "UserConfig.h"
 #include "VeyonConfiguration.h"
 #include "VeyonMaster.h"
@@ -192,12 +193,12 @@ void VeyonMaster::runFeature(const Feature& feature)
 		{
 			const Feature& monitoringModeFeature = VeyonCore::builtinFeatures().monitoringMode().feature();
 
-			VeyonCore::featureManager().startFeature(*this, monitoringModeFeature, computerControlInterfaces);
+			startFeature(*this, monitoringModeFeature, computerControlInterfaces);
 			m_currentMode = monitoringModeFeature.uid();
 		}
 		else
 		{
-			VeyonCore::featureManager().startFeature(*this, feature, computerControlInterfaces);
+			startFeature(*this, feature, computerControlInterfaces);
 			m_currentMode = feature.uid();
 		}
 	}

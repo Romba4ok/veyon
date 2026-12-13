@@ -8,6 +8,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
+#include <QHostInfo>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -27,6 +28,7 @@
 #include "CommandDialog.h"
 #include "ExamGuard.h"
 #include "FeatureWorkerManager.h"
+#include "HostAddress.h"
 #include "LabPlugin.h"
 #include "LessonBlock.h"
 #include "ProgramPicker.h"
@@ -110,6 +112,28 @@ LabPlugin::~LabPlugin()
 
 
 
+// Свой ПК преподавателя убирается без поиска имён в сети: штатный removeLocalHostInterfaces ищет каждый ПК
+// на главном потоке, по две секунды на неотвечающий, и окно всё это время висит
+static void removeTeacherComputers(ComputerControlInterfaceList& computers)
+{
+	const auto name = QHostInfo::localHostName();
+	const auto addresses = QNetworkInterface::allAddresses();
+	for (auto it = computers.begin(); it != computers.end();)
+	{
+		const auto host = HostAddress::parseHost((*it)->computer().hostName());
+		const QHostAddress address(host);
+		const auto teacher = address.isNull()
+			? host.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) == 0 ||
+			  host.section(QLatin1Char('.'), 0, 0).compare(name, Qt::CaseInsensitive) == 0 ||
+			  // имя ПК на связи уже известно системе, так что этот поиск мгновенный
+			  ((*it)->state() == ComputerControlInterface::State::Connected && HostAddress(host).isLocalHost())
+			: address.isLoopback() || addresses.contains(address);
+		it = teacher ? computers.erase(it) : it + 1;
+	}
+}
+
+
+
 bool LabPlugin::startFeature(VeyonMasterInterface& master, const Feature& feature,
 							 const ComputerControlInterfaceList& computerControlInterfaces)
 {
@@ -120,7 +144,7 @@ bool LabPlugin::startFeature(VeyonMasterInterface& master, const Feature& featur
 
 	// компьютер преподавателя не записываем и не переустанавливаем из-под самого себя
 	auto computers = computerControlInterfaces;
-	computers.removeLocalHostInterfaces();
+	removeTeacherComputers(computers);
 
 	if (feature.uid() == m_examFeature.uid())
 	{

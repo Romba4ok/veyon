@@ -13,6 +13,7 @@
 #include "FeatureManager.h"
 #include "MapData.h"
 #include "MapTheme.h"
+#include "StartFeature.h"
 #include "VeyonMaster.h"
 
 
@@ -355,9 +356,14 @@ void CommandBar::refresh()
 
 	m_panel->setVisible(feature(QStringLiteral("RemoteSettings")).isValid());
 	m_block->setVisible(feature(QStringLiteral("LabBlock")).isValid());
-	m_block->setEnabled(target.isEmpty() == false);
+	// когда в сети никого нет, отправлять некому
+	m_block->setEnabled(online > 0);
+	m_block->setToolTip(online > 0 ? QStringLiteral("Закрыть на уроке сайты и программы")
+								   : QStringLiteral("Нет компьютеров в сети"));
 	m_cleanup->setVisible(feature(QStringLiteral("RoomCleanup")).isValid());
-	m_cleanup->setEnabled(target.isEmpty() == false);
+	m_cleanup->setEnabled(online > 0);
+	m_cleanup->setToolTip(online > 0 ? QStringLiteral("После пары: закрыть программы, выйти из аккаунтов, вернуть обои")
+									 : QStringLiteral("Нет компьютеров в сети"));
 
 	for (int index = 0; index < m_groups.size(); ++index)
 	{
@@ -447,7 +453,7 @@ void CommandBar::runOn(VeyonMaster& master, const Feature& item, const ComputerC
 
 	if (alreadyActive == false)
 	{
-		VeyonCore::featureManager().startFeature(master, item, computers);
+		startFeature(master, item, computers);
 	}
 }
 
@@ -572,13 +578,15 @@ QList<FeatureList> CommandBar::groupSections(int group) const
 
 bool CommandBar::isAvailable(const Feature& item, int online) const
 {
-	// остальное (включение, установка по WinRM, окна экзамена и записи) работает и без соединения
+	// без соединения работают включение и панель управления (она умеет отложить до появления ПК)
 	static const QStringList needsConnection{
 		QStringLiteral("Demo"), QStringLiteral("ScreenLock"), QStringLiteral("TextMessage"),
 		QStringLiteral("DistributeFiles"), QStringLiteral("FileCollect"), QStringLiteral("StartApp"),
 		QStringLiteral("FileBrowser"),
 		QStringLiteral("OpenWebsite"), QStringLiteral("Reboot"), QStringLiteral("PowerDown"),
-		QStringLiteral("UserLogin"), QStringLiteral("UserLogoff")};
+		QStringLiteral("UserLogin"), QStringLiteral("UserLogoff"),
+		// установке программ тоже: WinRM на ученическом ПК открывает команда по Veyon
+		QStringLiteral("LabExam"), QStringLiteral("LabRecord"), QStringLiteral("LabInstall")};
 
 	return online > 0 || needsConnection.contains(item.name()) == false ||
 		(item.displayNameActive().isEmpty() == false && isActive(item));

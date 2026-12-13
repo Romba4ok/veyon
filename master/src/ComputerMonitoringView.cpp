@@ -6,6 +6,7 @@
 #include "ComputerMonitoringModel.h"
 #include "ComputerMonitoringView.h"
 #include "FeatureManager.h"
+#include "StartFeature.h"
 #include "UserConfig.h"
 #include "VeyonConfiguration.h"
 #include "VeyonMaster.h"
@@ -182,7 +183,7 @@ void ComputerMonitoringView::runFeature(const Feature& feature)
 
 	if (alreadyActive == false)
 	{
-		VeyonCore::featureManager().startFeature(*m_master, feature, computerControlInterfaces);
+		startFeature(*m_master, feature, computerControlInterfaces);
 	}
 }
 

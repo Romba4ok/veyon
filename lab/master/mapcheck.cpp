@@ -65,6 +65,7 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QHostInfo>
 #include <QProcess>
 #include <QPushButton>
 
@@ -91,6 +92,7 @@
 #include "MasterShell.h"
 #include "RoomCanvas.h"
 #include "SettingsPage.h"
+#include "StartFeature.h"
 #include "UserConfig.h"
 #include "VeyonConfiguration.h"
 #include "VeyonMaster.h"
@@ -811,9 +813,11 @@ static void checkBlockDialog(QWidget* page, const ComputerControlInterface::Poin
 	const auto widgets = qApp->topLevelWidgets();
 	for (auto widget : widgets)
 	{
-		if (widget->findChild<QPlainTextEdit*>(QStringLiteral("blockSites")) && widget->isVisible())
+		// главное окно тоже «содержит» поля своих диалогов, поэтому берутся только диалоги
+		auto candidate = qobject_cast<QDialog*>(widget);
+		if (candidate && candidate->isVisible() && candidate->findChild<QPlainTextEdit*>(QStringLiteral("blockSites")))
 		{
-			dialog = qobject_cast<QDialog*>(widget);
+			dialog = candidate;
 		}
 	}
 	check(dialog != nullptr, "кнопка «Блокировка» открывает окно");
@@ -843,6 +847,43 @@ static void checkBlockDialog(QWidget* page, const ComputerControlInterface::Poin
 	grab(dialog, "dialog-block-progress");
 	click(dialog, "cancelCommand");
 	wait(300);
+}
+
+
+// ПК, чьи имена не находятся в сети (как кабинет колледжа из дома): команды не должны вешать окно
+static void checkAbsentComputers(VeyonMaster& master)
+{
+	ComputerControlInterfaceList absent;
+	for (int i = 1; i <= 12; ++i)
+	{
+		Computer computer;
+		computer.setHostAddress(QStringLiteral("veyon-nopc-%1").arg(i));
+		absent.append(ComputerControlInterface::Pointer::create(computer));
+	}
+	for (const auto name : {"LabBlock", "ScreenLock"})
+	{
+		for (const auto& feature : master.features())
+		{
+			if (feature.name() != QLatin1String(name))
+			{
+				continue;
+			}
+			QElapsedTimer timer;
+			timer.start();
+			startFeature(master, feature, absent);
+			std::printf("      %s на 12 ненайденных ПК: %lld мс\n", name, static_cast<long long>(timer.elapsed()));
+			check(timer.elapsed() < 2000, "команда ненайденным ПК не вешает окно");
+			wait(200);
+			const auto widgets = qApp->topLevelWidgets();
+			for (auto widget : widgets)
+			{
+				if (qobject_cast<QDialog*>(widget) && widget->findChild<QPlainTextEdit*>(QStringLiteral("blockSites")))
+				{
+					widget->close();
+				}
+			}
+		}
+	}
 }
 
 
@@ -1062,6 +1103,7 @@ static void checkDialogs(VeyonMaster& master, MainWindow* window, const QString&
 		grab(dialog, "dialog-app-programs");
 	});
 	checkBlockDialog(page, pc, grab);
+	checkAbsentComputers(master);
 
 	connectPc(pc, false);
 	view->clearSelection();
@@ -1526,7 +1568,9 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 
 	select(view, {7, 8});
 	check(command(page, QStringLiteral("Reboot"))->isEnabled() == false && command(page, QStringLiteral("ScreenLock"))->isEnabled() == false &&
-		  command(page, QStringLiteral("PowerOn"))->isEnabled() && command(page, QStringLiteral("LabInstall"))->isEnabled() &&
+		  command(page, QStringLiteral("PowerOn"))->isEnabled() && command(page, QStringLiteral("LabInstall"))->isEnabled() == false &&
+		  command(page, QStringLiteral("LabExam"))->isEnabled() == false && enabled("lessonBlock") == false &&
+		  enabled("roomCleanup") == false && enabled("controlPanel") &&
 		  enabled("groupFiles") == false && enabled("groupSession") == false && enabled("groupPower"),
 		  "ПК не в сети: доступно только то, что работает без соединения");
 
