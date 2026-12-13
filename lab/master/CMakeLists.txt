@@ -60,6 +60,10 @@ foreach(PLUGIN desktopservices textmessage filetransfer powercontrol usersession
 	else()
 		target_sources(${PLUGIN} PRIVATE ${DIALOG})
 	endif()
+	# список программ компьютеров в окне «Запустить приложение»
+	if(PLUGIN STREQUAL "desktopservices")
+		target_sources(${PLUGIN} PRIVATE ${SOURCE}/master/src/ProgramPicker.cpp ${SOURCE}/master/src/ProgramPicker.h)
+	endif()
 	set_target_properties(${PLUGIN} PROPERTIES PREFIX "")
 	target_include_directories(${PLUGIN} PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${SOURCE}/plugins/${PLUGIN}
 		${SOURCE}/master/src ${SOURCE}/core/src ${QCA_INCLUDE_DIR})

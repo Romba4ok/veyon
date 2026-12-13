@@ -78,6 +78,7 @@ QIcon featureIcon(const Feature& item, Icon fallback = Icon::Briefcase)
 		{QStringLiteral("UserLogoff"), Icon::Back}, {QStringLiteral("LabRecord"), Icon::Camera},
 		{QStringLiteral("MonitoringMode"), Icon::Eye}, {QStringLiteral("RemoteSettings"), Icon::Gear},
 		{QStringLiteral("RoomCleanup"), Icon::Refresh},
+		{QStringLiteral("LabBlock"), Icon::Lock},
 		{QStringLiteral("FullScreenDemo"), Icon::Fullscreen}, {QStringLiteral("WindowDemo"), Icon::Window},
 		{QStringLiteral("ShareUserScreenFullScreen"), Icon::Fullscreen},
 		{QStringLiteral("ShareUserScreenWindow"), Icon::Window},
@@ -248,6 +249,20 @@ CommandBar::CommandBar(MapData& data, const Source& source) :
 		m_groups.append(item);
 	}
 
+	m_block = new QPushButton(QStringLiteral("  Блокировка"));
+	m_block->setObjectName(QStringLiteral("lessonBlock"));
+	m_block->setCursor(Qt::PointingHandCursor);
+	m_block->setAutoDefault(false);
+	m_block->setIconSize({20, 20});
+	m_block->setToolTip(QStringLiteral("Закрыть на уроке сайты и программы"));
+	MapTheme::setPicture(m_block, Icon::Lock);
+	m_commands->add(m_block);
+	connect(m_block, &QPushButton::clicked, this, [this]() {
+		const auto selected = m_source.selected();
+		const auto computers = m_single ? ComputerControlInterfaceList{m_single} : selected.isEmpty() ? m_source.shown() : selected;
+		VeyonCore::featureManager().startFeature(m_data.master(), feature(QStringLiteral("LabBlock")), computers);
+	});
+
 	m_cleanup = new QPushButton(QStringLiteral("  Навести порядок"));
 	m_cleanup->setObjectName(QStringLiteral("roomCleanup"));
 	m_cleanup->setCursor(Qt::PointingHandCursor);
@@ -339,6 +354,8 @@ void CommandBar::refresh()
 													  QStringLiteral("Выбрано %1 ПК").arg(n));
 
 	m_panel->setVisible(feature(QStringLiteral("RemoteSettings")).isValid());
+	m_block->setVisible(feature(QStringLiteral("LabBlock")).isValid());
+	m_block->setEnabled(target.isEmpty() == false);
 	m_cleanup->setVisible(feature(QStringLiteral("RoomCleanup")).isValid());
 	m_cleanup->setEnabled(target.isEmpty() == false);
 
@@ -500,7 +517,7 @@ QList<FeatureList> CommandBar::groupSections(int group) const
 		// сюда попадает всё, что не названо выше, чтобы функции новых дополнений не пропадали
 		QStringList named{QStringLiteral("RemoteView"), QStringLiteral("RemoteControl"), QStringLiteral("Screenshot"),
 						  // у панели управления и уборки свои кнопки
-						  QStringLiteral("RemoteSettings"), QStringLiteral("RoomCleanup"),
+						  QStringLiteral("RemoteSettings"), QStringLiteral("RoomCleanup"), QStringLiteral("LabBlock"),
 						  // обновление и командная строка — в «Настройках», только у администратора
 						  QStringLiteral("LabUpdate"), QStringLiteral("LabConsole")};
 		for (const auto& other : commandGroups())

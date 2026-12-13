@@ -8,7 +8,11 @@
 
 #include <windows.h>
 
+#include <QProcess>
+#include <QSettings>
+
 #include "ExamGuard.h"
+#include "LessonBlock.h"
 #include "Recorder.h"
 
 // политика Edge: всё закрыто, открыт только узел экзамена (с «www.» и без)
@@ -28,7 +32,9 @@ static bool policyOk()
 
 static bool keysOk()
 {
-	const auto blocked = ExamGuard::isBlockedKey;
+	const auto blocked = [](unsigned int vk, bool ctrl, bool alt, bool programs = false) {
+		return ExamGuard::isBlockedKey(vk, ctrl, alt, programs);
+	};
 	return blocked(VK_LWIN, false, false) &&
 		   blocked(VK_TAB, false, true) &&		// Alt+Tab
 		   blocked(VK_F4, false, true) &&		// Alt+F4
@@ -50,8 +56,54 @@ static bool keysOk()
 		   ExamGuard::policyKeys().value(0).split(QLatin1Char('\\')) == QStringList{QStringLiteral("HKEY_LOCAL_MACHINE"),
 			   QStringLiteral("SOFTWARE"), QStringLiteral("Policies"), QStringLiteral("Google"), QStringLiteral("Chrome")} &&
 		   ExamGuard::policyKeys().value(1).endsWith(QStringLiteral("\\Policies\\Microsoft\\Edge")) &&
+		   // в режиме с программами их сочетания и Alt+Tab работают, выход в Windows — нет
+		   blocked(VK_TAB, false, true, true) == false &&
+		   blocked('S', true, false, true) == false &&
+		   blocked(VK_LWIN, false, false, true) &&
+		   blocked(VK_ESCAPE, true, false, true) &&
 		   policyOk();
 }
+
+// блокировка урока в своей ветке HKCU: настоящие политики и браузеры этого ПК не трогаются
+static bool blockOk()
+{
+	const auto root = QStringLiteral("HKEY_CURRENT_USER\\SOFTWARE\\VeyonLabTest");
+	const auto chrome = root + QStringLiteral("\\Policies\\Google\\Chrome\\URLBlocklist");
+	const auto firefox = root + QStringLiteral("\\Policies\\Mozilla\\Firefox\\WebsiteFilter\\Block");
+	const auto value = [](const QString& key, const QString& name) {
+		return QSettings(key, QSettings::NativeFormat).value(name).toString();
+	};
+	bool ok = LessonBlock::host(QStringLiteral("https://www.YouTube.com/watch?v=1")) == QStringLiteral("youtube.com") &&
+			  LessonBlock::host(QStringLiteral("vk.com")) == QStringLiteral("vk.com") &&
+			  LessonBlock::host(QStringLiteral("просто слова")).isEmpty() &&
+			  LessonBlock::program(QStringLiteral("\"C:\\Games\\Steam.exe\"")) == QStringLiteral("steam.exe") &&
+			  LessonBlock::program(QStringLiteral("notepad")) == QStringLiteral("notepad.exe") &&
+			  LessonBlock::program(QStringLiteral("explorer.exe")).isEmpty() &&
+			  LessonBlock::program(QStringLiteral("veyon-server.exe")).isEmpty();
+
+	// чужая запись политики должна пережить и блокировку, и её снятие
+	QSettings(chrome, QSettings::NativeFormat).setValue(QStringLiteral("1"), QStringLiteral("foreign.example"));
+	LessonBlock lesson(root);
+	QProcess victim;
+	victim.start(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/charmap.exe"), QStringList{});
+	ok = victim.waitForStarted() && ok;
+	lesson.apply({QStringLiteral("youtube.com")}, {QStringLiteral("charmap.exe")}, 90);
+	ok = value(chrome, QStringLiteral("1001")) == QStringLiteral("youtube.com") &&
+		 value(firefox, QStringLiteral("1001")) == QStringLiteral("*://*.youtube.com/*") && ok;
+	const auto closed = victim.waitForFinished(5000);
+	ok = closed && ok;
+	victim.kill();
+	lesson.clear();
+	ok = value(chrome, QStringLiteral("1001")).isEmpty() && value(firefox, QStringLiteral("1001")).isEmpty() &&
+		 value(chrome, QStringLiteral("1")) == QStringLiteral("foreign.example") && ok;
+	QSettings(root, QSettings::NativeFormat).remove(QString());
+
+	const auto programs = installedPrograms();
+	std::printf("      программ в списке: %d, например %s\n", int(programs.size()),
+				programs.mid(0, 8).join(QStringLiteral("; ")).replace(QLatin1Char('\t'), QLatin1Char('=')).toUtf8().constData());
+	return ok && programs.size() > 2;
+}
+
 
 int main(int argc, char** argv)
 {
@@ -80,6 +132,12 @@ int main(int argc, char** argv)
 		std::puts("FAIL: exam keys");
 		return 1;
 	}
+	if (blockOk() == false)
+	{
+		std::puts("FAIL: lesson block");
+		return 1;
+	}
+	std::puts("ok: lesson block");
 
 	Recorder recorder(args[1], args[2]);
 	QImage screen(1920, 1080, QImage::Format_RGB32);

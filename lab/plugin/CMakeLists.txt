@@ -27,7 +27,8 @@ configure_file(${VEYON_SOURCE}/cmake/modules/VeyonPluginBuildVersion.cpp.in buil
 
 # окно «Запустить экзамен» — в общем виде с остальными командами
 set(DIALOG ${VEYON_SOURCE}/master/src)
-add_library(lab MODULE LabPlugin.cpp LabPlugin.h ManagementAccess.cpp ManagementAccess.h TaskWindows.cpp TaskWindows.h ExamGuard.cpp ExamGuard.h Recorder.h lab.qrc ${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp
+add_library(lab MODULE LabPlugin.cpp LabPlugin.h ManagementAccess.cpp ManagementAccess.h TaskWindows.cpp TaskWindows.h ExamGuard.cpp ExamGuard.h BlockDialog.cpp BlockDialog.h LessonBlock.cpp LessonBlock.h
+	${DIALOG}/ProgramPicker.cpp ${DIALOG}/ProgramPicker.h Recorder.h lab.qrc ${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp
 	${DIALOG}/CommandDialog.cpp ${DIALOG}/CommandDialog.h ${DIALOG}/MapTheme.cpp)
 set_target_properties(lab PROPERTIES PREFIX "")
 target_include_directories(lab PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${DIALOG} ${VEYON_SOURCE}/core/src ${QCA_INCLUDE_DIR})
@@ -53,5 +54,5 @@ set_target_properties(filebrowser PROPERTIES PREFIX "")
 target_include_directories(filebrowser PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${BROWSER} ${DIALOG} ${VEYON_SOURCE}/core/src ${QCA_INCLUDE_DIR})
 target_link_libraries(filebrowser PRIVATE Qt6::Widgets Qt6::Network ${VEYON_DIR}/veyon-core.dll)
 
-add_executable(selftest selftest.cpp ExamGuard.cpp ExamGuard.h Recorder.h)
+add_executable(selftest selftest.cpp ExamGuard.cpp ExamGuard.h LessonBlock.cpp LessonBlock.h Recorder.h)
 target_link_libraries(selftest PRIVATE Qt6::Widgets)

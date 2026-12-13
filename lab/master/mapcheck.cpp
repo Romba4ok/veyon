@@ -24,6 +24,7 @@
 #include <QRandomGenerator>
 #include <QTableWidget>
 #include <QStringConverter>
+#include "ProgramPicker.h"
 #include "FeatureMessage.h"
 #include "FileBrowserDialog.h"
 #include "FileOps.h"
@@ -64,6 +65,7 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QProcess>
 #include <QPushButton>
 
 #include <cstdio>
@@ -779,6 +781,71 @@ static void checkHistory(VeyonMaster& master)
 }
 
 
+// список программ в окне: ответ ПК подставляется, а выбор идёт щелчком мыши по строке
+static void pickProgram(QWidget* dialog, const ComputerControlInterface::Pointer& computer)
+{
+	auto picker = find<QWidget>(dialog, "programPicker");
+	const auto status = find<QLabel>(dialog, "programStatus")->text();
+	check(status.startsWith(QStringLiteral("Собираю")), "список программ запрошен у компьютеров");
+	QMetaObject::invokeMethod(picker, "receive", Q_ARG(QString, computer->computer().hostName()),
+							  Q_ARG(QStringList, QStringList({QStringLiteral("Steam\tC:\\Program Files\\Steam\\steam.exe"),
+															  QStringLiteral("Блокнот\tC:\\Windows\\System32\\notepad.exe")})));
+	auto list = find<QListWidget>(dialog, "programList");
+	check(list->count() == 2, "присланные программы в списке");
+	find<QLineEdit>(dialog, "programSearch")->setText(QStringLiteral("ste"));
+	check(list->count() == 1, "поиск по названию");
+	wait(100);
+	const auto point = QPointF(list->visualItemRect(list->item(0)).center());
+	mouse(list->viewport(), QEvent::MouseButtonPress, point);
+	mouse(list->viewport(), QEvent::MouseButtonRelease, point);
+	wait(100);
+}
+
+
+static void checkBlockDialog(QWidget* page, const ComputerControlInterface::Pointer& pc,
+							 const std::function<void(QDialog*, const char*)>& grab)
+{
+	click(page, "lessonBlock");
+	wait(400);
+	QDialog* dialog = nullptr;
+	const auto widgets = qApp->topLevelWidgets();
+	for (auto widget : widgets)
+	{
+		if (widget->findChild<QPlainTextEdit*>(QStringLiteral("blockSites")) && widget->isVisible())
+		{
+			dialog = qobject_cast<QDialog*>(widget);
+		}
+	}
+	check(dialog != nullptr, "кнопка «Блокировка» открывает окно");
+	if (dialog == nullptr)
+	{
+		return;
+	}
+	auto sites = find<QPlainTextEdit>(dialog, "blockSites");
+	auto programs = find<QPlainTextEdit>(dialog, "blockPrograms");
+	const auto error = find<QLabel>(dialog, "blockError");
+	sites->clear();
+	programs->clear();
+	click(dialog, "runCommand");
+	check(dialog->isVisible() && error->isVisibleTo(dialog), "пустую блокировку не отправить");
+	programs->setPlainText(QStringLiteral("explorer.exe"));
+	click(dialog, "runCommand");
+	check(error->isVisibleTo(dialog) && error->text().contains(QStringLiteral("нельзя")), "проводник и Veyon закрыть нельзя");
+	programs->clear();
+	sites->setPlainText(QStringLiteral("youtube.com"));
+	pickProgram(dialog, pc);
+	check(programs->toPlainText() == QStringLiteral("steam.exe"), "щелчок по программе добавляет её в блокировку");
+	grab(dialog, "dialog-block");
+	click(dialog, "runCommand");
+	wait(300);
+	auto progress = find<QListWidget>(dialog, "blockProgress");
+	check(progress->isVisibleTo(dialog) && progress->count() > 0, "после отправки виден ход по каждому ПК");
+	grab(dialog, "dialog-block-progress");
+	click(dialog, "cancelCommand");
+	wait(300);
+}
+
+
 static void checkDialogs(VeyonMaster& master, MainWindow* window, const QString& settings, const QString& shots)
 {
 	checkHistory(master);
@@ -870,7 +937,7 @@ static void checkDialogs(VeyonMaster& master, MainWindow* window, const QString&
 	check(historyOf(master, "Websites").isEmpty(), "очищенная история пуста");
 
 	inDialog(command(page, QStringLiteral("StartApp")), [&](QDialog* dialog) {
-		check(dialog->height() < 490 &&
+		check(dialog->height() < 700 &&
 			  find<QPushButton>(dialog, "recentClear")->isVisibleTo(dialog) == false,
 			  "пустая история запуска занимает одну строку без лишних элементов");
 		click(dialog, "runCommand");
@@ -976,6 +1043,25 @@ static void checkDialogs(VeyonMaster& master, MainWindow* window, const QString&
 		CommandHistory::add(*master.userConfigurationObject(), QStringLiteral("ExamSites"), QStringLiteral("https://test.example.com"));
 		grab(dialog, "11-exam");
 	});
+	inDialog(command(page, QStringLiteral("LabExam")), [&](QDialog* dialog) {
+		find<QLineEdit>(dialog, "commandValue")->clear();
+		auto programs = find<QPlainTextEdit>(dialog, "examPrograms");
+		programs->clear();
+		click(dialog, "runCommand");
+		check(dialog->isVisible() && shown(dialog, "commandError"), "экзамен без сайта и программ не начинается");
+		pickProgram(dialog, pc);
+		check(programs->toPlainText() == QStringLiteral("C:\\Program Files\\Steam\\steam.exe"), "программа добавлена в экзамен");
+		grab(dialog, "11-exam-programs");
+	});
+	inDialog(command(page, QStringLiteral("StartApp")), [&](QDialog* dialog) {
+		auto value = find<QPlainTextEdit>(dialog, "commandValue");
+		value->clear();
+		pickProgram(dialog, pc);
+		check(value->toPlainText() == QStringLiteral("\"C:\\Program Files\\Steam\\steam.exe\""),
+			  "«Запустить приложение»: путь из списка в кавычках");
+		grab(dialog, "dialog-app-programs");
+	});
+	checkBlockDialog(page, pc, grab);
 
 	connectPc(pc, false);
 	view->clearSelection();
@@ -1336,6 +1422,7 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 							   feature.name() == QStringLiteral("Screenshot") || feature.name() == QStringLiteral("MonitoringMode") ||
 							   feature.name() == QStringLiteral("RemoteSettings") ||
 							   feature.name() == QStringLiteral("RoomCleanup") ||
+							   feature.name() == QStringLiteral("LabBlock") ||
 							   feature.name() == QStringLiteral("LabUpdate") ||
 							   feature.name() == QStringLiteral("LabConsole");
 		const auto found = command(page, feature.name()) != nullptr;
@@ -1348,6 +1435,7 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 	check(missing.isEmpty(), "каждая функция ровно в одном месте, команды правой панели не дублируются");
 	check(visible("controlPanel"), "у «Панели управления» своя кнопка");
 	check(visible("roomCleanup"), "у «Навести порядок» своя кнопка");
+	check(visible("lessonBlock"), "у «Блокировки» своя кнопка");
 
 	auto powerDown = command(page, QStringLiteral("PowerDown"));
 	check(powerDown && powerDown->menu() && powerDown->menu()->actions().size() > 1, "варианты выключения сохранены");
@@ -1700,7 +1788,7 @@ static int checkStyle(VeyonMaster& master, MainWindow* window, const QString& sh
 		check(dialog->focusWidget() == field, "фокус сразу в поле, а не на кнопке действия");
 		QKeyEvent tab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
 		QStringList order;
-		for (int i = 0; i < 6 && dialog->focusWidget(); ++i)
+		for (int i = 0; i < 10 && dialog->focusWidget(); ++i)
 		{
 			QApplication::sendEvent(dialog->focusWidget(), &tab);
 			order.append(dialog->focusWidget()->objectName());
@@ -1708,7 +1796,7 @@ static int checkStyle(VeyonMaster& master, MainWindow* window, const QString& sh
 		check(order.indexOf(QStringLiteral("cancelCommand")) >= 0 &&
 			  order.indexOf(QStringLiteral("runCommand")) == order.indexOf(QStringLiteral("cancelCommand")) + 1 &&
 			  order.value(order.indexOf(QStringLiteral("runCommand")) + 1) == QStringLiteral("commandValue"),
-			  "Tab: поле, список, «Отмена», действие и снова поле");
+			  "Tab: поле, программы, список, «Отмена», действие и снова поле");
 	});
 	for (int i = 1; i <= 5; ++i)
 	{
@@ -2084,6 +2172,75 @@ static int showLive(VeyonMaster& master, MainWindow* window, const QString& work
 		}
 		return false;
 	};
+	// список программ и блокировка по сети: служба этого ПК; закрывается только «Таблица символов»
+	if (qEnvironmentVariableIsSet("VEYON_TEST_BLOCK"))
+	{
+		QObject* lab = nullptr;
+		for (auto object : VeyonCore::pluginManager().pluginObjects())
+		{
+			if (object->inherits("LabPlugin"))
+			{
+				lab = object;
+			}
+		}
+		check(lab != nullptr, "lab.dll загружен");
+		if (lab == nullptr)
+		{
+			return 1;
+		}
+		QWidget receiver;
+		ProgramPicker picker({computer}, &receiver);
+		auto list = picker.findChild<QListWidget*>(QStringLiteral("programList"));
+		QElapsedTimer limit;
+		limit.start();
+		while (list->count() == 0 && limit.elapsed() < 30000)
+		{
+			wait(300);
+		}
+		std::printf("      программ пришло по сети: %d\n", list->count());
+		check(list->count() > 3, "служба прислала список установленных программ");
+
+		const QSettings chrome(QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Google\\Chrome\\URLBlocklist"),
+							   QSettings::NativeFormat);
+		const auto value = [&chrome]() {
+			QSettings fresh(chrome.fileName(), QSettings::NativeFormat);
+			return fresh.value(QStringLiteral("1001")).toString();
+		};
+		check(value().isEmpty(), "до проверки блокировки нет");
+		QProcess victim;
+		victim.start(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/charmap.exe"), QStringList{});
+		check(victim.waitForStarted(), "запущена «Таблица символов»");
+		const ComputerControlInterfaceList computers{computer};
+		QMetaObject::invokeMethod(lab, "blockLesson", Q_ARG(ComputerControlInterfaceList, computers),
+								  Q_ARG(QStringList, QStringList{QStringLiteral("blocktest.example.com")}),
+								  Q_ARG(QStringList, QStringList{QStringLiteral("charmap.exe")}), Q_ARG(int, 5),
+								  Q_ARG(bool, false));
+		limit.restart();
+		while ((value().isEmpty() || victim.state() != QProcess::NotRunning) && limit.elapsed() < 15000)
+		{
+			wait(300);
+		}
+		check(value() == QStringLiteral("blocktest.example.com"), "служба записала запрет сайта");
+		check(victim.state() == QProcess::NotRunning, "служба закрыла запрещённую программу");
+		victim.start(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/charmap.exe"), QStringList{});
+		victim.waitForStarted();
+		check(victim.waitForFinished(8000), "запущенная заново тоже закрывается");
+
+		QMetaObject::invokeMethod(lab, "unblockLesson", Q_ARG(ComputerControlInterfaceList, computers));
+		limit.restart();
+		while (value().isEmpty() == false && limit.elapsed() < 15000)
+		{
+			wait(300);
+		}
+		check(value().isEmpty(), "после снятия запрета сайта нет");
+		victim.start(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/charmap.exe"), QStringList{});
+		victim.waitForStarted();
+		check(victim.waitForFinished(5000) == false, "после снятия программа снова работает");
+		victim.kill();
+		victim.waitForFinished(5000);
+		return failures == 0 ? 0 : 1;
+	}
+
 	// смена пароля по сети: только временной учётной записи, которую создаёт и удаляет сама проверка
 	const auto password = qEnvironmentVariable("VEYON_TEST_PASSWORD");
 	if (password.isEmpty() == false)

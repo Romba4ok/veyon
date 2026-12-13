@@ -13,6 +13,7 @@
 
 
 static HHOOK keyboardHook = nullptr;
+static bool keyboardPrograms = false;
 
 
 static LRESULT CALLBACK examKeyboardProc(int code, WPARAM wParam, LPARAM lParam)
@@ -22,7 +23,8 @@ static LRESULT CALLBACK examKeyboardProc(int code, WPARAM wParam, LPARAM lParam)
 		const auto* event = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
 		// программный ввод пропускаем, чтобы работало удалённое управление преподавателя
 		if ((event->flags & LLKHF_INJECTED) == 0 &&
-			ExamGuard::isBlockedKey(event->vkCode, GetAsyncKeyState(VK_CONTROL) < 0, event->flags & LLKHF_ALTDOWN))
+			ExamGuard::isBlockedKey(event->vkCode, GetAsyncKeyState(VK_CONTROL) < 0, event->flags & LLKHF_ALTDOWN,
+								 keyboardPrograms))
 		{
 			return 1;
 		}
@@ -50,9 +52,37 @@ static QString processName(DWORD pid)
 }
 
 
+// pid — сам разрешённый процесс или его потомок
+static bool descends(const QHash<DWORD, DWORD>& parents, const QList<qint64>& roots, DWORD pid)
+{
+	for (int depth = 0; depth < 8 && pid != 0; ++depth)
+	{
+		if (roots.contains(qint64(pid)))
+		{
+			return true;
+		}
+		pid = parents.value(pid);
+	}
+	return false;
+}
+
+
+static QHash<DWORD, DWORD> processParents(HANDLE snapshot)
+{
+	PROCESSENTRY32W entry{};
+	entry.dwSize = sizeof(entry);
+	QHash<DWORD, DWORD> parents;
+	for (auto ok = Process32FirstW(snapshot, &entry); ok; ok = Process32NextW(snapshot, &entry))
+	{
+		parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+	}
+	return parents;
+}
+
+
 // Ctrl+Alt+Del перехватить нельзя, поэтому диспетчер задач закрываем сразу после запуска.
-// Так же закрываются все браузеры, кроме окна экзамена: examPid и его дочерние процессы не трогаются
-static void closeForbiddenProcesses(DWORD examPid)
+// Так же закрываются все браузеры, кроме окна экзамена и разрешённых программ с их дочерними процессами
+static void closeForbiddenProcesses(const QList<qint64>& roots, const QStringList& allowed)
 {
 	static const wchar_t* const forbidden[] = {
 		L"Taskmgr.exe", L"chrome.exe", L"msedge.exe", L"firefox.exe", L"opera.exe", L"brave.exe", L"vivaldi.exe",
@@ -64,29 +94,13 @@ static void closeForbiddenProcesses(DWORD examPid)
 		return;
 	}
 
+	const auto parents = processParents(snapshot);
 	PROCESSENTRY32W entry{};
 	entry.dwSize = sizeof(entry);
-	QHash<DWORD, DWORD> parents;
 	for (auto ok = Process32FirstW(snapshot, &entry); ok; ok = Process32NextW(snapshot, &entry))
 	{
-		parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
-	}
-
-	const auto isExam = [&parents, examPid](DWORD pid) {
-		for (int depth = 0; depth < 8 && pid != 0 && examPid != 0; ++depth)
-		{
-			if (pid == examPid)
-			{
-				return true;
-			}
-			pid = parents.value(pid);
-		}
-		return false;
-	};
-
-	for (auto ok = Process32FirstW(snapshot, &entry); ok; ok = Process32NextW(snapshot, &entry))
-	{
-		if (isExam(entry.th32ProcessID) == false &&
+		if (descends(parents, roots, entry.th32ProcessID) == false &&
+			allowed.contains(QString::fromWCharArray(entry.szExeFile).toLower()) == false &&
 			std::any_of(std::begin(forbidden), std::end(forbidden),
 						[&entry](const wchar_t* name) { return _wcsicmp(entry.szExeFile, name) == 0; }))
 		{
@@ -100,6 +114,106 @@ static void closeForbiddenProcesses(DWORD examPid)
 	}
 
 	CloseHandle(snapshot);
+}
+
+
+struct HostedSearch
+{
+	DWORD host;
+	DWORD pid;
+};
+
+
+static BOOL CALLBACK findHosted(HWND window, LPARAM param)
+{
+	auto* search = reinterpret_cast<HostedSearch*>(param);
+	DWORD pid = 0;
+	GetWindowThreadProcessId(window, &pid);
+	if (pid != search->host)
+	{
+		search->pid = pid;
+		return FALSE;
+	}
+	return TRUE;
+}
+
+
+// окно разрешённой программы, браузера экзамена или сообщения преподавателя
+static bool isAllowedWindow(HWND window, const QList<qint64>& roots, const QStringList& allowed)
+{
+	DWORD pid = 0;
+	GetWindowThreadProcessId(window, &pid);
+	auto name = processName(pid);
+	// окна приложений из Store (Калькулятор) держит общий процесс, сама программа — в дочернем окне
+	if (name == QStringLiteral("applicationframehost.exe"))
+	{
+		HostedSearch search{pid, 0};
+		EnumChildWindows(window, findHosted, reinterpret_cast<LPARAM>(&search));
+		if (search.pid != 0)
+		{
+			pid = search.pid;
+			name = processName(pid);
+		}
+	}
+	if (name == QStringLiteral("veyon-worker.exe") || allowed.contains(name))
+	{
+		return true;
+	}
+	const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (snapshot == INVALID_HANDLE_VALUE)
+	{
+		return false;
+	}
+	const auto result = descends(processParents(snapshot), roots, pid);
+	CloseHandle(snapshot);
+	return result;
+}
+
+
+static QString windowClass(HWND window)
+{
+	wchar_t name[64] = {};
+	GetClassNameW(window, name, 64);
+	return QString::fromWCharArray(name);
+}
+
+
+static void focusWindow(HWND window)
+{
+	DWORD pid = 0;
+	const auto foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+	// Windows не даёт фоновому процессу забрать фокус без присоединения к активному потоку
+	const auto attached = AttachThreadInput(GetCurrentThreadId(), foregroundThread, TRUE);
+	if (IsIconic(window))
+	{
+		ShowWindow(window, SW_RESTORE);
+	}
+	SetForegroundWindow(window);
+	if (attached)
+	{
+		AttachThreadInput(GetCurrentThreadId(), foregroundThread, FALSE);
+	}
+}
+
+
+struct AllowedSearch
+{
+	const QList<qint64>* roots;
+	const QStringList* allowed;
+	HWND window;
+};
+
+
+static BOOL CALLBACK findAllowedWindow(HWND window, LPARAM param)
+{
+	auto* search = reinterpret_cast<AllowedSearch*>(param);
+	if (IsWindowVisible(window) && GetWindow(window, GW_OWNER) == nullptr && GetWindowTextLengthW(window) > 0 &&
+		isAllowedWindow(window, *search->roots, *search->allowed))
+	{
+		search->window = window;
+		return FALSE;
+	}
+	return TRUE;
 }
 
 
@@ -156,8 +270,15 @@ bool ExamGuard::isAllowedUrl(const QUrl& url)
 
 
 
-bool ExamGuard::isBlockedKey(unsigned int vk, bool ctrl, bool alt)
+bool ExamGuard::isBlockedKey(unsigned int vk, bool ctrl, bool alt, bool programs)
 {
+	// в программах нужны их сочетания и Alt+Tab; закрыты только выходы в саму Windows
+	if (programs)
+	{
+		return vk == VK_LWIN || vk == VK_RWIN || vk == VK_APPS || (ctrl && vk == VK_ESCAPE) || (alt && vk == VK_ESCAPE) ||
+			(ctrl && alt && vk == VK_TAB);
+	}
+
 	const bool modifier = vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT ||
 						  vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL ||
 						  vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU;
@@ -280,14 +401,15 @@ void ExamGuard::clearPolicy()
 
 
 
-bool ExamGuard::start(const QUrl& url)
+bool ExamGuard::start(const QUrl& url, const QStringList& programs)
 {
-	if (isAllowedUrl(url) == false)
+	const auto site = url.isEmpty() == false;
+	if ((site && isAllowedUrl(url) == false) || (site == false && programs.isEmpty()))
 	{
 		return false;
 	}
 
-	if (m_timer.isActive() && url == m_url)
+	if (m_timer.isActive() && url == m_url && programs == m_programs)
 	{
 		return true;
 	}
@@ -295,13 +417,28 @@ bool ExamGuard::start(const QUrl& url)
 	stop();
 
 	m_url = url;
+	m_programs = programs;
+	for (const auto& program : programs)
+	{
+		m_names.append(QDir::fromNativeSeparators(program).section(QLatin1Char('/'), -1).remove(QLatin1Char('"')).toLower());
+	}
+	// calc.exe только открывает Калькулятор, окно принадлежит другому процессу
+	if (m_names.contains(QStringLiteral("calc.exe")))
+	{
+		m_names.append(QStringLiteral("calculatorapp.exe"));
+	}
 	m_profile = QDir::temp().filePath(QStringLiteral("veyon-exam-") + QUuid::createUuid().toString(QUuid::WithoutBraces));
+	keyboardPrograms = programs.isEmpty() == false;
 	keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, examKeyboardProc, GetModuleHandleW(nullptr), 0);
 
-	launchBrowser();
+	launchPrograms();
+	if (site)
+	{
+		launchBrowser();
+	}
 	m_timer.start(300);
 
-	return keyboardHook != nullptr && m_browser.waitForStarted();
+	return keyboardHook != nullptr && (site ? m_browser.waitForStarted() : m_started.isEmpty() == false);
 }
 
 
@@ -309,6 +446,11 @@ bool ExamGuard::start(const QUrl& url)
 void ExamGuard::stop()
 {
 	m_timer.stop();
+	// программы ученика не закрываются: в них может быть несданная работа
+	m_programs.clear();
+	m_names.clear();
+	m_started.clear();
+	m_lastWindow = nullptr;
 
 	if (keyboardHook)
 	{
@@ -371,10 +513,14 @@ void ExamGuard::launchBrowser()
 	}
 
 	// отдельный профиль: без закладок и расширений ученика, и процесс не передаётся уже открытому браузеру
-	QStringList arguments{QStringLiteral("--kiosk"), m_url.toString(QUrl::FullyEncoded),
+	// с программами сайт — обычное окно без адресной строки: иначе к ним не переключиться
+	const auto kiosk = m_programs.isEmpty();
+	const auto address = m_url.toString(QUrl::FullyEncoded);
+	QStringList arguments{kiosk ? QStringLiteral("--kiosk") : QStringLiteral("--app=") + address,
+						  kiosk ? address : QStringLiteral("--start-maximized"),
 						  QStringLiteral("--no-first-run"), QStringLiteral("--no-default-browser-check"),
 						  QStringLiteral("--user-data-dir=") + QDir::toNativeSeparators(m_profile)};
-	if (chrome == false)
+	if (chrome == false && kiosk)
 	{
 		arguments.append({QStringLiteral("--edge-kiosk-type=fullscreen"), QStringLiteral("--kiosk-idle-timeout-minutes=0")});
 	}
@@ -383,13 +529,101 @@ void ExamGuard::launchBrowser()
 
 
 
+void ExamGuard::launchPrograms()
+{
+	m_launched.start();
+	for (const auto& program : std::as_const(m_programs))
+	{
+		auto path = QString(program).remove(QLatin1Char('"'));
+		if (QFile::exists(path) == false)
+		{
+			// имя без пути: где установлена программа, знает реестр Windows
+			const auto name = QDir::fromNativeSeparators(path).section(QLatin1Char('/'), -1);
+			const auto found = browserPath(name, QStringLiteral("/"));
+			path = found.isEmpty() ? name : found;
+		}
+		qint64 pid = 0;
+		if (QProcess::startDetached(path, {}, {}, &pid))
+		{
+			m_started.append(pid);
+		}
+	}
+}
+
+
+
+// экзамен в программах: между разрешёнными окнами переключаться можно, любое другое убирается
+void ExamGuard::enforcePrograms()
+{
+	auto roots = m_started;
+	if (m_browser.processId() > 0)
+	{
+		roots.append(m_browser.processId());
+	}
+
+	const auto foreground = GetForegroundWindow();
+	const auto name = windowClass(foreground);
+	// список Alt+Tab (Windows 10 и 11) не трогаем, иначе переключиться не получится
+	if (name == QStringLiteral("MultitaskingViewFrame") || name == QStringLiteral("XamlExplorerHostIslandWindow") ||
+		name == QStringLiteral("ForegroundStaging") || name == QStringLiteral("TaskSwitcherWnd"))
+	{
+		return;
+	}
+	// панель задач нужна, чтобы переключаться между разрешёнными окнами
+	if (name == QStringLiteral("Shell_TrayWnd") || name == QStringLiteral("Shell_SecondaryTrayWnd"))
+	{
+		return;
+	}
+	if (foreground && isAllowedWindow(foreground, roots, m_names))
+	{
+		m_lastWindow = foreground;
+		return;
+	}
+
+	auto target = static_cast<HWND>(m_lastWindow);
+	if (IsWindow(target) == FALSE || IsWindowVisible(target) == FALSE)
+	{
+		AllowedSearch search{&roots, &m_names, nullptr};
+		EnumWindows(findAllowedWindow, reinterpret_cast<LPARAM>(&search));
+		target = search.window;
+	}
+	if (target == nullptr)
+	{
+		// программу закрыли: открывается снова, но не чаще раза в 15 секунд
+		if (m_launched.elapsed() > 15000)
+		{
+			launchPrograms();
+		}
+		return;
+	}
+
+	// рабочий стол не сворачивается, остальное чужое — да
+	if (foreground && name != QStringLiteral("Progman") && name != QStringLiteral("WorkerW"))
+	{
+		ShowWindow(foreground, SW_MINIMIZE);
+	}
+	focusWindow(target);
+}
+
+
+
 void ExamGuard::enforce()
 {
-	closeForbiddenProcesses(DWORD(m_browser.processId()));
+	auto roots = m_started;
+	if (m_browser.processId() > 0)
+	{
+		roots.append(m_browser.processId());
+	}
+	closeForbiddenProcesses(roots, m_names);
 
-	if (m_browser.state() == QProcess::NotRunning)
+	if (m_url.isEmpty() == false && m_browser.state() == QProcess::NotRunning)
 	{
 		launchBrowser();
+		return;
+	}
+	if (m_programs.isEmpty() == false)
+	{
+		enforcePrograms();
 		return;
 	}
 

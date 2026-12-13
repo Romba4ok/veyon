@@ -10,6 +10,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
+#include "ProgramPicker.h"
 #include "ServiceDialog.h"
 
 
@@ -51,6 +52,16 @@ ServiceDialog::ServiceDialog(DesktopServiceObject::Type type, const Presets& pre
 		auto hint = new QLabel(QStringLiteral("Одно приложение на строку"));
 		hint->setProperty("kind", QStringLiteral("muted"));
 		body()->addWidget(hint);
+		auto picker = new ProgramPicker(computers);
+		picker->picked = [this](const QString&, const QString& path) {
+			// в кавычках: путь с пробелами иначе разорвётся на программу и ключи
+			const auto line = QLatin1Char('"') + path + QLatin1Char('"');
+			if (value().split(QLatin1Char('\n')).contains(line, Qt::CaseInsensitive) == false)
+			{
+				m_apps->appendPlainText(line);
+			}
+		};
+		body()->addWidget(picker);
 	}
 	m_error = addError(body(), "commandError");
 	markField(m_error, m_address ? static_cast<QWidget*>(m_address) : m_apps);

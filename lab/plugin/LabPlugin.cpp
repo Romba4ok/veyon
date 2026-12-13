@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QNetworkInterface>
 #include <QProcess>
 #include <QPushButton>
@@ -22,10 +23,13 @@
 #include "VeyonConfiguration.h"
 #include "Filesystem.h"
 #include "ComputerControlInterface.h"
+#include "BlockDialog.h"
 #include "CommandDialog.h"
 #include "ExamGuard.h"
 #include "FeatureWorkerManager.h"
 #include "LabPlugin.h"
+#include "LessonBlock.h"
+#include "ProgramPicker.h"
 #include "ManagementAccess.h"
 #include "PlatformPluginInterface.h"
 #include "Recorder.h"
@@ -77,13 +81,20 @@ LabPlugin::LabPlugin(QObject* parent) :
 								QStringLiteral("Командная строка"),
 								QStringLiteral("Выполнять команды на выбранных компьютерах"),
 								QStringLiteral(":/distribute-files.png"))),
-	m_features({m_examFeature, m_recordFeature, m_updateFeature, m_installFeature, m_consoleFeature})
+	m_blockFeature(labFeature(QStringLiteral("LabBlock"), "8c2c7a4e-33a4-4a8f-9b53-0a2f4a8f6c06",
+							  QStringLiteral("Блокировка"),
+							  QStringLiteral("Закрыть на уроке выбранные сайты и программы"),
+							  QStringLiteral(":/file-finished.png"), Feature::Flag::AllComponents)),
+	m_features({m_examFeature, m_recordFeature, m_updateFeature, m_installFeature, m_consoleFeature, m_blockFeature})
 {
 	// после перезагрузки посреди экзамена политика не должна остаться; преподаватель повторит команду сам
 	if (VeyonCore::component() == VeyonCore::Component::Server)
 	{
 		ExamGuard::clearPolicy();
 		ManagementAccess::expire();
+		// блокировка урока переживает перезагрузку; снимается по сроку или кнопкой
+		m_block = new LessonBlock(QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE"), this);
+		m_block->restore();
 		auto expiry = new QTimer(this);
 		connect(expiry, &QTimer::timeout, this, []() { ManagementAccess::expire(); });
 		expiry->start(60 * 60 * 1000);
@@ -114,6 +125,10 @@ bool LabPlugin::startFeature(VeyonMasterInterface& master, const Feature& featur
 	if (feature.uid() == m_examFeature.uid())
 	{
 		startExam(master, computers);
+	}
+	else if (feature.uid() == m_blockFeature.uid())
+	{
+		showBlock(master, computers);
 	}
 	else if (feature.uid() == m_recordFeature.uid())
 	{
@@ -176,13 +191,44 @@ void LabPlugin::startExam(VeyonMasterInterface& master, const ComputerControlInt
 	label->setProperty("kind", QStringLiteral("subheading"));
 	auto address = new QLineEdit(m_examUrl);
 	address->setObjectName(QStringLiteral("commandValue"));
-	address->setPlaceholderText(QStringLiteral("https://example.com"));
+	address->setPlaceholderText(QStringLiteral("https://example.com — можно оставить пустым"));
 	label->setBuddy(address);
 	dialog.body()->addWidget(label);
 	dialog.body()->addWidget(address);
+	auto programsLabel = new QLabel(QStringLiteral("Программы, в которых сдаётся экзамен"));
+	programsLabel->setProperty("kind", QStringLiteral("subheading"));
+	auto programs = new QPlainTextEdit(settings.value(QStringLiteral("ExamPrograms")).toString());
+	programs->setObjectName(QStringLiteral("examPrograms"));
+	programs->setPlaceholderText(QStringLiteral("Не обязательно. Выберите из списка ниже"));
+	programs->setTabChangesFocus(true);
+	programs->setFixedHeight(52);
+	programsLabel->setBuddy(programs);
+	dialog.body()->addWidget(programsLabel);
+	dialog.body()->addWidget(programs);
+	const auto programLines = [programs]() {
+		QStringList result;
+		const auto all = programs->toPlainText().split(QLatin1Char('\n'));
+		for (const auto& line : all)
+		{
+			if (line.trimmed().isEmpty() == false)
+			{
+				result.append(line.trimmed());
+			}
+		}
+		return result;
+	};
+	auto picker = new ProgramPicker(computers);
+	picker->picked = [programs, programLines](const QString&, const QString& path) {
+		if (programLines().contains(path, Qt::CaseInsensitive) == false)
+		{
+			programs->appendPlainText(path);
+		}
+	};
+	dialog.body()->addWidget(picker);
 	auto error = dialog.addError(dialog.body(), "commandError");
 	CommandDialog::markField(error, address);
 	connect(address, &QLineEdit::textChanged, error, &QWidget::hide);
+	connect(programs, &QPlainTextEdit::textChanged, error, &QWidget::hide);
 	auto hint = new QLabel(computers.size() == 1 ? QStringLiteral("На этом ПК откроется режим экзамена и начнётся запись экрана.")
 												 : QStringLiteral("На этих ПК откроется режим экзамена и начнётся запись экранов."));
 	hint->setProperty("kind", QStringLiteral("muted"));
@@ -195,20 +241,34 @@ void LabPlugin::startExam(VeyonMasterInterface& master, const ComputerControlInt
 	}));
 
 	QUrl url;
-	dialog.validate = [&url, address, error]() {
-		url = QUrl::fromUserInput(address->text().trimmed());
-		const auto allowed = ExamGuard::isAllowedUrl(url);
-		CommandDialog::showError(error, allowed ? QString() : QStringLiteral("Нужен адрес сайта, например https://example.com"));
-		return allowed;
+	dialog.validate = [&url, address, error, programLines]() {
+		const auto text = address->text().trimmed();
+		url = text.isEmpty() ? QUrl() : QUrl::fromUserInput(text);
+		QString problem;
+		if (text.isEmpty() == false && ExamGuard::isAllowedUrl(url) == false)
+		{
+			problem = QStringLiteral("Нужен адрес сайта, например https://example.com");
+		}
+		else if (text.isEmpty() && programLines().isEmpty())
+		{
+			problem = QStringLiteral("Укажите сайт или программу");
+		}
+		CommandDialog::showError(error, problem);
+		return problem.isEmpty();
 	};
 	if (dialog.exec() != QDialog::Accepted)
 	{
 		return;
 	}
-	CommandHistory::add(*master.userConfigurationObject(), historyKey, url.toString());
+	if (url.isEmpty() == false)
+	{
+		CommandHistory::add(*master.userConfigurationObject(), historyKey, url.toString());
+	}
 
 	m_examUrl = url.toString();
+	m_examPrograms = programLines();
 	settings.setValue(QStringLiteral("ExamUrl"), m_examUrl);
+	settings.setValue(QStringLiteral("ExamPrograms"), programs->toPlainText());
 	m_examComputers = computers;
 
 	auto status = statusWindow(master, MapTheme::Icon::Shield, QStringLiteral("Идёт экзамен"),
@@ -225,7 +285,14 @@ void LabPlugin::startExam(VeyonMasterInterface& master, const ComputerControlInt
 	clockRow->addWidget(recording, 0, Qt::AlignVCenter);
 	clockRow->addStretch();
 	status->body()->addLayout(clockRow);
-	auto site = new QLabel(m_examUrl);
+	QStringList names;
+	for (const auto& program : std::as_const(m_examPrograms))
+	{
+		names.append(QDir::fromNativeSeparators(program).section(QLatin1Char('/'), -1));
+	}
+	auto site = new QLabel(names.isEmpty() ? m_examUrl
+										   : (m_examUrl.isEmpty() ? QString() : m_examUrl + QLatin1Char('\n')) +
+												 QStringLiteral("Программы: ") + names.join(QStringLiteral(", ")));
 	site->setTextFormat(Qt::PlainText);
 	site->setWordWrap(true);
 	status->body()->addWidget(site);
@@ -298,7 +365,9 @@ void LabPlugin::startExam(VeyonMasterInterface& master, const ComputerControlInt
 	connect(status->actionButton(), &QPushButton::clicked, this, [this]() { stopExam(); });
 
 	const auto send = [this]() {
-		sendFeatureMessage(FeatureMessage{m_examFeature.uid(), FeatureCommand::StartExam}.addArgument(Argument::Url, m_examUrl),
+		sendFeatureMessage(FeatureMessage{m_examFeature.uid(), FeatureCommand::StartExam}
+							   .addArgument(Argument::Url, m_examUrl)
+							   .addArgument(Argument::Programs, m_examPrograms),
 						   m_examComputers);
 	};
 	// повтор возвращает режим на ПК, который перезагрузили или где завершили процесс
@@ -328,6 +397,73 @@ void LabPlugin::stopExam()
 	m_examDialog->deleteLater();
 	m_examDialog = nullptr;
 	stopRecording();
+}
+
+
+
+void LabPlugin::showBlock(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers)
+{
+	if (computers.isEmpty())
+	{
+		QMessageBox::information(master.mainWindow(), m_blockFeature.displayName(), QStringLiteral("Нет компьютеров."));
+		return;
+	}
+	delete m_blockDialog;
+	m_blockDialog = new BlockDialog(master, computers);
+	m_blockDialog->setAttribute(Qt::WA_DeleteOnClose);
+	m_blockDialog->block = [this, computers](const QStringList& sites, const QStringList& programs, int minutes, bool close) {
+		blockLesson(computers, sites, programs, minutes, close);
+	};
+	m_blockDialog->unblock = [this, computers]() { unblockLesson(computers); };
+	m_blockDialog->show();
+}
+
+
+
+void LabPlugin::blockLesson(const ComputerControlInterfaceList& computers, const QStringList& sites,
+							const QStringList& programs, int minutes, bool closeBrowsers)
+{
+	sendFeatureMessage(FeatureMessage{m_blockFeature.uid(), FeatureCommand::Block}
+						   .addArgument(Argument::Sites, sites)
+						   .addArgument(Argument::Programs, programs)
+						   .addArgument(Argument::Minutes, minutes)
+						   .addArgument(Argument::CloseBrowsers, closeBrowsers),
+					   computers);
+}
+
+
+
+void LabPlugin::unblockLesson(const ComputerControlInterfaceList& computers)
+{
+	sendFeatureMessage(FeatureMessage{m_blockFeature.uid(), FeatureCommand::Unblock}, computers);
+}
+
+
+
+void LabPlugin::listPrograms(const ComputerControlInterfaceList& computers)
+{
+	sendFeatureMessage(FeatureMessage{m_blockFeature.uid(), FeatureCommand::ListPrograms}, computers);
+}
+
+
+
+bool LabPlugin::handleFeatureMessage(ComputerControlInterface::Pointer computerControlInterface,
+									 const FeatureMessage& message)
+{
+	if (message.featureUid() != m_blockFeature.uid())
+	{
+		return false;
+	}
+	const auto host = computerControlInterface->computer().hostName();
+	if (message.command<FeatureCommand>() == FeatureCommand::Programs)
+	{
+		Q_EMIT programsListed(host, message.argument(Argument::Programs).toStringList());
+	}
+	else if (message.command<FeatureCommand>() == FeatureCommand::BlockStatus && m_blockDialog)
+	{
+		m_blockDialog->answered(host, message.argument(Argument::Blocked).toBool());
+	}
+	return true;
 }
 
 
@@ -366,6 +502,37 @@ bool LabPlugin::handleFeatureMessage(VeyonServerInterface& server, const Message
 		return true;
 	}
 
+	if (message.featureUid() == m_blockFeature.uid())
+	{
+		const auto command = message.command<FeatureCommand>();
+		if (command == FeatureCommand::ListPrograms)
+		{
+			server.sendFeatureMessageReply(messageContext, FeatureMessage{m_blockFeature.uid(), FeatureCommand::Programs}
+															   .addArgument(Argument::Programs, installedPrograms()));
+		}
+		else if (m_block && (command == FeatureCommand::Block || command == FeatureCommand::Unblock))
+		{
+			if (command == FeatureCommand::Block)
+			{
+				m_block->apply(message.argument(Argument::Sites).toStringList(),
+							   message.argument(Argument::Programs).toStringList(),
+							   message.argument(Argument::Minutes).toInt());
+				if (message.argument(Argument::CloseBrowsers).toBool())
+				{
+					LessonBlock::closeBrowsers();
+				}
+			}
+			else
+			{
+				m_block->clear();
+			}
+			server.sendFeatureMessageReply(messageContext,
+										   FeatureMessage{m_blockFeature.uid(), FeatureCommand::BlockStatus}
+											   .addArgument(Argument::Blocked, command == FeatureCommand::Block));
+		}
+		return true;
+	}
+
 	if (message.featureUid() != m_examFeature.uid())
 	{
 		return false;
@@ -376,17 +543,24 @@ bool LabPlugin::handleFeatureMessage(VeyonServerInterface& server, const Message
 	if (message.command<FeatureCommand>() == FeatureCommand::StopExam)
 	{
 		ExamGuard::clearPolicy();
+		// экзамен убрал и список запрещённых сайтов урока — вернуть его
+		m_block->restore();
 		delete m_policyTimeout;
 		m_policyTimeout = nullptr;
 	}
 	else if (const QUrl url(message.argument(Argument::Url).toString()); ExamGuard::isAllowedUrl(url))
 	{
 		ExamGuard::applyPolicy(url);
+		// applyPolicy начинает с чистого списка: запрещённые на уроке сайты добавляются снова
+		m_block->restore();
 		if (m_policyTimeout == nullptr)
 		{
 			m_policyTimeout = new QTimer(this);
 			m_policyTimeout->setSingleShot(true);
-			connect(m_policyTimeout, &QTimer::timeout, this, []() { ExamGuard::clearPolicy(); });
+			connect(m_policyTimeout, &QTimer::timeout, this, [this]() {
+				ExamGuard::clearPolicy();
+				m_block->restore();
+			});
 		}
 		m_policyTimeout->start(ExamTimeoutMs);
 	}
@@ -431,7 +605,8 @@ bool LabPlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const Feature
 		connect(m_examTimeout, &QTimer::timeout, this, quit, Qt::QueuedConnection);
 	}
 
-	if (m_guard->start(QUrl(message.argument(Argument::Url).toString())) == false)
+	if (m_guard->start(QUrl(message.argument(Argument::Url).toString()),
+					   message.argument(Argument::Programs).toStringList()) == false)
 	{
 		// без браузера режима нет: обработчик завершается, и преподаватель видит этот ПК среди не открывших
 		vCritical() << "failed to start exam mode";

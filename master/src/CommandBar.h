@@ -72,6 +72,7 @@ private:
 	QLabel* m_counter;
 	FlowRow* m_commands;
 	QList<QPushButton*> m_groups;
+	QPushButton* m_block = nullptr;
 	QPushButton* m_cleanup = nullptr;
 	QPushButton* m_panel;
 	ComputerControlInterface::Pointer m_single;

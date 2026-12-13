@@ -6,7 +6,9 @@
 #include "Feature.h"
 #include "FeatureProviderInterface.h"
 
+class BlockDialog;
 class ExamGuard;
+class LessonBlock;
 class QDialog;
 class Recorder;
 
@@ -64,27 +66,50 @@ public:
 
 	using FeatureProviderInterface::handleFeatureMessage;
 
+	bool handleFeatureMessage(ComputerControlInterface::Pointer computerControlInterface,
+							  const FeatureMessage& message) override;
 	bool handleFeatureMessage(VeyonServerInterface& server, const MessageContext& messageContext,
 							  const FeatureMessage& message) override;
 
 	bool handleFeatureMessage(VeyonWorkerInterface& worker, const FeatureMessage& message) override;
+
+	// список программ компьютеров для окон выбора (их зовёт ProgramPicker из любого плагина)
+	Q_INVOKABLE void listPrograms(const ComputerControlInterfaceList& computers);
+	// то же, что кнопки окна «Блокировка»; по сети их зовёт проверка mapcheck live
+	Q_INVOKABLE void blockLesson(const ComputerControlInterfaceList& computers, const QStringList& sites,
+								 const QStringList& programs, int minutes, bool closeBrowsers);
+	Q_INVOKABLE void unblockLesson(const ComputerControlInterfaceList& computers);
+
+Q_SIGNALS:
+	void programsListed(const QString& host, const QStringList& programs);
 
 private:
 	enum class FeatureCommand {
 		StartExam,
 		StopExam,
 		AllowManagement,
+		ListPrograms,
+		Programs,
+		Block,
+		Unblock,
+		BlockStatus,
 	};
 
 	enum class Argument {
 		Url,
 		Addresses,
+		Programs,
+		Sites,
+		Minutes,
+		CloseBrowsers,
+		Blocked,
 	};
 
 	// просит ученические ПК открыть WinRM для этого компьютера и после паузы запускает next
 	void allowManagement(const ComputerControlInterfaceList& computers, const std::function<void()>& next);
 	void startExam(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers);
 	void stopExam();
+	void showBlock(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers);
 	void startRecording(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers);
 	void stopRecording();
 	void install(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers, bool updateVeyon);
@@ -95,6 +120,7 @@ private:
 	const Feature m_updateFeature;
 	const Feature m_installFeature;
 	const Feature m_consoleFeature;
+	const Feature m_blockFeature;
 	const FeatureList m_features;
 
 	Recorder* m_recorder = nullptr;
@@ -104,6 +130,9 @@ private:
 	ComputerControlInterfaceList m_examComputers;
 	QPointer<QDialog> m_examDialog;
 	QString m_examUrl;
+	QStringList m_examPrograms;
+	QPointer<BlockDialog> m_blockDialog;
+	LessonBlock* m_block = nullptr;
 
 	// на ученическом ПК
 	ExamGuard* m_guard = nullptr;

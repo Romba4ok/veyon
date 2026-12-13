@@ -12,6 +12,8 @@ build_veyon_plugin(desktopservices
 	# общий вид окон команд
 	${CMAKE_SOURCE_DIR}/master/src/CommandDialog.cpp
 	${CMAKE_SOURCE_DIR}/master/src/CommandDialog.h
+	${CMAKE_SOURCE_DIR}/master/src/ProgramPicker.cpp
+	${CMAKE_SOURCE_DIR}/master/src/ProgramPicker.h
 	${CMAKE_SOURCE_DIR}/master/src/MapTheme.cpp
 	DesktopServiceObject.h
 	DesktopServicesConfiguration.h
