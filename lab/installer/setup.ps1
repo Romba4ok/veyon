@@ -79,6 +79,29 @@ function Import-TeacherKey([string]$veyon, [string]$payload) {
 	Note "ключ преподавателя добавлен: $($keys.BaseName -join ', ')"
 }
 
+# Копию закрытого ключа кладут рядом с рабочим файлом, и тогда её читает любой пользователь ПК, а с ней можно
+# управлять всеми компьютерами. Такие файлы оставляем только администраторам и системе. Рабочий файл «key» там, где
+# есть Master, не трогаем: его права настраивают под преподавателя.
+function Protect-PrivateKey([bool]$withMaster, [string]$folder = "$env:ProgramData\Veyon\keys\private") {
+	$admins = 'S-1-5-32-544', 'S-1-5-18'
+	foreach ($file in Get-ChildItem -LiteralPath $folder -Recurse -File -ErrorAction SilentlyContinue) {
+		$open = (Get-Acl -LiteralPath $file.FullName).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+			Where-Object { "$($_.AccessControlType)" -eq 'Allow' -and $_.IdentityReference.Value -notin $admins }
+		if (-not $open) { continue }
+		if ($withMaster -and $file.Name -eq 'key') { Note "внимание: закрытый ключ читают не только администраторы: $($file.FullName)"; continue }
+		$acl = New-Object Security.AccessControl.FileSecurity
+		$acl.SetAccessRuleProtection($true, $false)
+		foreach ($sid in $admins) {
+			$acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
+				(New-Object Security.Principal.SecurityIdentifier $sid), 'FullControl', 'Allow')))
+		}
+		# владелец может вернуть себе доступ, поэтому владельцем становятся администраторы
+		$acl.SetOwner((New-Object Security.Principal.SecurityIdentifier $admins[0]))
+		Set-Acl -LiteralPath $file.FullName -AclObject $acl
+		Note "закрытый ключ оставлен только администраторам: $($file.FullName)"
+	}
+}
+
 # Ключ преподавателя обычно читают только администраторы, и тогда Master, открытый с ярлыка без повышения, пишет
 # «Невозможно выполнить аутентификацию». Ставим ярлыкам «Запуск от имени администратора». Права на ключ не меняем;
 # где его читает и группа преподавателей, ярлыки не трогаем: лишний запрос пароля им не нужен.
@@ -171,6 +194,7 @@ try {
 		Start-Service VeyonService
 	}
 	# не получилось — Veyon всё равно установлен
+	try { Protect-PrivateKey $withMaster } catch { Note "права на закрытый ключ: $($_.Exception.Message)" }
 	if ($withMaster) { try { Set-MasterElevation } catch { Note "ярлыки Master: $($_.Exception.Message)" } }
 	try { Enable-WakeOnLan } catch { Note "Wake-on-LAN: $($_.Exception.Message)" }
 	$server = foreach ($i in 1..30) {
