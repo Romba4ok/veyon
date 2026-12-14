@@ -94,8 +94,6 @@ bool RemoteAccessFeaturePlugin::controlFeature(Feature::Uid featureUid, Operatio
 bool RemoteAccessFeaturePlugin::startFeature(VeyonMasterInterface& master, const Feature& feature,
 											 const ComputerControlInterfaceList& computerControlInterfaces)
 {
-	Q_UNUSED(computerControlInterfaces)
-
 	if (hasFeature(feature.uid()) == false)
 	{
 		return false;
@@ -104,7 +102,10 @@ bool RemoteAccessFeaturePlugin::startFeature(VeyonMasterInterface& master, const
 	const auto viewOnly = feature.uid() == m_remoteViewFeature.uid() ||
 		remoteControlEnabled() == false;
 
-	const auto selectedComputerControlInterfaces = master.selectedComputerControlInterfaces();
+	// передан один ПК (например, образец установки) — окно именно его, а не всех выделенных
+	const auto selectedComputerControlInterfaces = computerControlInterfaces.size() == 1
+													   ? computerControlInterfaces
+													   : master.selectedComputerControlInterfaces();
 
 	if (selectedComputerControlInterfaces.count() > 0)
 	{

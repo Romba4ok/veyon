@@ -65,10 +65,19 @@ function Invoke-Sample([string]$computer, [string]$answersCopy) {
 	try {
 		# своя новая папка: пользователь ПК не сможет подменить файл перед запуском от админа
 		$dir = Invoke-Command -Session $session { (New-Item -ItemType Directory -Path "$env:ProgramFiles\lab-install-$([guid]::NewGuid())").FullName }
+		Report $computer 'run' 'Копирую установщик на ПК-образец…'
 		Copy-Item -LiteralPath $file.FullName -Destination $dir -ToSession $session
-		Invoke-Command -Session $session -ArgumentList $dir, $file.Name {
-			param($dir, $name)
+		Report $computer 'run' 'Открываю окно установщика…'
+		Invoke-Command -Session $session -ArgumentList $dir, $file.Name, "$($file.VersionInfo.ProductName)".Trim() {
+			param($dir, $name, $product)
 			$ErrorActionPreference = 'Stop'
+			# та же программа уже стоит: пометка «только чтение» (Packet Tracer ставит её на свои примеры)
+			# остановила бы установку поверх вопросом про каждый такой файл
+			if ($product) {
+				Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+					Where-Object { $_.DisplayName -eq $product -and $_.InstallLocation -like "$env:ProgramFiles*\?*" -and (Test-Path -LiteralPath $_.InstallLocation) } |
+					ForEach-Object { Get-ChildItem -LiteralPath $_.InstallLocation -Recurse -File | Where-Object IsReadOnly | ForEach-Object { $_.IsReadOnly = $false } }
+			}
 			$user = (Get-CimInstance Win32_ComputerSystem).UserName
 			if (-not $user) { throw 'на ПК-образце никто не вошёл в Windows: войдите там или выберите другой' }
 			$quote = { param($text) $text -replace "'", "''" }
