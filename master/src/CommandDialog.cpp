@@ -507,7 +507,13 @@ QWidget* CommandDialog::createRecent(const QString& heading, const QString& key,
 		for (const auto& value : values)
 		{
 			const auto lines = value.split(QLatin1Char('\n'));
-			list->addEntry(icon, lines.first(),
+			// путь программы в кавычках — по имени файла: целиком он не помещается и виден в подсказке
+			auto title = lines.first();
+			if (title.startsWith(QLatin1Char('"')) && title.endsWith(QStringLiteral(".exe\""), Qt::CaseInsensitive))
+			{
+				title = title.mid(1, title.size() - 2).section(QLatin1Char('\\'), -1);
+			}
+			list->addEntry(icon, title,
 						   lines.size() > 1 ? QStringLiteral("и ещё строк: %1").arg(lines.size() - 1) : QString(), value);
 		}
 		clear->setEnabled(values.isEmpty() == false);

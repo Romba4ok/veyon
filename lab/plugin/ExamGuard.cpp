@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <algorithm>
+#include <atomic>
+#include <future>
+#include <thread>
 
 #include <QDir>
 #include <QFile>
@@ -7,13 +10,18 @@
 #include <QUuid>
 
 #include <windows.h>
+#include <shobjidl.h>
 #include <tlhelp32.h>
 
 #include "ExamGuard.h"
+#include "PolicyRefresh.h"
 
 
-static HHOOK keyboardHook = nullptr;
-static bool keyboardPrograms = false;
+// перехватчик читает их из своего потока
+static std::atomic<bool> keyboardPrograms{false};
+static std::atomic<DWORD> examBrowser{0};
+static std::thread keyboardThread;
+static DWORD keyboardThreadId = 0;
 
 
 static LRESULT CALLBACK examKeyboardProc(int code, WPARAM wParam, LPARAM lParam)
@@ -21,16 +29,87 @@ static LRESULT CALLBACK examKeyboardProc(int code, WPARAM wParam, LPARAM lParam)
 	if (code == HC_ACTION && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN))
 	{
 		const auto* event = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
+		DWORD foreground = 0;
+		GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
 		// программный ввод пропускаем, чтобы работало удалённое управление преподавателя
 		if ((event->flags & LLKHF_INJECTED) == 0 &&
 			ExamGuard::isBlockedKey(event->vkCode, GetAsyncKeyState(VK_CONTROL) < 0, event->flags & LLKHF_ALTDOWN,
-								 keyboardPrograms))
+								 keyboardPrograms, foreground == examBrowser))
 		{
 			return 1;
 		}
 	}
 
 	return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+
+
+// Перехватчику нужен свой поток: если он хоть раз ответит с задержкой (главный поток занят запуском
+// программ), Windows молча его снимет, и все сочетания снова заработают
+static bool installKeyboardHook()
+{
+	std::promise<bool> installed;
+	auto result = installed.get_future();
+	keyboardThread = std::thread([&installed]() {
+		MSG message{};
+		PeekMessageW(&message, nullptr, WM_USER, WM_USER, PM_NOREMOVE);	// очередь до того, как в неё напишут
+		keyboardThreadId = GetCurrentThreadId();
+		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+		const auto hook = SetWindowsHookExW(WH_KEYBOARD_LL, examKeyboardProc, GetModuleHandleW(nullptr), 0);
+		installed.set_value(hook != nullptr);
+		while (hook && GetMessageW(&message, nullptr, 0, 0) > 0)
+		{
+		}
+		if (hook)
+		{
+			UnhookWindowsHookEx(hook);
+		}
+	});
+	return result.get();
+}
+
+
+static void removeKeyboardHook()
+{
+	if (keyboardThread.joinable())
+	{
+		PostThreadMessageW(keyboardThreadId, WM_QUIT, 0, 0);
+		keyboardThread.join();
+	}
+}
+
+
+// Shift пять раз (а также долгий Shift и NumLock) открывает окна со ссылкой в «Параметры».
+// Меняется только память сеанса: после выхода из системы настройки вернутся сами
+static void accessibilityHotkeys(bool enabled)
+{
+	static STICKYKEYS sticky{sizeof(STICKYKEYS), 0};
+	static TOGGLEKEYS toggle{sizeof(TOGGLEKEYS), 0};
+	static FILTERKEYS filter{sizeof(FILTERKEYS), 0, 0, 0, 0, 0};
+	static bool muted = false;
+	if (enabled == false && muted == false)
+	{
+		SystemParametersInfoW(SPI_GETSTICKYKEYS, sizeof(sticky), &sticky, 0);
+		SystemParametersInfoW(SPI_GETTOGGLEKEYS, sizeof(toggle), &toggle, 0);
+		SystemParametersInfoW(SPI_GETFILTERKEYS, sizeof(filter), &filter, 0);
+		auto quietSticky = sticky;
+		auto quietToggle = toggle;
+		auto quietFilter = filter;
+		quietSticky.dwFlags &= ~DWORD(SKF_HOTKEYACTIVE);
+		quietToggle.dwFlags &= ~DWORD(TKF_HOTKEYACTIVE);
+		quietFilter.dwFlags &= ~DWORD(FKF_HOTKEYACTIVE);
+		SystemParametersInfoW(SPI_SETSTICKYKEYS, sizeof(quietSticky), &quietSticky, 0);
+		SystemParametersInfoW(SPI_SETTOGGLEKEYS, sizeof(quietToggle), &quietToggle, 0);
+		SystemParametersInfoW(SPI_SETFILTERKEYS, sizeof(quietFilter), &quietFilter, 0);
+		muted = true;
+	}
+	else if (enabled && muted)
+	{
+		SystemParametersInfoW(SPI_SETSTICKYKEYS, sizeof(sticky), &sticky, 0);
+		SystemParametersInfoW(SPI_SETTOGGLEKEYS, sizeof(toggle), &toggle, 0);
+		SystemParametersInfoW(SPI_SETFILTERKEYS, sizeof(filter), &filter, 0);
+		muted = false;
+	}
 }
 
 
@@ -81,8 +160,9 @@ static QHash<DWORD, DWORD> processParents(HANDLE snapshot)
 
 
 // Ctrl+Alt+Del перехватить нельзя, поэтому диспетчер задач закрываем сразу после запуска.
-// Так же закрываются все браузеры, кроме окна экзамена и разрешённых программ с их дочерними процессами
-static void closeForbiddenProcesses(const QList<qint64>& roots, const QStringList& allowed)
+// Так же закрываются все браузеры, кроме окна экзамена и выбранных преподавателем: браузер, открытый
+// из разрешённой программы (справка, ссылка в окне выбора файла), тоже лишний
+static void closeForbiddenProcesses(qint64 browser, const QStringList& allowed)
 {
 	static const wchar_t* const forbidden[] = {
 		L"Taskmgr.exe", L"chrome.exe", L"msedge.exe", L"firefox.exe", L"opera.exe", L"brave.exe", L"vivaldi.exe",
@@ -99,7 +179,7 @@ static void closeForbiddenProcesses(const QList<qint64>& roots, const QStringLis
 	entry.dwSize = sizeof(entry);
 	for (auto ok = Process32FirstW(snapshot, &entry); ok; ok = Process32NextW(snapshot, &entry))
 	{
-		if (descends(parents, roots, entry.th32ProcessID) == false &&
+		if (descends(parents, {browser}, entry.th32ProcessID) == false &&
 			allowed.contains(QString::fromWCharArray(entry.szExeFile).toLower()) == false &&
 			std::any_of(std::begin(forbidden), std::end(forbidden),
 						[&entry](const wchar_t* name) { return _wcsicmp(entry.szExeFile, name) == 0; }))
@@ -196,6 +276,69 @@ static void focusWindow(HWND window)
 }
 
 
+// «Пуск» не всегда оказывается активным окном: открыт ли он, Windows сообщает отдельно
+static bool startMenuVisible()
+{
+	static const CLSID clsid{0x7E5FE3D9, 0x985F, 0x4908, {0x91, 0xF9, 0xEE, 0x19, 0xF9, 0xFD, 0x15, 0x14}};
+	static const IID iid{0x2246EA2D, 0xCAEA, 0x4444, {0xA3, 0xC4, 0x6D, 0xE8, 0x27, 0xE4, 0x43, 0x13}};
+
+	// интерфейс — только из заголовка системы: объявленный здесь же компилятор «оптимизировал» в падение
+	IAppVisibility* shell = nullptr;
+	if (FAILED(CoCreateInstance(clsid, nullptr, CLSCTX_ALL, iid, reinterpret_cast<void**>(&shell))))
+	{
+		return false;
+	}
+	BOOL visible = FALSE;
+	const auto ok = SUCCEEDED(shell->IsLauncherVisible(&visible));
+	shell->Release();
+	return ok && visible;
+}
+
+
+// нажатие от самой программы: перехватчик экзамена программный ввод пропускает
+static void tapKey(WORD vk, DWORD flags)
+{
+	INPUT input[2]{};
+	input[0].type = INPUT_KEYBOARD;
+	input[0].ki.wVk = vk;
+	input[0].ki.dwFlags = flags;
+	input[1] = input[0];
+	input[1].ki.dwFlags |= KEYEVENTF_KEYUP;
+	SendInput(2, input, sizeof(INPUT));
+}
+
+
+// «Пуск», поиск и центр уведомлений лежат в слое выше обычных окон: забрать у них фокус нельзя.
+// Поиск и уведомления закрывает Esc, а «Пуск» на Windows 10 — только клавиша Windows
+static bool closeShellPopup(HWND window)
+{
+	if (startMenuVisible())
+	{
+		// пока «Пуск» исчезает, он ещё числится открытым: второе нажатие открыло бы его снова
+		static ULONGLONG tapped = 0;
+		if (GetTickCount64() - tapped > 1000)
+		{
+			tapped = GetTickCount64();
+			tapKey(VK_LWIN, KEYEVENTF_EXTENDEDKEY);
+		}
+		return true;
+	}
+
+	DWORD pid = 0;
+	GetWindowThreadProcessId(window, &pid);
+	static const QStringList shell{QStringLiteral("startmenuexperiencehost.exe"), QStringLiteral("searchapp.exe"),
+								   QStringLiteral("searchhost.exe"), QStringLiteral("searchui.exe"),
+								   QStringLiteral("shellexperiencehost.exe")};
+	if (window == nullptr || shell.contains(processName(pid)) == false)
+	{
+		return false;
+	}
+
+	tapKey(VK_ESCAPE, 0);
+	return true;
+}
+
+
 struct AllowedSearch
 {
 	const QList<qint64>* roots;
@@ -270,21 +413,44 @@ bool ExamGuard::isAllowedUrl(const QUrl& url)
 
 
 
-bool ExamGuard::isBlockedKey(unsigned int vk, bool ctrl, bool alt, bool programs)
+bool ExamGuard::isStartMenuOpen()
 {
-	// в программах нужны их сочетания и Alt+Tab; закрыты только выходы в саму Windows
+	return startMenuVisible();
+}
+
+
+
+bool ExamGuard::isBlockedKey(unsigned int vk, bool ctrl, bool alt, bool programs, bool inBrowser)
+{
+	// выходы в саму Windows и клавиши, открывающие что-то своё: справка, «Ножницы», калькулятор, почта
+	if (vk == VK_LWIN || vk == VK_RWIN || vk == VK_APPS || vk == VK_F1 || vk == VK_SNAPSHOT || vk == VK_SLEEP ||
+		(vk >= VK_BROWSER_BACK && vk <= VK_BROWSER_HOME) || (vk >= VK_LAUNCH_MAIL && vk <= VK_LAUNCH_APP2) ||
+		(ctrl && vk == VK_ESCAPE) || (alt && vk == VK_ESCAPE) || (ctrl && alt && vk == VK_TAB))
+	{
+		return true;
+	}
+
+	// в окне браузера действуют правила сайта, даже если экзамен с программами; переключиться к ним можно
+	if (programs && inBrowser)
+	{
+		if (alt && ctrl == false && vk == VK_TAB)
+		{
+			return false;
+		}
+		programs = false;
+	}
+
+	// в программах нужны их сочетания и Alt+Tab
 	if (programs)
 	{
-		return vk == VK_LWIN || vk == VK_RWIN || vk == VK_APPS || (ctrl && vk == VK_ESCAPE) || (alt && vk == VK_ESCAPE) ||
-			(ctrl && alt && vk == VK_TAB);
+		return false;
 	}
 
 	const bool modifier = vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT ||
 						  vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL ||
 						  vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU;
 
-	if (vk == VK_LWIN || vk == VK_RWIN || vk == VK_APPS || vk == VK_F1 || vk == VK_F11 || vk == VK_F12 ||
-		(vk >= VK_BROWSER_BACK && vk <= VK_BROWSER_HOME) || (vk >= VK_LAUNCH_MAIL && vk <= VK_LAUNCH_APP2))
+	if (vk == VK_F11 || vk == VK_F12)
 	{
 		return true;
 	}
@@ -314,6 +480,7 @@ bool ExamGuard::isBlockedKey(unsigned int vk, bool ctrl, bool alt, bool programs
 		case 'A': case 'C': case 'V': case 'X': case 'Y': case 'Z':
 		case VK_LEFT: case VK_RIGHT: case VK_UP: case VK_DOWN:
 		case VK_HOME: case VK_END: case VK_BACK: case VK_DELETE: case VK_INSERT:
+		case VK_TAB:	// переключение вкладок с сайтами
 			return false;
 		default:
 			return true;
@@ -332,14 +499,21 @@ QStringList ExamGuard::policyKeys()
 }
 
 
-ExamGuard::PolicyValues ExamGuard::policyValues(const QUrl& url)
+ExamGuard::PolicyValues ExamGuard::policyValues(const QList<QUrl>& sites)
 {
 	// узел и узел без «www.»: сайт может отвечать на оба; поддомены разрешены самим правилом
-	auto host = url.host().toLower();
-	QStringList hosts{host};
-	if (host.startsWith(QStringLiteral("www.")))
+	QStringList hosts;
+	for (const auto& site : sites)
 	{
-		hosts.append(host.mid(4));
+		const auto host = site.host().toLower();
+		if (hosts.contains(host) == false)
+		{
+			hosts.append(host);
+		}
+		if (host.startsWith(QStringLiteral("www.")) && hosts.contains(host.mid(4)) == false)
+		{
+			hosts.append(host.mid(4));
+		}
 	}
 
 	PolicyValues values;
@@ -370,18 +544,19 @@ ExamGuard::PolicyValues ExamGuard::policyValues(const QUrl& url)
 
 
 
-void ExamGuard::applyPolicy(const QUrl& url)
+void ExamGuard::applyPolicy(const QList<QUrl>& sites)
 {
 	clearPolicy();
 	for (const auto& path : policyKeys())
 	{
 		QSettings policy(path, QSettings::NativeFormat);
-		for (const auto& [key, value] : policyValues(url))
+		for (const auto& [key, value] : policyValues(sites))
 		{
 			policy.setValue(key, value);
 		}
 		policy.sync();
 	}
+	refreshBrowserPolicies();
 }
 
 
@@ -391,32 +566,33 @@ void ExamGuard::clearPolicy()
 	for (const auto& path : policyKeys())
 	{
 		QSettings policy(path, QSettings::NativeFormat);
-		for (const auto& [key, value] : policyValues(QUrl()))
+		for (const auto& [key, value] : policyValues({QUrl()}))
 		{
 			policy.remove(key.section(QLatin1Char('/'), 0, 0));
 		}
 		policy.sync();
 	}
+	refreshBrowserPolicies();
 }
 
 
 
-bool ExamGuard::start(const QUrl& url, const QStringList& programs)
+bool ExamGuard::start(const QList<QUrl>& sites, const QStringList& programs)
 {
-	const auto site = url.isEmpty() == false;
-	if ((site && isAllowedUrl(url) == false) || (site == false && programs.isEmpty()))
+	const auto site = sites.isEmpty() == false;
+	if (std::all_of(sites.begin(), sites.end(), isAllowedUrl) == false || (site == false && programs.isEmpty()))
 	{
 		return false;
 	}
 
-	if (m_timer.isActive() && url == m_url && programs == m_programs)
+	if (m_timer.isActive() && sites == m_sites && programs == m_programs)
 	{
 		return true;
 	}
 
 	stop();
 
-	m_url = url;
+	m_sites = sites;
 	m_programs = programs;
 	for (const auto& program : programs)
 	{
@@ -429,16 +605,19 @@ bool ExamGuard::start(const QUrl& url, const QStringList& programs)
 	}
 	m_profile = QDir::temp().filePath(QStringLiteral("veyon-exam-") + QUuid::createUuid().toString(QUuid::WithoutBraces));
 	keyboardPrograms = programs.isEmpty() == false;
-	keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, examKeyboardProc, GetModuleHandleW(nullptr), 0);
+	const auto hooked = installKeyboardHook();
+	accessibilityHotkeys(false);
 
 	launchPrograms();
 	if (site)
 	{
 		launchBrowser();
+		examBrowser = DWORD(m_browser.processId());
 	}
 	m_timer.start(300);
 
-	return keyboardHook != nullptr && (site ? m_browser.waitForStarted() : m_started.isEmpty() == false);
+	const auto launched = std::any_of(m_started.cbegin(), m_started.cend(), [](qint64 pid) { return pid != 0; });
+	return hooked && (site ? m_browser.waitForStarted() : launched);
 }
 
 
@@ -450,13 +629,12 @@ void ExamGuard::stop()
 	m_programs.clear();
 	m_names.clear();
 	m_started.clear();
+	m_seen.clear();
 	m_lastWindow = nullptr;
 
-	if (keyboardHook)
-	{
-		UnhookWindowsHookEx(keyboardHook);
-		keyboardHook = nullptr;
-	}
+	removeKeyboardHook();
+	accessibilityHotkeys(true);
+	examBrowser = 0;
 
 	if (m_browser.state() != QProcess::NotRunning)
 	{
@@ -513,13 +691,30 @@ void ExamGuard::launchBrowser()
 	}
 
 	// отдельный профиль: без закладок и расширений ученика, и процесс не передаётся уже открытому браузеру
-	// с программами сайт — обычное окно без адресной строки: иначе к ним не переключиться
-	const auto kiosk = m_programs.isEmpty();
-	const auto address = m_url.toString(QUrl::FullyEncoded);
-	QStringList arguments{kiosk ? QStringLiteral("--kiosk") : QStringLiteral("--app=") + address,
-						  kiosk ? address : QStringLiteral("--start-maximized"),
-						  QStringLiteral("--no-first-run"), QStringLiteral("--no-default-browser-check"),
+	// один сайт без программ — на весь экран; с программами — окно без адресной строки, иначе к ним не переключиться;
+	// несколько сайтов — вкладки одного окна (в режиме на весь экран их не видно и не переключить)
+	const auto single = m_sites.size() == 1;
+	const auto kiosk = single && m_programs.isEmpty();
+	QStringList addresses;
+	for (const auto& site : std::as_const(m_sites))
+	{
+		addresses.append(site.toString(QUrl::FullyEncoded));
+	}
+	QStringList arguments{QStringLiteral("--no-first-run"), QStringLiteral("--no-default-browser-check"),
 						  QStringLiteral("--user-data-dir=") + QDir::toNativeSeparators(m_profile)};
+	if (kiosk)
+	{
+		arguments.append({QStringLiteral("--kiosk"), addresses.first()});
+	}
+	else if (single)
+	{
+		arguments.append({QStringLiteral("--app=") + addresses.first(), QStringLiteral("--start-maximized")});
+	}
+	else
+	{
+		arguments.append({QStringLiteral("--new-window"), QStringLiteral("--start-maximized")});
+		arguments.append(addresses);
+	}
 	if (chrome == false && kiosk)
 	{
 		arguments.append({QStringLiteral("--edge-kiosk-type=fullscreen"), QStringLiteral("--kiosk-idle-timeout-minutes=0")});
@@ -531,21 +726,69 @@ void ExamGuard::launchBrowser()
 
 void ExamGuard::launchPrograms()
 {
-	m_launched.start();
+	m_started.clear();
+	m_seen.clear();
 	for (const auto& program : std::as_const(m_programs))
 	{
-		auto path = QString(program).remove(QLatin1Char('"'));
-		if (QFile::exists(path) == false)
+		m_started.append(launchProgram(program));
+		m_seen.append(false);
+	}
+}
+
+
+
+qint64 ExamGuard::launchProgram(const QString& program)
+{
+	m_launched.start();
+	qint64 pid = 0;
+	auto path = QString(program).remove(QLatin1Char('"'));
+	if (QFile::exists(path) == false)
+	{
+		// имя без пути: где установлена программа, знает реестр Windows
+		const auto name = QDir::fromNativeSeparators(path).section(QLatin1Char('/'), -1);
+		const auto found = browserPath(name, QStringLiteral("/"));
+		path = found.isEmpty() ? name : found;
+	}
+	return QProcess::startDetached(path, {}, {}, &pid) ? pid : 0;
+}
+
+
+
+// без «Пуска» ученик сам закрытую программу не вернёт
+void ExamGuard::reopenClosedPrograms()
+{
+	const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (snapshot == INVALID_HANDLE_VALUE)
+	{
+		return;
+	}
+	const auto parents = processParents(snapshot);
+	QStringList running;
+	PROCESSENTRY32W entry{};
+	entry.dwSize = sizeof(entry);
+	for (auto ok = Process32FirstW(snapshot, &entry); ok; ok = Process32NextW(snapshot, &entry))
+	{
+		running.append(QString::fromWCharArray(entry.szExeFile).toLower());
+	}
+	CloseHandle(snapshot);
+
+	for (int i = 0; i < m_programs.size(); ++i)
+	{
+		// процесс с тем же именем или потомок запущенного нами (программа могла стартовать через загрузчик)
+		auto alive = running.contains(m_names[i]) ||
+					 (m_names[i] == QStringLiteral("calc.exe") && running.contains(QStringLiteral("calculatorapp.exe")));
+		for (auto it = parents.cbegin(); alive == false && m_started[i] != 0 && it != parents.cend(); ++it)
 		{
-			// имя без пути: где установлена программа, знает реестр Windows
-			const auto name = QDir::fromNativeSeparators(path).section(QLatin1Char('/'), -1);
-			const auto found = browserPath(name, QStringLiteral("/"));
-			path = found.isEmpty() ? name : found;
+			alive = descends(parents, {m_started[i]}, it.key());
 		}
-		qint64 pid = 0;
-		if (QProcess::startDetached(path, {}, {}, &pid))
+		if (alive)
 		{
-			m_started.append(pid);
+			m_seen[i] = true;
+		}
+		else if (m_seen[i] && m_launched.elapsed() > 3000)
+		{
+			m_seen[i] = false;
+			m_started[i] = launchProgram(m_programs[i]);
 		}
 	}
 }
@@ -562,6 +805,15 @@ void ExamGuard::enforcePrograms()
 	}
 
 	const auto foreground = GetForegroundWindow();
+	if (closeShellPopup(foreground))
+	{
+		return;
+	}
+	// активного окна нет, пока Windows переключает окна: вмешательство в этот миг гасило миниатюры панели задач
+	if (foreground == nullptr)
+	{
+		return;
+	}
 	const auto name = windowClass(foreground);
 	// список Alt+Tab (Windows 10 и 11) не трогаем, иначе переключиться не получится
 	if (name == QStringLiteral("MultitaskingViewFrame") || name == QStringLiteral("XamlExplorerHostIslandWindow") ||
@@ -569,8 +821,10 @@ void ExamGuard::enforcePrograms()
 	{
 		return;
 	}
-	// панель задач нужна, чтобы переключаться между разрешёнными окнами
-	if (name == QStringLiteral("Shell_TrayWnd") || name == QStringLiteral("Shell_SecondaryTrayWnd"))
+	// панель задач нужна, чтобы переключаться между разрешёнными окнами. У программы с несколькими окнами
+	// щелчок по значку сначала показывает миниатюры — это тоже часть панели
+	if (name == QStringLiteral("Shell_TrayWnd") || name == QStringLiteral("Shell_SecondaryTrayWnd") ||
+		name == QStringLiteral("TaskListThumbnailWnd"))
 	{
 		return;
 	}
@@ -589,11 +843,6 @@ void ExamGuard::enforcePrograms()
 	}
 	if (target == nullptr)
 	{
-		// программу закрыли: открывается снова, но не чаще раза в 15 секунд
-		if (m_launched.elapsed() > 15000)
-		{
-			launchPrograms();
-		}
 		return;
 	}
 
@@ -614,15 +863,17 @@ void ExamGuard::enforce()
 	{
 		roots.append(m_browser.processId());
 	}
-	closeForbiddenProcesses(roots, m_names);
+	examBrowser = DWORD(m_browser.processId());
+	closeForbiddenProcesses(m_browser.processId() > 0 ? m_browser.processId() : -1, m_names);
 
-	if (m_url.isEmpty() == false && m_browser.state() == QProcess::NotRunning)
+	if (m_sites.isEmpty() == false && m_browser.state() == QProcess::NotRunning)
 	{
 		launchBrowser();
 		return;
 	}
 	if (m_programs.isEmpty() == false)
 	{
+		reopenClosedPrograms();
 		enforcePrograms();
 		return;
 	}
@@ -640,6 +891,10 @@ void ExamGuard::enforce()
 	}
 
 	const auto foreground = GetForegroundWindow();
+	if (closeShellPopup(foreground))
+	{
+		return;
+	}
 	DWORD foregroundPid = 0;
 	const auto foregroundThread = GetWindowThreadProcessId(foreground, &foregroundPid);
 	// сообщения преподавателя показывает veyon-worker, их не перекрываем

@@ -32,7 +32,7 @@ add_library(lab MODULE LabPlugin.cpp LabPlugin.h ManagementAccess.cpp Management
 	${DIALOG}/CommandDialog.cpp ${DIALOG}/CommandDialog.h ${DIALOG}/MapTheme.cpp)
 set_target_properties(lab PROPERTIES PREFIX "")
 target_include_directories(lab PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${DIALOG} ${VEYON_SOURCE}/core/src ${QCA_INCLUDE_DIR})
-target_link_libraries(lab PRIVATE Qt6::Widgets Qt6::Network ${VEYON_DIR}/veyon-core.dll)
+target_link_libraries(lab PRIVATE Qt6::Widgets Qt6::Network ${VEYON_DIR}/veyon-core.dll userenv)
 
 # «Панель управления»: тот же DLL на ПК преподавателя и учеников
 set(PANEL ${VEYON_SOURCE}/plugins/remotesettings)
@@ -55,4 +55,4 @@ target_include_directories(filebrowser PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${BRO
 target_link_libraries(filebrowser PRIVATE Qt6::Widgets Qt6::Network ${VEYON_DIR}/veyon-core.dll)
 
 add_executable(selftest selftest.cpp ExamGuard.cpp ExamGuard.h LessonBlock.cpp LessonBlock.h Recorder.h)
-target_link_libraries(selftest PRIVATE Qt6::Widgets)
+target_link_libraries(selftest PRIVATE Qt6::Widgets userenv)

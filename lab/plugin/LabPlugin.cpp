@@ -11,17 +11,20 @@
 #include <QHostInfo>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QNetworkInterface>
 #include <QProcess>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QSettings>
 #include <QUrl>
 #include <QVBoxLayout>
 
 #include "VeyonConfiguration.h"
+#include "FeatureManager.h"
 #include "Filesystem.h"
 #include "ComputerControlInterface.h"
 #include "BlockDialog.h"
@@ -50,6 +53,22 @@ static constexpr int ExamHeartbeatMs = 10 * 1000;
 static constexpr int ExamTimeoutMs = 3 * 60 * 1000;
 static constexpr int ExamStartGraceSeconds = 20;
 static constexpr int ExamNamesShown = 5;
+static constexpr int ExamMaximumSites = 20;
+
+
+// сайты из сообщения: список, а от Master прежней версии — один адрес
+static QList<QUrl> examSites(const QStringList& sites, const QString& single)
+{
+	QList<QUrl> result;
+	for (const auto& site : sites.isEmpty() ? QStringList{single} : sites)
+	{
+		if (site.isEmpty() == false)
+		{
+			result.append(QUrl(site));
+		}
+	}
+	return result;
+}
 
 
 static Feature labFeature(const QString& name, const char* uid, const QString& title,
@@ -207,73 +226,137 @@ void LabPlugin::startExam(VeyonMasterInterface& master, const ComputerControlInt
 	// адрес переживает перезапуск; тот же файл правят «Настройки» изменённого Veyon Master
 	QSettings settings(VeyonCore::filesystem().expandPath(VeyonCore::config().userConfigurationDirectory()) +
 						   QStringLiteral("/Lab.ini"), QSettings::IniFormat);
-	m_examUrl = settings.value(QStringLiteral("ExamUrl"), m_examUrl).toString();
+	// ExamUrl — один адрес, его правят «Настройки»; весь список лежит рядом и действует, пока первый адрес тот же
+	const auto first = settings.value(QStringLiteral("ExamUrl"), m_examSites.value(0)).toString();
+	auto saved = settings.value(QStringLiteral("ExamSiteList")).toStringList();
+	if (saved.value(0) != first)
+	{
+		saved = first.isEmpty() ? QStringList{} : QStringList{first};
+	}
 
 	CommandDialog dialog(MapTheme::Icon::Shield, QStringLiteral("Запустить экзамен"), QStringLiteral("Запустить экзамен"),
 						 master, computers);
-	auto label = new QLabel(QStringLiteral("Адрес сайта экзамена"));
+	// две колонки: сайты и программы, в обеих отмечают нужное
+	dialog.setMinimumWidth(920);
+	auto columns = new QHBoxLayout;
+	columns->setSpacing(16);
+	auto siteColumn = new QVBoxLayout;
+	auto programColumn = new QVBoxLayout;
+	siteColumn->setSpacing(8);
+	programColumn->setSpacing(8);
+	columns->addLayout(siteColumn, 1);
+	columns->addLayout(programColumn, 1);
+	dialog.body()->addLayout(columns);
+
+	const auto historyKey = QStringLiteral("ExamSites");
+	auto label = new QLabel(QStringLiteral("Сайты"));
 	label->setProperty("kind", QStringLiteral("subheading"));
-	auto address = new QLineEdit(m_examUrl);
-	address->setObjectName(QStringLiteral("commandValue"));
-	address->setPlaceholderText(QStringLiteral("https://example.com — можно оставить пустым"));
-	label->setBuddy(address);
-	dialog.body()->addWidget(label);
-	dialog.body()->addWidget(address);
-	auto programsLabel = new QLabel(QStringLiteral("Программы, в которых сдаётся экзамен"));
-	programsLabel->setProperty("kind", QStringLiteral("subheading"));
-	auto programs = new QPlainTextEdit(settings.value(QStringLiteral("ExamPrograms")).toString());
-	programs->setObjectName(QStringLiteral("examPrograms"));
-	programs->setPlaceholderText(QStringLiteral("Не обязательно. Выберите из списка ниже"));
-	programs->setTabChangesFocus(true);
-	programs->setFixedHeight(52);
-	programsLabel->setBuddy(programs);
-	dialog.body()->addWidget(programsLabel);
-	dialog.body()->addWidget(programs);
-	const auto programLines = [programs]() {
+	auto forget = new QPushButton(QStringLiteral("Очистить недавние"));
+	forget->setObjectName(QStringLiteral("recentClear"));
+	forget->setProperty("kind", QStringLiteral("link"));
+	forget->setAutoDefault(false);
+	forget->setCursor(Qt::PointingHandCursor);
+	siteColumn->addWidget(label);
+
+	// тот же список с галочками, что и у программ, но спрашивать компьютеры не о чем
+	auto address = new ProgramPicker(ComputerControlInterfaceList{});
+	address->setObjectName(QStringLiteral("sitePicker"));
+	auto error = static_cast<QLabel*>(nullptr);
+	address->setCheckable([&error](const QString& typed) {
+		static const QRegularExpression spaces(QStringLiteral("\\s+"));
 		QStringList result;
-		const auto all = programs->toPlainText().split(QLatin1Char('\n'));
-		for (const auto& line : all)
+		const auto parts = typed.split(spaces, Qt::SkipEmptyParts);
+		for (const auto& part : parts)
 		{
-			if (line.trimmed().isEmpty() == false)
+			const auto url = QUrl::fromUserInput(part);
+			if (ExamGuard::isAllowedUrl(url) == false)
 			{
-				result.append(line.trimmed());
+				CommandDialog::showError(error, QStringLiteral("Нужен адрес сайта, например https://example.com, а не «%1»")
+													.arg(part.left(60)));
+				return QStringList{};
 			}
+			result.append(url.toString());
 		}
 		return result;
-	};
-	auto picker = new ProgramPicker(computers);
-	picker->picked = [programs, programLines](const QString&, const QString& path) {
-		if (programLines().contains(path, Qt::CaseInsensitive) == false)
-		{
-			programs->appendPlainText(path);
-		}
-	};
-	dialog.body()->addWidget(picker);
-	auto error = dialog.addError(dialog.body(), "commandError");
-	CommandDialog::markField(error, address);
-	connect(address, &QLineEdit::textChanged, error, &QWidget::hide);
-	connect(programs, &QPlainTextEdit::textChanged, error, &QWidget::hide);
+	});
+	auto siteInput = address->findChild<QLineEdit*>(QStringLiteral("programSearch"));
+	siteInput->setObjectName(QStringLiteral("commandValue"));
+	siteInput->setPlaceholderText(QStringLiteral("Впишите адрес и нажмите Enter"));
+	address->findChild<QListWidget*>(QStringLiteral("programList"))->setObjectName(QStringLiteral("siteList"));
+	address->findChild<QLabel*>(QStringLiteral("programStatus"))->setText({});
+	address->findChild<QLabel*>(QStringLiteral("programStatus"))->setObjectName(QStringLiteral("siteStatus"));
+	address->findChild<QLabel*>(QStringLiteral("siteStatus"))->hide();
+	address->setChosen(saved);
+	address->offer(CommandHistory::read(*master.userConfigurationObject(), historyKey));
+	label->setBuddy(siteInput);
+	siteColumn->addWidget(address);
+	// ниже списка: кнопка, созданная раньше поля, забрала бы себе первый Tab
+	siteColumn->addWidget(forget, 0, Qt::AlignLeft);
+	siteColumn->addStretch();
+	QObject::connect(forget, &QPushButton::clicked, &dialog, [&master, address, historyKey]() {
+		CommandHistory::clear(*master.userConfigurationObject(), historyKey);
+		address->forget();
+	});
+
+	auto programsLabel = new QLabel(QStringLiteral("Программы"));
+	programsLabel->setProperty("kind", QStringLiteral("subheading"));
+	programColumn->addWidget(programsLabel);
+	auto programs = new ProgramPicker(computers);
+	programs->setObjectName(QStringLiteral("examPrograms"));
+	programs->setCheckable([](const QString& typed) { return QStringList{typed}; });
+	programs->setChosen(settings.value(QStringLiteral("ExamPrograms")).toString()
+							.split(QLatin1Char('\n'), Qt::SkipEmptyParts));
+	programsLabel->setBuddy(programs->findChild<QLineEdit*>(QStringLiteral("programSearch")));
+	programColumn->addWidget(programs);
+	programColumn->addStretch();
+
+	error = dialog.addError(dialog.body(), "commandError");
+	CommandDialog::markField(error, siteInput);
+	connect(siteInput, &QLineEdit::textChanged, error, &QWidget::hide);
 	auto hint = new QLabel(computers.size() == 1 ? QStringLiteral("На этом ПК откроется режим экзамена и начнётся запись экрана.")
 												 : QStringLiteral("На этих ПК откроется режим экзамена и начнётся запись экранов."));
 	hint->setProperty("kind", QStringLiteral("muted"));
 	dialog.body()->addWidget(hint);
-	const auto historyKey = QStringLiteral("ExamSites");
-	dialog.body()->addWidget(dialog.createRecent(QStringLiteral("Недавние сайты экзамена"), historyKey, "recent",
-												 MapTheme::Icon::Globe, [address, error](const QString& value) {
-		address->setText(value);
-		CommandDialog::showError(error, {});
-	}));
+	const auto summary = dialog.summary();
+	const auto count = [summary, address, programs]() {
+		summary->setText(QStringLiteral("Выбрано: сайтов %1, программ %2")
+							 .arg(address->chosen().size()).arg(programs->chosen().size()));
+	};
+	address->changed = [count, error]() {
+		error->hide();
+		count();
+	};
+	programs->changed = address->changed;
+	count();
 
-	QUrl url;
-	dialog.validate = [&url, address, error, programLines]() {
-		const auto text = address->text().trimmed();
-		url = text.isEmpty() ? QUrl() : QUrl::fromUserInput(text);
-		QString problem;
-		if (text.isEmpty() == false && ExamGuard::isAllowedUrl(url) == false)
+	QStringList sites;
+	dialog.validate = [&sites, address, programs, &error]() {
+		CommandDialog::showError(error, {});
+		if (address->commit() == false || programs->commit() == false)
 		{
-			problem = QStringLiteral("Нужен адрес сайта, например https://example.com");
+			return false;
 		}
-		else if (text.isEmpty() && programLines().isEmpty())
+		sites.clear();
+		QString problem;
+		const auto chosen = address->chosen();
+		for (const auto& line : chosen)
+		{
+			const auto url = QUrl::fromUserInput(line);
+			if (ExamGuard::isAllowedUrl(url) == false)
+			{
+				problem = QStringLiteral("Нужен адрес сайта, например https://example.com, а не «%1»").arg(line.left(60));
+				break;
+			}
+			if (sites.contains(url.toString()) == false)
+			{
+				sites.append(url.toString());
+			}
+		}
+		if (problem.isEmpty() && sites.size() > ExamMaximumSites)
+		{
+			problem = QStringLiteral("Не больше %1 сайтов").arg(ExamMaximumSites);
+		}
+		else if (problem.isEmpty() && sites.isEmpty() && programs->chosen().isEmpty())
 		{
 			problem = QStringLiteral("Укажите сайт или программу");
 		}
@@ -284,15 +367,17 @@ void LabPlugin::startExam(VeyonMasterInterface& master, const ComputerControlInt
 	{
 		return;
 	}
-	if (url.isEmpty() == false)
+	// с конца, чтобы первый сайт оказался в недавних сверху
+	for (auto site = sites.crbegin(); site != sites.crend(); ++site)
 	{
-		CommandHistory::add(*master.userConfigurationObject(), historyKey, url.toString());
+		CommandHistory::add(*master.userConfigurationObject(), historyKey, *site);
 	}
 
-	m_examUrl = url.toString();
-	m_examPrograms = programLines();
-	settings.setValue(QStringLiteral("ExamUrl"), m_examUrl);
-	settings.setValue(QStringLiteral("ExamPrograms"), programs->toPlainText());
+	m_examSites = sites;
+	m_examPrograms = programs->chosen();
+	settings.setValue(QStringLiteral("ExamUrl"), m_examSites.value(0));
+	settings.setValue(QStringLiteral("ExamSiteList"), m_examSites);
+	settings.setValue(QStringLiteral("ExamPrograms"), m_examPrograms.join(QLatin1Char('\n')));
 	m_examComputers = computers;
 
 	auto status = statusWindow(master, MapTheme::Icon::Shield, QStringLiteral("Идёт экзамен"),
@@ -314,9 +399,12 @@ void LabPlugin::startExam(VeyonMasterInterface& master, const ComputerControlInt
 	{
 		names.append(QDir::fromNativeSeparators(program).section(QLatin1Char('/'), -1));
 	}
-	auto site = new QLabel(names.isEmpty() ? m_examUrl
-										   : (m_examUrl.isEmpty() ? QString() : m_examUrl + QLatin1Char('\n')) +
-												 QStringLiteral("Программы: ") + names.join(QStringLiteral(", ")));
+	auto shown = m_examSites;
+	if (names.isEmpty() == false)
+	{
+		shown.append(QStringLiteral("Программы: ") + names.join(QStringLiteral(", ")));
+	}
+	auto site = new QLabel(shown.join(QLatin1Char('\n')));
 	site->setTextFormat(Qt::PlainText);
 	site->setWordWrap(true);
 	status->body()->addWidget(site);
@@ -390,7 +478,8 @@ void LabPlugin::startExam(VeyonMasterInterface& master, const ComputerControlInt
 
 	const auto send = [this]() {
 		sendFeatureMessage(FeatureMessage{m_examFeature.uid(), FeatureCommand::StartExam}
-							   .addArgument(Argument::Url, m_examUrl)
+							   .addArgument(Argument::Url, m_examSites.value(0))
+							   .addArgument(Argument::Sites, m_examSites)
 							   .addArgument(Argument::Programs, m_examPrograms),
 						   m_examComputers);
 	};
@@ -572,9 +661,11 @@ bool LabPlugin::handleFeatureMessage(VeyonServerInterface& server, const Message
 		delete m_policyTimeout;
 		m_policyTimeout = nullptr;
 	}
-	else if (const QUrl url(message.argument(Argument::Url).toString()); ExamGuard::isAllowedUrl(url))
+	else if (const auto sites = examSites(message.argument(Argument::Sites).toStringList(),
+										  message.argument(Argument::Url).toString());
+			 sites.isEmpty() == false && std::all_of(sites.begin(), sites.end(), ExamGuard::isAllowedUrl))
 	{
-		ExamGuard::applyPolicy(url);
+		ExamGuard::applyPolicy(sites);
 		// applyPolicy начинает с чистого списка: запрещённые на уроке сайты добавляются снова
 		m_block->restore();
 		if (m_policyTimeout == nullptr)
@@ -629,7 +720,8 @@ bool LabPlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const Feature
 		connect(m_examTimeout, &QTimer::timeout, this, quit, Qt::QueuedConnection);
 	}
 
-	if (m_guard->start(QUrl(message.argument(Argument::Url).toString()),
+	if (m_guard->start(examSites(message.argument(Argument::Sites).toStringList(),
+								 message.argument(Argument::Url).toString()),
 					   message.argument(Argument::Programs).toStringList()) == false)
 	{
 		// без браузера режима нет: обработчик завершается, и преподаватель видит этот ПК среди не открывших
@@ -904,16 +996,42 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 	}
 	// Inno Setup умеет записать ответы окна установки (/SAVEINF) и повторить их без окон (/LOADINF)
 	QCheckBox* record = nullptr;
+	QComboBox* sample = nullptr;
 	if (key)
 	{
 		QFile setup(installer);
 		if (setup.open(QIODevice::ReadOnly) && setup.read(2 * 1024 * 1024).contains("JR.Inno.Setup"))
 		{
-			record = new MapTheme::CheckBox(QStringLiteral("Пройти установку здесь и повторить на выбранных"));
+			record = new MapTheme::CheckBox(QStringLiteral("Пройти окно установки самому и повторить на выбранных"));
 			record->setObjectName(QStringLiteral("recordInstall"));
 			// ключ /S такой установщик не понимает: окно открылось бы на ученическом ПК невидимым и ждало вечно
 			key->setText(QStringLiteral("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"));
 			dialog.body()->addWidget(record);
+			// окно открывается на одном из учеников, а не здесь: на этом ПК программа не появится
+			auto where = new QWidget;
+			auto rows = new QVBoxLayout(where);
+			rows->setContentsMargins(0, 0, 0, 0);
+			auto sampleLabel = new QLabel(QStringLiteral("ПК-образец: на нём откроется окно установщика"));
+			sampleLabel->setProperty("kind", QStringLiteral("subheading"));
+			sample = new QComboBox;
+			sample->setObjectName(QStringLiteral("samplePc"));
+			for (const auto& computer : computers)
+			{
+				if (computer->state() == ComputerControlInterface::State::Connected)
+				{
+					sample->addItem(computer->computerName(), computer->computer().hostName());
+				}
+			}
+			sampleLabel->setBuddy(sample);
+			auto note = new QLabel(QStringLiteral("Вы увидите его окно и пройдёте установку сами: пути, галочки и прочее. "
+												  "Остальные повторят то же без окон. Берите ПК, за которым никто не сидит."));
+			note->setWordWrap(true);
+			note->setProperty("kind", QStringLiteral("muted"));
+			rows->addWidget(sampleLabel);
+			rows->addWidget(sample);
+			rows->addWidget(note);
+			dialog.body()->addWidget(where);
+			QObject::connect(record, &QCheckBox::toggled, where, &QWidget::setVisible);
 			const auto keyLabel = dialog.findChild<QLabel*>(QStringLiteral("keyLabel"));
 			QObject::connect(record, &QCheckBox::toggled, &dialog, [key, keyLabel](bool on) {
 				key->setVisible(on == false);
@@ -928,6 +1046,14 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 	hint->setWordWrap(true);
 	hint->setProperty("kind", QStringLiteral("muted"));
 	dialog.body()->addWidget(hint);
+	dialog.validate = [record, sample, title, &dialog]() {
+		if (record && record->isChecked() && sample->count() == 0)
+		{
+			QMessageBox::information(&dialog, title, QStringLiteral("Нет ни одного ПК в сети, чтобы пройти на нём установку."));
+			return false;
+		}
+		return true;
+	};
 	if (dialog.exec() != QDialog::Accepted)
 	{
 		return;
@@ -936,11 +1062,20 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 	{
 		arguments = key->text();
 	}
+	ComputerControlInterfaceList sampleComputer;
 
 	QStringList command{QStringLiteral("-Installer"), QDir::toNativeSeparators(installer)};
 	if (record && record->isChecked())
 	{
-		command << QStringLiteral("-Record");
+		const auto host = sample->currentData().toString();
+		command << QStringLiteral("-Record") << QStringLiteral("-Sample") << host;
+		for (const auto& computer : computers)
+		{
+			if (computer->computer().hostName() == host)
+			{
+				sampleComputer = {computer};
+			}
+		}
 	}
 	else if (arguments.trimmed().isEmpty() == false)
 	{
@@ -956,7 +1091,8 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 		}
 	}
 
-	allowManagement(computers, [window, title, hosts, names, command]() {
+	const auto masterInterface = &master;
+	allowManagement(computers, [window, title, hosts, names, command, masterInterface, sampleComputer]() {
 		const auto status = QDir::temp().filePath(QStringLiteral("veyon-lab-status-%1.tsv")
 													  .arg(QDateTime::currentMSecsSinceEpoch()));
 		const auto arguments = scriptArguments(window, title, QStringLiteral("install.ps1"), hosts,
@@ -974,5 +1110,15 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 			return;
 		}
 		progress->show();
+		// окно ПК-образца: в нём и проходят установку
+		const auto features = VeyonCore::featureManager().features();
+		for (const auto& feature : features)
+		{
+			if (sampleComputer.isEmpty() == false && feature.name() == QStringLiteral("RemoteControl"))
+			{
+				VeyonCore::featureManager().startFeature(*masterInterface, feature, sampleComputer);
+				break;
+			}
+		}
 	});
 }

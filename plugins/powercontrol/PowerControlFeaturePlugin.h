@@ -91,7 +91,8 @@ protected:
 	bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-	bool confirmFeatureExecution(const Feature& feature, bool all, QWidget* parent);
+	bool confirmFeatureExecution(const Feature& feature, bool all, const ComputerControlInterfaceList& computers,
+								 QWidget* parent);
 	static bool broadcastWOLPacket(QString macAddress);
 
 	void confirmShutdown();

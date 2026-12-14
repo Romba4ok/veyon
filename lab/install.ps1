@@ -2,8 +2,10 @@
 param(
 	[string]$Installer,
 	[string]$Arguments = '/S',
-	# Inno Setup: пройти установку здесь и повторить те же ответы на остальных
+	# Inno Setup: пройти установку на ПК-образце и повторить те же ответы на остальных
 	[switch]$Record,
+	# ПК-образец: окно установщика открывается там, а преподаватель проходит его через удалённое управление
+	[string]$Sample,
 	[Parameter(Mandatory = $true)][string]$ComputersFile,
 	# модули (lab.dll;remotesettings.dll): копируются в Veyon после успешной установки официального установщика
 	[string]$Plugin,
@@ -51,23 +53,78 @@ if ($credential -isnot [pscredential]) {
 	$credential | Export-Clixml -LiteralPath $CredentialFile
 }
 
-if ($Record) {
-	$answers = Join-Path $env:TEMP "lab-answers-$([guid]::NewGuid()).inf"
-	Write-Host 'Пройдите установку в открывшемся окне — те же ответы повторятся на выбранных компьютерах.'
-	$setup = Start-Process -FilePath $file.FullName -ArgumentList "/SAVEINF=`"$answers`"" -PassThru
-	$null = $setup.Handle   # без этого PowerShell 5.1 не отдаёт код выхода
-	# именно WaitForExit: -Wait ждал бы и программу, запущенную из последнего окна установки
-	$setup.WaitForExit()
-	if ($setup.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $answers)) {
-		Report '*' 'error' "Установка на этом компьютере не завершена (код $($setup.ExitCode)), на остальные ничего не отправлено."
-		Write-Host "Установка на этом компьютере не завершена (код $($setup.ExitCode)), на остальные ничего не отправлено."
-		return
-	}
-	$appDir = ((Get-Content -LiteralPath $answers) -match '^Dir=' | Select-Object -First 1) -replace '^Dir='
-}
-
 . "$PSScriptRoot\lab-trust.ps1"
 Add-Trusted $computers
+
+# Установщик с окном на ПК-образце: запускается в сеансе вошедшего пользователя и пишет ответы (/SAVEINF).
+# На этом ПК (преподавателя) ничего не устанавливается.
+function Invoke-Sample([string]$computer, [string]$answersCopy) {
+	Report $computer 'run' 'Открываю окно установщика…'
+	$session = New-AdminSession $computer $credential
+	$dir = $null
+	try {
+		# своя новая папка: пользователь ПК не сможет подменить файл перед запуском от админа
+		$dir = Invoke-Command -Session $session { (New-Item -ItemType Directory -Path "$env:ProgramFiles\lab-install-$([guid]::NewGuid())").FullName }
+		Copy-Item -LiteralPath $file.FullName -Destination $dir -ToSession $session
+		Invoke-Command -Session $session -ArgumentList $dir, $file.Name {
+			param($dir, $name)
+			$ErrorActionPreference = 'Stop'
+			$user = (Get-CimInstance Win32_ComputerSystem).UserName
+			if (-not $user) { throw 'на ПК-образце никто не вошёл в Windows: войдите там или выберите другой' }
+			$quote = { param($text) $text -replace "'", "''" }
+			$start = "Start-Process -FilePath '$(& $quote "$dir\$name")' -ArgumentList '/SAVEINF=`"$(& $quote "$dir\answers.inf")`"'"
+			$code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($start))
+			$action = New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $code"
+			# с наивысшими правами: у админа установщик не спросит пароль, у обычного пользователя спросит
+			$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
+			$null = Register-ScheduledTask -TaskName lab-install -Action $action -Principal $principal -Force
+			Start-ScheduledTask -TaskName lab-install
+		}
+		Report $computer 'run' 'Пройдите установку в окне удалённого управления. Если спросит пароль — это пароль админа того ПК'
+		# установщик и его копия во временной папке держат путь к нашей папке в командной строке
+		$running = { Invoke-Command -Session $session -ArgumentList $dir { param($dir) [bool](Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($dir) }) } }
+		$limit = (Get-Date).AddMinutes(1)
+		while (-not (& $running)) {
+			if ((Get-Date) -gt $limit) { throw 'установщик на ПК-образце не запустился' }
+			Start-Sleep 2
+		}
+		$limit = (Get-Date).AddMinutes(30)
+		while (& $running) {
+			if ((Get-Date) -gt $limit) { throw 'установку на ПК-образце не закончили за 30 минут' }
+			Start-Sleep 2
+		}
+		if (-not (Invoke-Command -Session $session -ArgumentList $dir { param($dir) Test-Path -LiteralPath "$dir\answers.inf" })) {
+			throw 'установка на ПК-образце отменена или не закончена'
+		}
+		Copy-Item -LiteralPath "$dir\answers.inf" -Destination $answersCopy -FromSession $session
+	} finally {
+		if ($dir) {
+			Invoke-Command -Session $session -ArgumentList $dir {
+				param($dir)
+				Unregister-ScheduledTask -TaskName lab-install -Confirm:$false -ErrorAction SilentlyContinue
+				Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($dir) -and $_.ProcessId -ne $PID } |
+					ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+				Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+			}
+		}
+		Remove-PSSession $session
+	}
+}
+
+if ($Record) {
+	if (-not $Sample) { throw 'Не выбран ПК-образец' }
+	$answers = Join-Path $env:TEMP "lab-answers-$([guid]::NewGuid()).inf"
+	try { Invoke-Sample $Sample $answers }
+	catch {
+		Report $Sample 'error' "ОШИБКА: $($_.Exception.Message)"
+		throw "На остальные компьютеры ничего не отправлено: $($_.Exception.Message)"
+	}
+	$appDir = ((Get-Content -LiteralPath $answers) -match '^Dir=' | Select-Object -First 1) -replace '^Dir='
+	Report $Sample 'ok' 'OK, установлено вами (ПК-образец)'
+	Write-Host "${Sample}: OK (ПК-образец)"
+	$computers = @($computers | Where-Object { $_ -ne $Sample })
+	if (-not $computers) { Remove-Item -LiteralPath $answers -ErrorAction SilentlyContinue; Report '*' 'end'; return }
+}
 
 # установка на один ПК; выполняется в своём потоке, поэтому всё нужное получает аргументами и выводит только итог
 $install = {
@@ -115,16 +172,26 @@ $install = {
 			}
 			$settings.Stages[$computer] = 'Устанавливаю…'
 			$code = Invoke-Command -Session $session -ArgumentList "$dir\$($file.Name)", $run, $appDir {
-				param($path, $arguments, $appDir)
+				param($path, $arguments, $appDir, $minutes = 20)
 				# Inno в тихом режиме отменяет установку поверх, если старый файл «только для чтения»
 				if ($appDir -like "$env:ProgramFiles*\?*" -and (Test-Path -LiteralPath $appDir)) {
 					Get-ChildItem -LiteralPath $appDir -Recurse -File | Where-Object IsReadOnly | ForEach-Object { $_.IsReadOnly = $false }
 				}
-				if ($path -like '*.msi') {
-					(Start-Process msiexec.exe -ArgumentList "/i `"$path`" /qn /norestart" -Wait -PassThru).ExitCode
+				$setup = if ($path -like '*.msi') {
+					Start-Process msiexec.exe -ArgumentList "/i `"$path`" /qn /norestart" -PassThru
 				} else {
-					(Start-Process $path -ArgumentList $arguments -Wait -PassThru).ExitCode
+					Start-Process $path -ArgumentList $arguments -PassThru
 				}
+				$null = $setup.Handle   # без этого PowerShell 5.1 не отдаёт код выхода
+				# не -Wait: установщик с окном (его здесь никто не видит) ждал бы вечно
+				if (-not $setup.WaitForExit([int]($minutes * 60000))) {
+					taskkill.exe /T /F /PID $setup.Id | Out-Null
+					return 1460
+				}
+				# загрузчик мог запустить сам установщик и выйти: его ждём ещё, но оставшуюся работать программу — нет
+				$grace = (Get-Date).AddMinutes([Math]::Min(5, $minutes))
+				while ((Get-CimInstance Win32_Process -Filter "ParentProcessId=$($setup.Id)") -and (Get-Date) -lt $grace) { Start-Sleep 2 }
+				$setup.ExitCode
 			}
 			if ($plugins -and $code -in 0, 3010) {
 				foreach ($item in $plugins) { Copy-Item -LiteralPath $item -Destination $dir -ToSession $session }
@@ -145,7 +212,17 @@ $install = {
 		} finally {
 			Invoke-Command -Session $session -ArgumentList $dir { param($d) Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
 		}
-		$status = switch ($code) { 0 { 'OK' } 3010 { 'OK, нужна перезагрузка' } default { "ОШИБКА, код $code" } }
+		$status = switch ($code) { 0 { 'OK' } 3010 { 'OK, нужна перезагрузка' } 1460 { 'ОШИБКА: установщик не закончил за 20 минут и остановлен. Обычно он открыл окно, которого на этом ПК не видно: проверьте ключ тихой установки' } default { "ОШИБКА, код $code" } }
+		# антивирус на том ПК мог остановить установщик: это важнее кода выхода
+		$threat = Invoke-Command -Session $session -ArgumentList $dir {
+			param($folder)
+			# Defender на ПК может не быть (сторонний антивирус, урезанная Windows): это не ошибка установки
+			try {
+				$found = Get-MpThreatDetection -ErrorAction Stop | Where-Object { "$($_.Resources)".Contains($folder) } | Select-Object -First 1
+				if ($found) { (Get-MpThreat -ThreatID $found.ThreatID -ErrorAction Stop).ThreatName }
+			} catch {}
+		}
+		if ($threat) { $status = "ОШИБКА: антивирус на ПК распознал установщик как вирус ($threat). Не запускайте этот файл" }
 		if ($UpdateVeyon -and $file.Name -like 'veyon-lab-*' -and $code -eq 4) { $status = 'OK, но удалённое управление не настроено (C:\ProgramData\Veyon-lab-setup.log на том ПК)' }
 		if ($UpdateVeyon -and $file.Name -like 'veyon-lab-*' -and $code -eq 3) { $status = 'ОШИБКА: на ПК открыт Veyon Master — закройте и повторите' }
 		if ($UpdateVeyon -and $status -eq 'OK') { $status = if ($veyon.Master) { 'OK, с приложением преподавателя' } else { 'OK, без приложения преподавателя (его там не было)' } }
@@ -202,7 +279,7 @@ $results = $jobs | Select-Object Computer, Status
 if ($Record) { Remove-Item -LiteralPath $answers -ErrorAction SilentlyContinue }
 $results | Format-Table -AutoSize -Wrap
 if ($results.Status -contains 'ОШИБКА, код 5') {
-	Write-Host 'Код 5 у установщиков Inno Setup — установка прервана на самом ПК. Часто программа там уже стоит: удалите старую или пройдите установку здесь.'
+	Write-Host 'Код 5 у установщиков Inno Setup — установка прервана на самом ПК. Часто программа там уже стоит: удалите старую или пройдите установку на ПК-образце.'
 }
 # код установщика — не про пароль; подсказываем только когда не удалось само подключение или копирование
 if ($results.Status -like 'ОШИБКА:*') { Write-Host 'Если неверен пароль, сохраните его заново: «Настройки» → «Установка программ».' }

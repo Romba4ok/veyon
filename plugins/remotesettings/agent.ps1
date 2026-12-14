@@ -884,9 +884,10 @@ function Get-SessionProcesses {
 	Get-Process | Where-Object { $sessions -contains $_.SessionId }
 }
 
+# свой процесс ($PID) исключён: сценарий сам powershell и работает в сеансе ученика
 function Get-UserPrograms {
 	Get-SessionProcesses | Where-Object {
-		$_.Path -and $_.Name -notlike 'veyon*' -and $_.Path -notmatch $KeepFolders -and
+		$_.Id -ne $PID -and $_.Path -and $_.Name -notlike 'veyon*' -and $_.Path -notmatch $KeepFolders -and
 		($SystemTools -contains $_.Name -or -not $_.Path.StartsWith("$env:SystemRoot\", [StringComparison]::OrdinalIgnoreCase))
 	}
 }
@@ -905,7 +906,8 @@ function Close-Programs {
 	# что не закрылось само (спрашивает о сохранении, сидит в трее), завершается
 	Get-UserPrograms | Stop-Process -Force -ErrorAction SilentlyContinue
 	Start-Sleep -Milliseconds 700
-	$left = @(Get-UserPrograms | ForEach-Object { $_.Name } | Sort-Object -Unique)
+	# msedgewebview2 — часть самой Windows (виджеты, поиск) и тут же запускается снова: это не программа ученика
+	$left = @(Get-UserPrograms | Where-Object Name -ne 'msedgewebview2' | ForEach-Object { $_.Name } | Sort-Object -Unique)
 	if ($left) { throw "не закрылись: $($left -join ', ')" }
 }
 
@@ -1031,9 +1033,12 @@ Add-Table security 'rules' 'Разрешающие входящие правил
 }
 Add-Info security 'Антивирус' 'sec.defender' 'Microsoft Defender' {
 	$m = try { Get-MpComputerStatus } catch { Unsupported 'Defender недоступен' }
-	"защита $(if ($m.RealTimeProtectionEnabled) { 'включена' } else { 'выключена' }), базы от $('{0:dd.MM.yyyy}' -f $m.AntivirusSignatureLastUpdated), защита от изменений $(if ($m.IsTamperProtected) { 'включена' } else { 'выключена' })"
+	"защита $(if ($m.RealTimeProtectionEnabled) { 'включена' } else { 'выключена' }), $(if ($m.AntivirusSignatureLastUpdated) { 'базы от {0:dd.MM.yyyy}' -f $m.AntivirusSignatureLastUpdated } else { 'баз нет' }), защита от изменений $(if ($m.IsTamperProtected) { 'включена' } else { 'выключена' })"
 }
-Add-Info security 'Антивирус' 'sec.antivirus' 'Зарегистрированные антивирусы' { (Get-CimInstance -Namespace root\SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue).displayName -join ', ' }
+Add-Info security 'Антивирус' 'sec.antivirus' 'Зарегистрированные антивирусы' {
+	$names = (Get-CimInstance -Namespace root\SecurityCenter2 -ClassName AntiVirusProduct -ErrorAction SilentlyContinue).displayName -join ', '
+	if ($names) { $names } else { 'нет' }
+}
 Add-Info security 'Политики' 'sec.uac' 'Контроль учётных записей (UAC)' { if ((Get-Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'EnableLUA' 1) -eq 1) { 'включён' } else { 'выключен' } }
 Add-Info security 'Политики' 'sec.idle' 'Блокировка при простое' {
 	$t = Get-Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'InactivityTimeoutSecs' 0

@@ -104,7 +104,7 @@ bool UserSessionControlPlugin::startFeature(VeyonMasterInterface& master, const 
 		const auto executeOnAllComputers =
 			computerControlInterfaces.size() >= master.filteredComputerControlInterfaces().size();
 
-		if (confirmFeatureExecution(feature, executeOnAllComputers, master.mainWindow()) == false)
+		if (confirmFeatureExecution(feature, executeOnAllComputers, computerControlInterfaces, master.mainWindow()) == false)
 		{
 			return true;
 		}
@@ -149,12 +149,24 @@ bool UserSessionControlPlugin::handleFeatureMessage(VeyonServerInterface& server
 
 
 
-bool UserSessionControlPlugin::confirmFeatureExecution(const Feature& feature, bool all, QWidget* parent)
+// кому уйдёт команда: одно имя или число ПК
+static QString confirmationTarget(const ComputerControlInterfaceList& computers)
+{
+	return QStringLiteral("<br><br>Кому: %1")
+		.arg(computers.size() == 1 ? computers.first()->computerName().toHtmlEscaped()
+								   : QStringLiteral("компьютеров: %1").arg(computers.size()));
+}
+
+
+
+bool UserSessionControlPlugin::confirmFeatureExecution(const Feature& feature, bool all,
+									  const ComputerControlInterfaceList& computers, QWidget* parent)
 {
 	if (feature == m_userLogoffFeature)
 	{
 		return MapTheme::confirmDestructive(parent, QStringLiteral("Подтверждение выхода пользователя"),
-									 all ? tr("Do you really want to log off <b>ALL</b> users?") : tr("Do you really want to log off the selected users?"),
+									 (all ? tr("Do you really want to log off <b>ALL</b> users?") : tr("Do you really want to log off the selected users?")) +
+										 confirmationTarget(computers),
 									 QStringLiteral("Разлогинить"));
 	}
 

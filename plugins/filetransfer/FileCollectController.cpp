@@ -55,6 +55,24 @@ const FileTransferConfiguration& FileCollectController::configuration() const
 
 
 
+void FileCollectController::setHurried(const ComputerControlInterface::Pointer& computer, bool on)
+{
+	if (computer->vncConnection() == nullptr)
+	{
+		return;
+	}
+	if (on)
+	{
+		computer->vncConnection()->setFramebufferUpdateInterval(0);
+	}
+	else
+	{
+		computer->setUpdateMode(computer->updateMode());
+	}
+}
+
+
+
 void FileCollectController::setCollectSourceDirectory(const QString& sourceDir)
 {
 	m_collectSourceDirectory = sourceDir;
@@ -266,6 +284,7 @@ void FileCollectController::start()
 
 		for (auto it = m_collections.constBegin(), end = m_collections.constEnd(); it != end; ++it)
 		{
+			setHurried(it.key(), true);
 			m_plugin->sendInitFileCollectionMessage(it.value(), it.key(),
 													m_collectSourceDirectory, m_filePattern, m_subfolderHandling);
 		}
@@ -294,6 +313,7 @@ void FileCollectController::stop()
 				it->cancel(tr("The collection was cancelled."));
 				Q_EMIT collectionChanged(it->id);
 			}
+			setHurried(it.key(), false);
 		}
 
 		Q_EMIT finished();
@@ -353,6 +373,7 @@ void FileCollectController::finishFileCollection(ComputerControlInterface::Point
 	}
 
 	collection->state = FileCollection::State::Finished;
+	setHurried(computerControlInterface, false);
 
 	Q_EMIT collectionChanged(collectionId);
 

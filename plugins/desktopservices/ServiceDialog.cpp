@@ -30,7 +30,22 @@ ServiceDialog::ServiceDialog(DesktopServiceObject::Type type, const Presets& pre
 {
 	auto label = new QLabel(isWebsite() ? QStringLiteral("Адрес сайта") : QStringLiteral("Приложения"));
 	label->setProperty("kind", QStringLiteral("subheading"));
-	body()->addWidget(label);
+	// приложения — двумя колонками: слева выбор, справа недавние и сохранённые наборы
+	auto left = body();
+	auto right = body();
+	if (isWebsite() == false)
+	{
+		setMinimumWidth(900);
+		auto columns = new QHBoxLayout;
+		columns->setSpacing(16);
+		left = new QVBoxLayout;
+		right = new QVBoxLayout;
+		left->setSpacing(8);
+		columns->addLayout(left, 3);
+		columns->addLayout(right, 2);
+		body()->addLayout(columns);
+	}
+	left->addWidget(label);
 
 	if (isWebsite())
 	{
@@ -42,36 +57,22 @@ ServiceDialog::ServiceDialog(DesktopServiceObject::Type type, const Presets& pre
 	}
 	else
 	{
-		m_apps = new QPlainTextEdit;
-		m_apps->setObjectName(QStringLiteral("commandValue"));
-		m_apps->setPlaceholderText(QStringLiteral("Например, notepad.exe"));
-		m_apps->setTabChangesFocus(true);
-		m_apps->setFixedHeight(84);
-		label->setBuddy(m_apps);
-		body()->addWidget(m_apps);
-		auto hint = new QLabel(QStringLiteral("Одно приложение на строку"));
-		hint->setProperty("kind", QStringLiteral("muted"));
-		body()->addWidget(hint);
-		auto picker = new ProgramPicker(computers);
-		picker->picked = [this](const QString&, const QString& path) {
-			// в кавычках: путь с пробелами иначе разорвётся на программу и ключи
-			const auto line = QLatin1Char('"') + path + QLatin1Char('"');
-			if (value().split(QLatin1Char('\n')).contains(line, Qt::CaseInsensitive) == false)
-			{
-				m_apps->appendPlainText(line);
-			}
-		};
-		body()->addWidget(picker);
+		m_apps = new ProgramPicker(computers);
+		m_apps->quotePaths = true;
+		m_apps->setCheckable([](const QString& typed) { return QStringList{typed}; });
+		label->setBuddy(m_apps->findChild<QLineEdit*>(QStringLiteral("programSearch")));
+		left->addWidget(m_apps);
 	}
-	m_error = addError(body(), "commandError");
-	markField(m_error, m_address ? static_cast<QWidget*>(m_address) : m_apps);
+	m_error = addError(left, "commandError");
+	markField(m_error, m_address ? static_cast<QWidget*>(m_address)
+								 : m_apps->findChild<QLineEdit*>(QStringLiteral("programSearch")));
 	if (m_address)
 	{
 		connect(m_address, &QLineEdit::textChanged, m_error, &QWidget::hide);
 	}
 	else
 	{
-		connect(m_apps, &QPlainTextEdit::textChanged, m_error, &QWidget::hide);
+		m_apps->changed = [this]() { m_error->hide(); };
 	}
 
 	auto history = new QFrame;
@@ -96,7 +97,11 @@ ServiceDialog::ServiceDialog(DesktopServiceObject::Type type, const Presets& pre
 	}
 	tabs->addStretch();
 	historyLayout->addLayout(tabs);
-	body()->addWidget(history);
+	right->addWidget(history);
+	if (isWebsite() == false)
+	{
+		right->addStretch();
+	}
 
 	auto recent = createRecent({}, historyKey(), "recent", isWebsite() ? Icon::Globe : Icon::Window,
 							   [this](const QString& value) { setText(value); });
@@ -177,6 +182,10 @@ ServiceDialog::ServiceDialog(DesktopServiceObject::Type type, const Presets& pre
 	connect(store, &QPushButton::clicked, this, storePreset);
 
 	validate = [this, name, storePreset]() {
+		if (m_apps)
+		{
+			m_apps->commit();
+		}
 		// Enter в поле названия сохраняет запись, а не запускает команду
 		if (name->hasFocus())
 		{
@@ -203,16 +212,7 @@ QString ServiceDialog::value() const
 		return m_address->text().trimmed();
 	}
 
-	QStringList apps;
-	const auto lines = m_apps->toPlainText().split(QLatin1Char('\n'));
-	for (const auto& line : lines)
-	{
-		if (line.trimmed().isEmpty() == false)
-		{
-			apps.append(line.trimmed());
-		}
-	}
-	return apps.join(QLatin1Char('\n'));
+	return m_apps->chosen().join(QLatin1Char('\n'));
 }
 
 
@@ -260,7 +260,7 @@ void ServiceDialog::setText(const QString& text)
 	}
 	else
 	{
-		m_apps->setPlainText(text);
+		m_apps->setChosen(text.split(QLatin1Char('\n'), Qt::SkipEmptyParts));
 	}
 }
 

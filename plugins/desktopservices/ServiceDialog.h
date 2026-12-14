@@ -9,7 +9,7 @@
 #include "DesktopServiceObject.h"
 
 class QLineEdit;
-class QPlainTextEdit;
+class ProgramPicker;
 
 class ServiceDialog : public CommandDialog
 {
@@ -43,7 +43,7 @@ private:
 	const DesktopServiceObject::Type m_type;
 	const Presets m_presets;
 	QLineEdit* m_address{nullptr};
-	QPlainTextEdit* m_apps{nullptr};
+	ProgramPicker* m_apps{nullptr};
 	QLabel* m_error{nullptr};
 	CommandList* m_saved{nullptr};
 };

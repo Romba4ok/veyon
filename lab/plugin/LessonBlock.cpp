@@ -13,6 +13,7 @@
 #include <tlhelp32.h>
 
 #include "LessonBlock.h"
+#include "PolicyRefresh.h"
 
 
 namespace
@@ -274,6 +275,7 @@ void LessonBlock::writeSites(const QStringList& hosts)
 			list.setValue(QString::number(FirstEntry + i), pattern.arg(hosts.at(i)));
 		}
 	}
+	refreshBrowserPolicies();
 }
 
 
@@ -289,6 +291,7 @@ void LessonBlock::removeSites()
 			list.remove(QString::number(FirstEntry + i));
 		}
 	}
+	refreshBrowserPolicies();
 }
 
 

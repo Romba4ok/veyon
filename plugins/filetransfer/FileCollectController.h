@@ -158,6 +158,9 @@ private:
 	// обрыв связи и молчащие ПК: сам протокол об этом не сообщает
 	void checkComputers();
 	void stopIfAllEnded();
+	// ядро Veyon отправляет очередной запрос на ПК, только когда от него что-то пришло (кадр раз в секунды),
+	// поэтому на время сбора соединение опрашивается без пауз; false возвращает обычный режим
+	static void setHurried(const ComputerControlInterface::Pointer& computer, bool on);
 
 	FileTransferPlugin* m_plugin = nullptr;
 

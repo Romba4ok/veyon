@@ -171,7 +171,7 @@ bool PowerControlFeaturePlugin::startFeature(VeyonMasterInterface& master, const
 	const auto executeOnAllComputers =
 		computerControlInterfaces.size() >= master.filteredComputerControlInterfaces().size();
 
-	if (confirmFeatureExecution(feature, executeOnAllComputers, master.mainWindow()) == false)
+	if (confirmFeatureExecution(feature, executeOnAllComputers, computerControlInterfaces, master.mainWindow()) == false)
 	{
 		return false;
 	}
@@ -309,12 +309,24 @@ bool PowerControlFeaturePlugin::eventFilter(QObject* watched, QEvent* event)
 
 
 
-bool PowerControlFeaturePlugin::confirmFeatureExecution(const Feature& feature, bool all, QWidget* parent)
+// кому уйдёт команда: одно имя или число ПК
+static QString confirmationTarget(const ComputerControlInterfaceList& computers)
+{
+	return QStringLiteral("<br><br>Кому: %1")
+		.arg(computers.size() == 1 ? computers.first()->computerName().toHtmlEscaped()
+								   : QStringLiteral("компьютеров: %1").arg(computers.size()));
+}
+
+
+
+bool PowerControlFeaturePlugin::confirmFeatureExecution(const Feature& feature, bool all,
+									  const ComputerControlInterfaceList& computers, QWidget* parent)
 {
 	if (feature == m_rebootFeature)
 	{
 		return MapTheme::confirmDestructive(parent, QStringLiteral("Подтверждение перезагрузки") /* в переводе Veyon опечатка */,
-					   all ? tr("Do you really want to reboot <b>ALL</b> computers?") : tr("Do you really want to reboot the selected computers?"),
+					   (all ? tr("Do you really want to reboot <b>ALL</b> computers?") : tr("Do you really want to reboot the selected computers?")) +
+						   confirmationTarget(computers),
 					   tr("Reboot"));
 	}
 	else if (feature == m_powerDownFeature ||
@@ -324,7 +336,8 @@ bool PowerControlFeaturePlugin::confirmFeatureExecution(const Feature& feature, 
 			 feature == m_powerDownDelayedFeature)
 	{
 		return MapTheme::confirmDestructive(parent, QStringLiteral("Подтверждение выключения"),
-					   all ? tr("Do you really want to power down <b>ALL</b> computers?") : tr("Do you really want to power down the selected computers?"),
+					   (all ? tr("Do you really want to power down <b>ALL</b> computers?") : tr("Do you really want to power down the selected computers?")) +
+						   confirmationTarget(computers),
 					   tr("Power down"));
 	}
 

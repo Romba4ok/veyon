@@ -629,7 +629,8 @@ static void checkSettingsFeatures(VeyonMaster& master, MainWindow* window, const
 	QTimer::singleShot(400, qApp, [&proposed]() {
 		if (auto dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
 		{
-			proposed = find<QLineEdit>(dialog, "commandValue")->text();
+			auto picker = static_cast<ProgramPicker*>(find<QWidget>(dialog, "sitePicker"));
+			proposed = picker ? picker->chosen().join(QLatin1Char('\n')) : QString();
 			dialog->reject();
 		}
 	});
@@ -786,7 +787,7 @@ static void checkHistory(VeyonMaster& master)
 // список программ в окне: ответ ПК подставляется, а выбор идёт щелчком мыши по строке
 static void pickProgram(QWidget* dialog, const ComputerControlInterface::Pointer& computer)
 {
-	auto picker = find<QWidget>(dialog, "programPicker");
+	auto picker = dialog->inherits("ProgramPicker") ? dialog : find<QWidget>(dialog, "programPicker");
 	const auto status = find<QLabel>(dialog, "programStatus")->text();
 	check(status.startsWith(QStringLiteral("Собираю")), "список программ запрошен у компьютеров");
 	QMetaObject::invokeMethod(picker, "receive", Q_ARG(QString, computer->computer().hostName()),
@@ -795,12 +796,31 @@ static void pickProgram(QWidget* dialog, const ComputerControlInterface::Pointer
 	auto list = find<QListWidget>(dialog, "programList");
 	check(list->count() == 2, "присланные программы в списке");
 	find<QLineEdit>(dialog, "programSearch")->setText(QStringLiteral("ste"));
-	check(list->count() == 1, "поиск по названию");
+	// в выборе с отметками над найденным есть ещё строка «Добавить»
+	check(list->findItems(QStringLiteral("Steam"), Qt::MatchStartsWith).size() == 1 &&
+		  list->findItems(QStringLiteral("Блокнот"), Qt::MatchStartsWith).isEmpty(), "поиск по названию");
 	wait(100);
-	const auto point = QPointF(list->visualItemRect(list->item(0)).center());
+	const auto point = QPointF(list->visualItemRect(list->item(list->count() - 1)).center());
 	mouse(list->viewport(), QEvent::MouseButtonPress, point);
 	mouse(list->viewport(), QEvent::MouseButtonRelease, point);
 	wait(100);
+}
+
+
+static ProgramPicker* pickerOf(QWidget* dialog, const char* name)
+{
+	// окно из другой DLL: у неё свой метаобъект, и qobject_cast вернул бы пусто
+	return static_cast<ProgramPicker*>(find<QWidget>(dialog, name));
+}
+
+
+// набранное в поле выбора добавляется по Enter
+static void typeInto(QWidget* dialog, const char* field, const QString& text)
+{
+	auto input = find<QLineEdit>(dialog, field);
+	input->setText(text);
+	QKeyEvent press(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+	QApplication::sendEvent(input, &press);
 }
 
 
@@ -983,13 +1003,13 @@ static void checkDialogs(VeyonMaster& master, MainWindow* window, const QString&
 			  "пустая история запуска занимает одну строку без лишних элементов");
 		click(dialog, "runCommand");
 		check(shown(dialog, "commandError"), "без приложений не запускается");
-		auto value = find<QPlainTextEdit>(dialog, "commandValue");
-		value->setPlainText(QStringLiteral("notepad.exe\ncalc.exe"));
+		typeInto(dialog, "programSearch", QStringLiteral("notepad.exe"));
+		typeInto(dialog, "programSearch", QStringLiteral("calc.exe"));
+		check(dialog->isVisible(), "Enter в поле добавляет приложение, а не запускает");
 		grab(dialog, "13-start-app");
-		value->setPlainText(QStringLiteral("notepad.exe\n\n  calc.exe  \n"));
 		click(dialog, "runCommand");
 	});
-	check(historyOf(master, "Applications") == QStringLiteral("notepad.exe\ncalc.exe"), "несколько приложений: пустые строки убраны");
+	check(historyOf(master, "Applications") == QStringLiteral("notepad.exe\ncalc.exe"), "несколько приложений отмечены");
 
 	inDialog(command(page, QStringLiteral("TextMessage")), [&](QDialog* dialog) {
 		check(find<QLineEdit>(dialog, "messageTitle")->text().isEmpty() == false, "заголовок сообщения подставлен");
@@ -1077,28 +1097,30 @@ static void checkDialogs(VeyonMaster& master, MainWindow* window, const QString&
 	check(historyOf(master, "CollectFolders") == QStringLiteral("Documents"), "исходная папка сбора в истории");
 
 	inDialog(command(page, QStringLiteral("LabExam")), [&](QDialog* dialog) {
-		find<QLineEdit>(dialog, "commandValue")->setText(QStringLiteral("file:///C:/windows"));
-		click(dialog, "runCommand");
-		check(dialog->isVisible() && shown(dialog, "commandError"), "экзамен: только адрес сайта");
-		find<QLineEdit>(dialog, "commandValue")->setText(QStringLiteral("https://exam.example.com"));
+		auto sites = pickerOf(dialog, "sitePicker");
+		sites->setChosen({});
+		typeInto(dialog, "commandValue", QStringLiteral("file:///C:/windows"));
+		check(dialog->isVisible() && shown(dialog, "commandError") && sites->chosen().isEmpty(), "экзамен: только адреса сайтов");
+		typeInto(dialog, "commandValue", QStringLiteral("https://exam.example.com https://tests.example.org"));
+		check(sites->chosen().size() == 2 && shown(dialog, "commandError") == false, "два сайта добавлены и отмечены");
 		CommandHistory::add(*master.userConfigurationObject(), QStringLiteral("ExamSites"), QStringLiteral("https://test.example.com"));
 		grab(dialog, "11-exam");
 	});
 	inDialog(command(page, QStringLiteral("LabExam")), [&](QDialog* dialog) {
-		find<QLineEdit>(dialog, "commandValue")->clear();
-		auto programs = find<QPlainTextEdit>(dialog, "examPrograms");
-		programs->clear();
+		pickerOf(dialog, "sitePicker")->setChosen({});
+		auto programs = pickerOf(dialog, "examPrograms");
+		programs->setChosen({});
+		programs->forget();
 		click(dialog, "runCommand");
 		check(dialog->isVisible() && shown(dialog, "commandError"), "экзамен без сайта и программ не начинается");
-		pickProgram(dialog, pc);
-		check(programs->toPlainText() == QStringLiteral("C:\\Program Files\\Steam\\steam.exe"), "программа добавлена в экзамен");
+		pickProgram(programs, pc);
+		check(programs->chosen() == QStringList{QStringLiteral("C:\\Program Files\\Steam\\steam.exe")}, "программа отмечена для экзамена");
 		grab(dialog, "11-exam-programs");
 	});
 	inDialog(command(page, QStringLiteral("StartApp")), [&](QDialog* dialog) {
-		auto value = find<QPlainTextEdit>(dialog, "commandValue");
-		value->clear();
+		auto value = pickerOf(dialog, "programPicker");
 		pickProgram(dialog, pc);
-		check(value->toPlainText() == QStringLiteral("\"C:\\Program Files\\Steam\\steam.exe\""),
+		check(value && value->chosen() == QStringList{QStringLiteral("\"C:\\Program Files\\Steam\\steam.exe\"")},
 			  "«Запустить приложение»: путь из списка в кавычках");
 		grab(dialog, "dialog-app-programs");
 	});
@@ -1189,7 +1211,7 @@ static void checkOtherWindows(VeyonMaster& master, MainWindow* window, const QSt
 	QTimer::singleShot(500, qApp, []() {
 		if (auto dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
 		{
-			find<QLineEdit>(dialog, "commandValue")->setText(QStringLiteral("https://exam.example.com"));
+			pickerOf(dialog, "sitePicker")->setChosen({QStringLiteral("https://exam.example.com")});
 			// следом откроется сообщение, что запись не начата
 			QTimer::singleShot(500, qApp, []() {
 				if (auto box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
@@ -1653,6 +1675,7 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 
 
 #include "viewercheck.h"
+#include "realcheck.h"
 #include <QWidgetAction>
 #include "collectcheck.h"
 
@@ -1832,7 +1855,7 @@ static int checkStyle(VeyonMaster& master, MainWindow* window, const QString& sh
 		check(dialog->focusWidget() == field, "фокус сразу в поле, а не на кнопке действия");
 		QKeyEvent tab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
 		QStringList order;
-		for (int i = 0; i < 10 && dialog->focusWidget(); ++i)
+		for (int i = 0; i < 12 && dialog->focusWidget(); ++i)
 		{
 			QApplication::sendEvent(dialog->focusWidget(), &tab);
 			order.append(dialog->focusWidget()->objectName());
@@ -1840,7 +1863,7 @@ static int checkStyle(VeyonMaster& master, MainWindow* window, const QString& sh
 		check(order.indexOf(QStringLiteral("cancelCommand")) >= 0 &&
 			  order.indexOf(QStringLiteral("runCommand")) == order.indexOf(QStringLiteral("cancelCommand")) + 1 &&
 			  order.value(order.indexOf(QStringLiteral("runCommand")) + 1) == QStringLiteral("commandValue"),
-			  "Tab: поле, программы, список, «Отмена», действие и снова поле");
+			  "Tab: поля и списки, «Отмена», действие и снова поле");
 	});
 	for (int i = 1; i <= 5; ++i)
 	{
@@ -2695,7 +2718,9 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 int main(int argc, char** argv)
 {
 	const auto demo = argc > 1 && qstrcmp(argv[1], "demo") == 0;
-	const auto live = argc > 1 && qstrcmp(argv[1], "live") == 0;
+	// настоящие ПК: ключ и экран, как у live
+	const auto real = argc > 1 && qstrcmp(argv[1], "real") == 0;
+	const auto live = argc > 1 && (qstrcmp(argv[1], "live") == 0 || real);
 	if (demo == false && live == false)
 	{
 		// снимки одинакового размера на любом экране
@@ -2811,6 +2836,10 @@ int main(int argc, char** argv)
 		window->show();
 		wait(500);
 		return checkViewer(master, window, *server, settings, shots);
+	}
+	if (real)
+	{
+		return checkReal(master, args[3], shots);
 	}
 	if (live)
 	{

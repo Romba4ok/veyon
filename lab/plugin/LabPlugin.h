@@ -129,7 +129,7 @@ private:
 	// на ПК преподавателя
 	ComputerControlInterfaceList m_examComputers;
 	QPointer<QDialog> m_examDialog;
-	QString m_examUrl;
+	QStringList m_examSites;
 	QStringList m_examPrograms;
 	QPointer<BlockDialog> m_blockDialog;
 	LessonBlock* m_block = nullptr;

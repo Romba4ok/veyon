@@ -1328,10 +1328,15 @@ void FileBrowserDialog::showMenu(const QPoint& position)
 		create->setEnabled(free);
 		add(create, QStringLiteral("Папку…"), "menuNewFolder", free, [this]() { m_newFolder->click(); });
 		add(create, QStringLiteral("Текстовый документ…"), "menuNewFile", free, [this]() {
-			const auto name = QInputDialog::getText(this, windowTitle(), QStringLiteral("Название файла:"), QLineEdit::Normal,
-													QStringLiteral("Новый документ.txt")).trimmed();
+			auto name = QInputDialog::getText(this, windowTitle(), QStringLiteral("Название файла:"), QLineEdit::Normal,
+											  QStringLiteral("Новый документ.txt")).trimmed();
 			if (name.isEmpty() == false)
 			{
+				// ввели только имя: без расширения ученик не откроет документ
+				if (name.contains(QLatin1Char('.')) == false)
+				{
+					name += QStringLiteral(".txt");
+				}
 				createFile(name);
 			}
 		});

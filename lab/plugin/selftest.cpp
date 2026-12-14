@@ -21,9 +21,16 @@ static bool policyOk()
 	const auto contains = [](const ExamGuard::PolicyValues& values, const QString& key, const QVariant& value) {
 		return values.contains(qMakePair(key, value));
 	};
-	const auto plain = ExamGuard::policyValues(QUrl(QStringLiteral("https://exam.example.com/test?id=1")));
-	const auto www = ExamGuard::policyValues(QUrl(QStringLiteral("https://www.example.com")));
-	return contains(plain, QStringLiteral("URLBlocklist/1"), QStringLiteral("*")) &&
+	const auto plain = ExamGuard::policyValues({QUrl(QStringLiteral("https://exam.example.com/test?id=1"))});
+	const auto www = ExamGuard::policyValues({QUrl(QStringLiteral("https://www.example.com"))});
+	// несколько сайтов: разрешён каждый, повторы не занимают строки списка
+	const auto two = ExamGuard::policyValues({QUrl(QStringLiteral("https://a.example.com/x")),
+											  QUrl(QStringLiteral("https://www.b.example.org")),
+											  QUrl(QStringLiteral("https://a.example.com/y"))});
+	return contains(two, QStringLiteral("URLAllowlist/1"), QStringLiteral("a.example.com")) &&
+		   contains(two, QStringLiteral("URLAllowlist/2"), QStringLiteral("www.b.example.org")) &&
+		   contains(two, QStringLiteral("URLAllowlist/3"), QStringLiteral("b.example.org")) &&
+		   contains(plain, QStringLiteral("URLBlocklist/1"), QStringLiteral("*")) &&
 		   contains(plain, QStringLiteral("URLAllowlist/1"), QStringLiteral("exam.example.com")) &&
 		   contains(www, QStringLiteral("URLAllowlist/1"), QStringLiteral("www.example.com")) &&
 		   contains(www, QStringLiteral("URLAllowlist/2"), QStringLiteral("example.com")) &&
@@ -32,8 +39,8 @@ static bool policyOk()
 
 static bool keysOk()
 {
-	const auto blocked = [](unsigned int vk, bool ctrl, bool alt, bool programs = false) {
-		return ExamGuard::isBlockedKey(vk, ctrl, alt, programs);
+	const auto blocked = [](unsigned int vk, bool ctrl, bool alt, bool programs = false, bool inBrowser = false) {
+		return ExamGuard::isBlockedKey(vk, ctrl, alt, programs, inBrowser);
 	};
 	return blocked(VK_LWIN, false, false) &&
 		   blocked(VK_TAB, false, true) &&		// Alt+Tab
@@ -61,6 +68,16 @@ static bool keysOk()
 		   blocked('S', true, false, true) == false &&
 		   blocked(VK_LWIN, false, false, true) &&
 		   blocked(VK_ESCAPE, true, false, true) &&
+		   blocked(VK_F1, false, false, true) &&			// справка открывает браузер
+		   blocked(VK_SNAPSHOT, false, false, true) &&	// «Ножницы»
+		   // в браузере при экзамене с программами — правила сайта, Alt+Tab к программам остаётся
+		   blocked('T', true, false, true, true) &&
+		   blocked('N', true, false, true, true) &&
+		   blocked('O', true, false, true, true) &&
+		   blocked('O', true, false, true) == false &&
+		   blocked(VK_F4, false, true, true, true) &&
+		   blocked(VK_TAB, false, true, true, true) == false &&
+		   blocked(VK_TAB, true, false) == false &&		// вкладки с сайтами
 		   policyOk();
 }
 
@@ -117,7 +134,13 @@ int main(int argc, char** argv)
 	if (args[1] == QStringLiteral("--exam"))
 	{
 		ExamGuard guard;
-		const auto started = guard.start(QUrl(args[2]));
+		QList<QUrl> sites;
+		const auto addresses = args[2].split(QLatin1Char(' '), Qt::SkipEmptyParts);
+		for (const auto& address : addresses)
+		{
+			sites.append(QUrl(address));
+		}
+		const auto started = guard.start(sites);
 		std::puts(started ? "exam mode for 20 seconds" : "FAIL: not started");
 		if (started == false)
 		{
@@ -127,6 +150,11 @@ int main(int argc, char** argv)
 		return app.exec();
 	}
 
+	// не должно падать, открыт «Пуск» или нет (COM уже инициализирован приложением Qt)
+	for (int i = 0; i < 20; ++i)
+	{
+		ExamGuard::isStartMenuOpen();
+	}
 	if (keysOk() == false)
 	{
 		std::puts("FAIL: exam keys");
