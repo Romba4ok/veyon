@@ -798,6 +798,7 @@ function Set-Startup($key, [bool]$enabled) {
 	$item = Get-Startup | Where-Object { "$($_.Where)|$($_.Name)" -eq $key } | Select-Object -First 1
 	if (-not $item) { throw 'записи автозагрузки уже нет' }
 	if ($item.Name -match 'Veyon') { throw 'автозагрузку Veyon менять нельзя' }
+	if (-not $enabled -and $item.Name -match 'SecurityHealth|Defender|Windows Security') { throw 'защиту Windows из автозагрузки не выключаем' }
 	$value = New-Object byte[] 12
 	$value[0] = if ($enabled) { 2 } else { 3 }
 	Set-Reg $item.Approved $item.Name $value 'Binary'

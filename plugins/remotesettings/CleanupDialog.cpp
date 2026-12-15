@@ -31,10 +31,10 @@ CleanupDialog::CleanupDialog(RemoteSettingsManager& manager, VeyonMasterInterfac
 		options->addWidget(box);
 		return box;
 	};
-	m_programs = option(QStringLiteral("Закрыть все программы и окна"), "cleanPrograms", true);
-	m_signOut = option(QStringLiteral("Выйти из аккаунтов и сайтов в браузерах"), "cleanSignOut", true);
+	m_programs = option(QStringLiteral("Закрыть все программы и окна"), "cleanPrograms", false);
+	m_signOut = option(QStringLiteral("Выйти из аккаунтов и сайтов в браузерах"), "cleanSignOut", false);
 	m_passwords = option(QStringLiteral("Удалить сохранённые в браузерах пароли"), "cleanPasswords", false);
-	m_wallpaper = option(QStringLiteral("Вернуть стандартные обои Windows"), "cleanWallpaper", true);
+	m_wallpaper = option(QStringLiteral("Вернуть стандартные обои Windows"), "cleanWallpaper", false);
 
 	auto hint = new QLabel(QStringLiteral("Несохранённые работы учеников пропадут. Файлы на компьютерах не удаляются."));
 	hint->setProperty("kind", QStringLiteral("muted"));

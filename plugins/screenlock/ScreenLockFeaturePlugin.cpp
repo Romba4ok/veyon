@@ -10,6 +10,7 @@
 #include "PlatformInputDeviceFunctions.h"
 #include "PlatformSessionFunctions.h"
 #include "ScreenLockFeaturePlugin.h"
+#include "OwnComputers.h"
 #include "VeyonServerInterface.h"
 
 
@@ -73,7 +74,8 @@ bool ScreenLockFeaturePlugin::controlFeature(Feature::Uid featureUid, Operation 
 		// the teacher's keyboard and mouse and cover Veyon Master, leaving no way
 		// to unlock the running session
 		auto lockControlInterfaces = computerControlInterfaces;
-		lockControlInterfaces.removeLocalHostInterfaces();
+		// без поиска имён в сети: штатный removeLocalHostInterfaces вешает Master на ПК с медленной сетью (lab: OwnComputers.h)
+		removeOwnComputers(lockControlInterfaces);
 
 		sendFeatureMessage(FeatureMessage{featureUid, FeatureCommand::StartLock}, lockControlInterfaces);
 

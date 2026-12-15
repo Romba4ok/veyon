@@ -22,6 +22,8 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QSet>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTableWidget>
@@ -271,6 +273,20 @@ QString unit(const QJsonObject& setting)
 }
 
 
+// у числа есть значение «никогда» (ноль): время до сна, до выключения экрана и т. п.
+bool hasNever(const QJsonObject& setting)
+{
+	return setting.value(QStringLiteral("min")).toInt() == 0 &&
+		   setting.value(QStringLiteral("unit")).toString().contains(QStringLiteral("никогда"));
+}
+
+
+QString numberText(const QJsonObject& setting, const QString& text, int result, bool ok)
+{
+	return ok && result == 0 && hasNever(setting) ? QStringLiteral("никогда") : text + QLatin1Char(' ') + unit(setting);
+}
+
+
 // как значение показывать человеку
 QString shown(const QJsonObject& setting)
 {
@@ -282,7 +298,7 @@ QString shown(const QJsonObject& setting)
 	}
 	if (type == QStringLiteral("number"))
 	{
-		return plain(value) + QLatin1Char(' ') + unit(setting);
+		return numberText(setting, plain(value), value.toInt(), value.isDouble());
 	}
 	if ((type == QStringLiteral("image") || type == QStringLiteral("text")) && value.toString().isEmpty())
 	{
@@ -1117,7 +1133,30 @@ void RemoteSettingsDialog::addRow(QVBoxLayout* layout, const QString& id, const 
 			line->addWidget(label(unit(setting), "muted"));
 			edit->setToolTip(setting.value(QStringLiteral("unit")).toString());
 		}
-		connect(edit, &QLineEdit::textEdited, this, [this, id, setting, note, mixed, number](const QString& text) {
+		// «никогда» — это 0: отдельный выбор, чтобы не угадывать число
+		QCheckBox* never = nullptr;
+		if (number && hasNever(setting))
+		{
+			never = new MapTheme::CheckBox;
+			never->setObjectName(id + QStringLiteral(".never"));
+			never->setText(QStringLiteral("Никогда"));
+			never->setChecked(mixed == false && value.isDouble() && value.toInt() == 0);
+			line->addWidget(never);
+			connect(never, &QCheckBox::clicked, this, [this, id, setting, note, mixed, edit](bool on) {
+				edit->setText(on ? QStringLiteral("0") : QString());
+				if (on)
+				{
+					setChange(id, setting, 0, QStringLiteral("никогда"), note,
+							  mixed == false && setting.value(QStringLiteral("value")).toInt() == 0);
+				}
+				else
+				{
+					setChange(id, setting, 0, QString(), note, true);
+					edit->setFocus();
+				}
+			});
+		}
+		connect(edit, &QLineEdit::textEdited, this, [this, id, setting, note, mixed, number, never](const QString& text) {
 			const auto original = setting.value(QStringLiteral("value"));
 			if (number)
 			{
@@ -1125,7 +1164,11 @@ void RemoteSettingsDialog::addRow(QVBoxLayout* layout, const QString& id, const 
 				const auto result = text.toInt(&ok);
 				const auto valid = ok && result >= setting.value(QStringLiteral("min")).toInt() &&
 								   result <= setting.value(QStringLiteral("max")).toInt();
-				setChange(id, setting, result, text + QLatin1Char(' ') + unit(setting),
+				if (never)
+				{
+					never->setChecked(valid && result == 0);
+				}
+				setChange(id, setting, result, numberText(setting, text, result, ok),
 						  note, valid == false || (mixed == false && original.toInt() == result));
 			}
 			else
@@ -1440,6 +1483,69 @@ void RemoteSettingsDialog::renderTables(QVBoxLayout* page)
 						 QStringLiteral("«%1» для: %2?").arg(action, names.join(QStringLiteral(", "))), true);
 				});
 				actions->addWidget(item);
+			}
+			if (data.id == QStringLiteral("startup"))
+			{
+				// всё, кроме выбранного (и Veyon с защитой Windows), выключается: лишние окна при входе пропадают
+				auto keep = button(QStringLiteral("Оставить только выбранные"));
+				keep->setObjectName(QStringLiteral("startup.keepOnly"));
+				connect(keep, &QPushButton::clicked, this, [this, view, id = data.id]() {
+					static const QRegularExpression protectedName(QStringLiteral("veyon|securityhealth|defender|windows security"),
+																  QRegularExpression::CaseInsensitiveOption);
+					QSet<int> chosen;
+					const auto selected = view->selectionModel()->selectedRows();
+					for (const auto& index : selected)
+					{
+						chosen.insert(index.row());
+					}
+					if (chosen.isEmpty())
+					{
+						QMessageBox::information(this, windowTitle(),
+												 QStringLiteral("Выделите в таблице то, что должно запускаться вместе с Windows. "
+																"Всё остальное будет выключено (включить обратно можно кнопкой «Включить»)."));
+						return;
+					}
+					QHash<QString, QJsonArray> changes;
+					QStringList kept;
+					int switchedOff = 0;
+					for (int r = 0; r < view->rowCount(); ++r)
+					{
+						const auto row = view->item(r, 0);
+						const auto keepIt = chosen.contains(r);
+						if (protectedName.match(row->text()).hasMatch())
+						{
+							continue;
+						}
+						if (keepIt)
+						{
+							kept.append(row->text());
+						}
+						else
+						{
+							++switchedOff;
+						}
+						const auto entries = row->data(Qt::UserRole).toStringList();
+						for (const auto& entry : entries)
+						{
+							const auto parts = entry.split(QLatin1Char('\n'));
+							changes[parts.first()].append(QJsonObject{
+								{QStringLiteral("id"), id}, {QStringLiteral("key"), parts.last()},
+								{QStringLiteral("value"), keepIt ? QStringLiteral("Включить") : QStringLiteral("Выключить")},
+								{QStringLiteral("title"), QStringLiteral("Автозагрузка: %1 — %2")
+															  .arg(keepIt ? QStringLiteral("оставить") : QStringLiteral("выключить"), row->text())}});
+						}
+					}
+					if (switchedOff == 0)
+					{
+						QMessageBox::information(this, windowTitle(), QStringLiteral("Лишнего в автозагрузке нет."));
+						return;
+					}
+					send(changes, m_scope->currentData().toString(),
+						 QStringLiteral("В автозагрузке останется только: %1.\nВыключить остальное (%2)? Veyon и защита Windows не трогаются.")
+							 .arg(kept.join(QStringLiteral(", ")), QString::number(switchedOff)),
+						 true);
+				});
+				actions->addWidget(keep);
 			}
 			actions->addStretch();
 			layout->addLayout(actions);

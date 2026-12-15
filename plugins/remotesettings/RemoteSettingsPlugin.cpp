@@ -16,6 +16,10 @@
 #include "VeyonMasterInterface.h"
 #include "VeyonServerInterface.h"
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 
 namespace
 {
@@ -251,8 +255,14 @@ void RemoteSettingsPlugin::runNext()
 	// удаление программ идёт долго, чтение — нет
 	m_deadline->start(apply ? 15 * 60 * 1000 : 3 * 60 * 1000);
 
+#ifdef Q_OS_WIN
+	// без этого на экране ПК, где идёт чтение настроек, мигает окно PowerShell (на ПК преподавателя это видно)
+	m_process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* arguments) {
+		arguments->flags = (arguments->flags & ~DWORD(CREATE_NEW_CONSOLE)) | CREATE_NO_WINDOW;
+	});
+#endif
 	m_process->start(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/WindowsPowerShell/v1.0/powershell.exe"),
-					 {QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"),
+					 {QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"), QStringLiteral("-WindowStyle"), QStringLiteral("Hidden"),
 					  QStringLiteral("-EncodedCommand"), QString::fromLatin1(encoded)});
 	m_process->write(QJsonDocument(input).toJson(QJsonDocument::Compact));
 	m_process->closeWriteChannel();

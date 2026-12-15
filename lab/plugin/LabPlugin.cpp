@@ -37,6 +37,7 @@
 #include "LessonBlock.h"
 #include "ProgramPicker.h"
 #include "ManagementAccess.h"
+#include "OwnComputers.h"
 #include "PlatformPluginInterface.h"
 #include "Recorder.h"
 #include "TaskWindows.h"
@@ -137,24 +138,10 @@ LabPlugin::~LabPlugin()
 
 
 
-// Свой ПК преподавателя убирается без поиска имён в сети: штатный removeLocalHostInterfaces ищет каждый ПК
-// на главном потоке, по две секунды на неотвечающий, и окно всё это время висит
+// Свой ПК преподавателя убирается без поиска имён в сети (master/src/OwnComputers.h)
 static void removeTeacherComputers(ComputerControlInterfaceList& computers)
 {
-	const auto name = QHostInfo::localHostName();
-	const auto addresses = QNetworkInterface::allAddresses();
-	for (auto it = computers.begin(); it != computers.end();)
-	{
-		const auto host = HostAddress::parseHost((*it)->computer().hostName());
-		const QHostAddress address(host);
-		const auto teacher = address.isNull()
-			? host.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) == 0 ||
-			  host.section(QLatin1Char('.'), 0, 0).compare(name, Qt::CaseInsensitive) == 0 ||
-			  // имя ПК на связи уже известно системе, так что этот поиск мгновенный
-			  ((*it)->state() == ComputerControlInterface::State::Connected && HostAddress(host).isLocalHost())
-			: address.isLoopback() || addresses.contains(address);
-		it = teacher ? computers.erase(it) : it + 1;
-	}
+	removeOwnComputers(computers);
 }
 
 
