@@ -1,163 +1,90 @@
-# Veyon - Virtual Eye On Networks
+# Veyon Lab
 
-[![.github/workflows/build.yml](https://github.com/veyon/veyon/actions/workflows/build.yml/badge.svg?branch=4.5)](https://github.com/veyon/veyon/actions/workflows/build.yml)
-[![Latest stable release](https://img.shields.io/github/release/veyon/veyon.svg?maxAge=3600)](https://github.com/veyon/veyon/releases)
-[![Overall downloads on Github](https://img.shields.io/github/downloads/veyon/veyon/total.svg?maxAge=3600)](https://github.com/veyon/veyon/releases)
-[![Documentation Status](https://readthedocs.org/projects/veyon/badge/?version=latest)](https://docs.veyon.io/)
-[![Localise on Transifex](https://img.shields.io/badge/localise-on_transifex-green.svg)](https://app.transifex.com/veyon-solutions/veyon/)
-[![license](https://img.shields.io/badge/license-GPLv2-green.svg)](LICENSE)
+Форк [Veyon](https://veyon.io) 4.11.6 для компьютерного класса колледжа: новый интерфейс преподавателя с картой
+кабинетов, режим экзамена, блокировка сайтов и программ, запись экранов, удалённое обновление Veyon и установка
+программ на выбранные компьютеры, настройки Windows на ПК учеников. Всё остальное — обычный Veyon: просмотр
+экранов, управление, показ, блокировка экрана, сообщения, раздача файлов.
 
+Лицензия — GPL-2.0, как у Veyon. К Veyon Solutions проект не относится; оригинал: <https://github.com/veyon/veyon>.
+Только Windows (x64). Работа идёт в ветке `lab` (от тега `v4.11.6`).
 
-## What is Veyon?
+<p>
+<img src="docs/screenshots/kabinet.png" width="49%" alt="Карта кабинетов: кабинет с компьютерами">
+<img src="docs/screenshots/computers.png" width="49%" alt="Компьютеры: сетка мониторинга и панель команд">
+</p>
 
-Veyon is a free and open source software for monitoring and controlling
-computers across multiple platforms. Veyon supports you in teaching in digital
-learning environments, performing virtual trainings or giving remote support.
+## Что добавлено
 
-The following features are available in Veyon:
+| | |
+|---|---|
+| **Карта кабинетов** | Этажи, подложка, границы кабинетов, расстановка компьютеров, импорт и экспорт CSV. Кабинеты и компьютеры берутся из каталога Veyon. |
+| **Компьютеры** | Сетка мониторинга в новом оформлении. Команды идут выделенным ПК, а если ничего не выделено — всем показанным. |
+| **Экзамен** | Сайты (до 20, вкладками) и программы, которые можно открыть; блокировка клавиш, лишних окон и других браузеров; запись экранов; ПК сам выходит из режима, если связь пропала на 3 минуты. |
+| **Блокировка** | Сайты и программы на время урока: 90 минут, 3 часа или пока не снимут. Переживает перезагрузку. |
+| **Запись экранов** | По одному mp4 на компьютер. |
+| **Файлы ПК** | Смотреть папки ученика, отправлять и забирать файлы. |
+| **Панель управления** | Настройки Windows на ПК учеников: сеть, устройства, питание, учётные записи и др. Список фиксированный, произвольных команд нет. |
+| **Навести порядок** | Закрывает программы и окна учеников, выходит из аккаунтов в браузерах, по отдельной галочке удаляет сохранённые пароли. Файлы учеников не трогает. |
+| **Обновить Veyon** | Обновление Veyon и этих модулей на выбранных ПК по сети. |
+| **Установить программу** | MSI или EXE на выбранные ПК; окно установщика Inno Setup можно пройти один раз на ПК-образце, и ответы повторятся на остальных. |
+| **Командная строка** | `cmd` сразу на выбранных ПК, вывод по каждому. |
+| **Оформление** | Бело-оранжевая тема для Master, Configurator и установщика, логотип колледжа. |
 
-  * Overview: monitor all computers in one or multiple locations or classrooms
-  * Remote access: view or control computers to watch and support users
-  * Demo: broadcast the teacher's screen in realtime (fullscreen/window)
-  * Screen lock: draw attention to what matters right now
-  * Communication: send text messages to students
-  * Start and end lessons: log in and log out users all at once
-  * Screenshots: record learning progress and document infringements
-  * Programs & websites: launch programs and open website URLs remotely
-  * Teaching material: distribute and open documents, images and videos easily
-  * Administration: power on/off and reboot computers remotely
+<p>
+<img src="docs/screenshots/exam.png" width="49%" alt="Окно запуска экзамена">
+<img src="docs/screenshots/configurator.png" width="49%" alt="Veyon Configurator в том же оформлении">
+</p>
 
+Подробности по каждой кнопке, проверкам и ограничениям — [`lab/README.md`](lab/README.md).
 
-## License
+## Установка
 
-Copyright (c) 2004-2026 Tobias Junghans / Veyon Solutions.
+Готовый установщик — в [Releases](../../releases): `veyon-lab-4.11.6-setup.exe`. В нём официальный Veyon 4.11.6 и наши
+модули. Запускать от администратора на каждом ПК.
 
-See the file COPYING for the GNU GENERAL PUBLIC LICENSE.
+- **Где Veyon уже есть**, он обновляется без окон; Master остаётся только там, где уже был.
+- **Где Veyon нет**, открывается мастер установки: чей это ПК (ученика или преподавателя), папка, ход и итог.
+- Ключи для сценариев: `/S` тихо, `/UPDATEONLY` только там, где Veyon уже стоит, `/MASTER` поставить и приложение
+  преподавателя. Журнал — `C:\ProgramData\Veyon-lab-setup.log`.
 
+> **Внимание.** В установщик из Releases зашит открытый ключ преподавателя колледжа, и каждый ПК, где его запустили,
+> начинает доверять этому ключу. Для своего класса соберите установщик сами на ПК преподавателя: ключ берётся из его
+> Veyon. Закрытый ключ в установщик не попадает.
 
-## Installation and configuration
+После установки на ПК ученика нужны права администратора только один раз; дальше всё делается кнопками Master. WinRM
+на ученическом ПК закрыт для всей сети: Master открывает его для своего адреса по ключу Veyon на 12 часов.
 
-Please refer to the official Veyon Administrator Manual at https://docs.veyon.io/en/latest/admin/index.html
-for information on the installation and configuration of Veyon.
+## Сборка
 
+Нужны Qt 6.10.3 (`win64_mingw`), MinGW 13, CMake, Ninja, распакованный официальный Veyon 4.11.6, заголовки QCA и
+[Inno Setup 6](https://jrsoftware.org/isinfo.php) для мастера установки. Команды по шагам — в
+[`lab/README.md`](lab/README.md), раздел «Сборка плагина»:
 
-## Usage
+1. `lab/plugin` — `lab.dll`, `remotesettings.dll`, `filebrowser.dll` (нужны и преподавателю, и ученикам);
+2. `lab/master` — `veyon-master.exe` и плагины Master, проверочная программа `mapcheck`;
+3. `lab/installer/build.ps1 -Official <veyon-4.11.6.0-win64-setup.exe>` — установщик в `lab/dist`.
 
-Please refer to the official Veyon User Manual at https://docs.veyon.io/en/latest/user/index.html
-for information on how to use Veyon.
+Upstream-часть собирается как обычный Veyon, см. [`README.veyon.md`](README.veyon.md).
 
+## Устройство репозитория
 
-## Veyon on Linux
+- `lab/` — всё своё: плагины, установщик, скрипты, проверки, логотип (`lab/brand`).
+- `master/src/` — изменённый Veyon Master (карта, «Компьютеры», «Настройки», тема `MapTheme`).
+- `plugins/{remoteaccess,desktopservices,textmessage,filetransfer,remotesettings,filebrowser}` — плагины Veyon с новым видом окон.
+- Остальное — как в upstream; `3rdparty/` и `translations/` не менялись.
 
-### Downloading sources
+## Лицензии и состав
 
-First grab the latest sources by cloning the Git repository and fetching all submodules:
+- Исходный код — GPL-2.0 (`COPYING`). Установщик из Releases содержит официальный Veyon 4.11.6 (GPL-2.0, исходники:
+  <https://github.com/veyon/veyon/tree/v4.11.6>) и наши изменения (этот репозиторий, тег релиза).
+- `ffmpeg.exe` для записи экранов — сборка *essentials* с <https://www.gyan.dev/ffmpeg/builds/> (GPL-3.0, отдельная
+  программа; исходники — на <https://ffmpeg.org>).
+- Шрифты Inter и Manrope — SIL OFL (`master/resources/fonts`).
+- Логотип и название колледжа в `lab/brand` не входят в лицензию GPL: в своей сборке замените их.
 
-	git clone --recursive https://github.com/veyon/veyon.git && cd veyon
+## Известные ограничения
 
-
-### Installing dependencies
-
-Requirements for Debian-based distributions:
-
-- Build tools: g++ libc6-dev make cmake dpkg-dev
-- Qt5: qtbase5-dev qtbase5-private-dev qtbase5-dev-tools qttools5-dev qttools5-dev-tools
-- X11: xorg-dev libxtst-dev libfakekey-dev
-- libjpeg: libjpeg-dev provided by libjpeg-turbo8-dev or libjpeg62-turbo-dev
-- zlib: zlib1g-dev
-- OpenSSL: libssl-dev
-- PAM: libpam0g-dev
-- procps: libprocps-dev
-- LZO: liblzo2-dev
-- QCA: libqca-qt5-2-dev
-- LDAP: libldap2-dev
-- SASL: libsasl2-dev
-
-As root you can run
-
-	apt install g++ libc6-dev make cmake qtbase5-dev qtbase5-private-dev \
-	            qtbase5-dev-tools qttools5-dev qttools5-dev-tools \
-	            xorg-dev libxtst-dev libfakekey-dev libjpeg-dev zlib1g-dev libssl-dev libpam0g-dev \
-	            libprocps-dev liblzo2-dev libqca-qt5-2-dev libldap2-dev \
-	            libsasl2-dev
-
-
-
-Requirements for RedHat-based distributions:
-
-- Build tools: gcc-c++ make cmake rpm-build
-- Qt5: qt5-devel qt5-qtbase-private-devel
-- X11: libXtst-devel libXrandr-devel libXinerama-devel libXcursor-devel libXrandr-devel libXdamage-devel libXcomposite-devel libXfixes-devel libfakekey-devel
-- libjpeg: libjpeg-turbo-devel
-- zlib: zlib-devel
-- OpenSSL: openssl-devel
-- PAM: pam-devel
-- procps: procps-devel
-- LZO: lzo-devel
-- QCA: qca-devel qca-qt5-devel
-- LDAP: openldap-devel
-- SASL: cyrus-sasl-devel
-
-As root you can run
-
-	dnf install gcc-c++ make cmake rpm-build qt5-devel libXtst-devel libXrandr-devel libXinerama-devel libXcursor-devel \
-             libXrandr-devel libXdamage-devel libXcomposite-devel libXfixes-devel libjpeg-turbo-devel zlib-devel \
-             openssl-devel pam-devel procps-devel lzo-devel qca-devel qca-qt5-devel openldap-devel cyrus-sasl-devel
-
-
-### Configuring and building sources
-
-Run the following commands:
-
-	mkdir build
-	cd build
-	cmake ..
-	make -j4
-
-NOTE: If you want to build a .deb or .rpm package for this software, instead of the provided cmake command, you should use:
-
-	cmake -DCMAKE_INSTALL_PREFIX=/usr ..
-
-to install package files in /usr instead of /usr/local.
-
-If some requirements are not fullfilled, CMake will inform you about it and
-you will have to install the missing software before continuing.
-
-You can now generate a package (.deb or .rpm depending what system you are in).
-
-For generating a package you can run
-
-	fakeroot make package
-
-Then you'll get something like veyon_x.y.z_arch.deb or veyon-x.y.z.arch.rpm
-
-Alternatively you can install the built binaries directly (not recommended for
-production systems) by running the following command as root:
-
-	make install
-
-### Arch linux
-
-A PKGBUILD can be found in the [AUR](https://aur.archlinux.org/packages/veyon/).
-
-### PPA
-
-This PPA contains official Veyon packages for Ubuntu suitable for use both on desktop computers and ARM boards (e.g. Raspberry Pi). Even though only packages for LTS releases are available they should work for subsequent non-LTS releases as well.
-
-	sudo add-apt-repository ppa:veyon/stable
-	sudo apt-get update
-
-## Join development
-
-If you are interested in Veyon, its programming, artwork, testing or something like that, you're welcome to participate in the development of Veyon!
-
-Before starting the implementation of a new feature, please always open an issue at https://github.com/veyon/veyon/issues to start a discussion about your intended implementation. There may be different ideas, improvements, hints or maybe an already ongoing work on this feature.
-
-## Join translation team
-
-Veyon and its documentation are translated at the Transifex platform. Please go to https://app.transifex.com/veyon-solutions/veyon and join the corresponding translation team. Please DO NOT submit pull requests for modified translation files since this would require manual Transifex synchronizations on our side.
-
-## More information
-
-* https://veyon.io/
-* https://docs.veyon.io/
+- `lab.dll` работает только с Veyon 4.11.6; на другой версии сервер ученика может падать. Обновляйте ПК кнопкой «Обновить Veyon».
+- После обновления Veyon у части ПК захват экрана зависает при старте и показывается «Ошибка входа»; причина не найдена.
+- Значок у часов и экран блокировки на ПК ученика остаются от Veyon: они внутри официальных файлов.
+- Установку на ПК без Veyon мастером ещё нужно проверить на живом компьютере.

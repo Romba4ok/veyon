@@ -53,6 +53,10 @@ MainWindow::MainWindow(VeyonMaster& masterCore, QWidget* parent) :
 #endif
 
 	ui->setupUi(this);
+	// логотип колледжа: в .ui стоит значок Veyon, а окнам плагинов хватает значка программы
+	const QIcon logo(QStringLiteral(":/brand/logo.png"));
+	QApplication::setWindowIcon(logo);
+	setWindowIcon(logo);
 
 	restoreState(QByteArray::fromBase64(m_master.userConfig().windowState().toUtf8()));
 	restoreGeometry(QByteArray::fromBase64(m_master.userConfig().windowGeometry().toUtf8()));

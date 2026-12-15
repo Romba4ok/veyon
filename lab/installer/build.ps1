@@ -44,9 +44,47 @@ Copy-Item "$dist\veyon-master.exe" "$payload\master\"
 if (Test-Path "$dist\ffmpeg.exe") { Copy-Item "$dist\ffmpeg.exe" "$payload\master\" }
 else { Write-Warning 'нет dist\ffmpeg.exe: на новых ПК преподавателя не будет записи экранов' }
 
+# мастер установки для ПК без Veyon: картинки в цветах Master рисуются здесь же
+$iscc = Join-Path $Toolchain 'inno\ISCC.exe'
+if (-not (Test-Path -LiteralPath $iscc)) { throw "нет $iscc — поставьте Inno Setup в $Toolchain\inno" }
+Add-Type -AssemblyName System.Drawing
+$brand = Join-Path (Split-Path $here) 'brand'
+function New-Banner([string]$path, [int]$width, [int]$height, [switch]$Small) {
+	$bitmap = New-Object Drawing.Bitmap $width, $height, ([Drawing.Imaging.PixelFormat]::Format24bppRgb)
+	$g = [Drawing.Graphics]::FromImage($bitmap)
+	$g.SmoothingMode = 'AntiAlias'
+	$g.InterpolationMode = 'HighQualityBicubic'
+	$g.TextRenderingHint = 'AntiAliasGridFit'
+	$g.Clear($(if ($Small) { [Drawing.Color]::White } else { [Drawing.Color]::FromArgb(201, 75, 0) }))	# MapTheme::ActionFill
+	$logo = [Drawing.Image]::FromFile("$brand\logo.png")
+	if ($Small) {
+		$g.DrawImage($logo, 0, 0, $width, $height)
+	} else {
+		$unit = $width / 164.0
+		$g.DrawImage($logo, [single](18 * $unit), [single](26 * $unit), [single](128 * $unit), [single](128 * $unit))
+		$title = New-Object Drawing.Font 'Segoe UI', (26 * $unit), ([Drawing.FontStyle]::Bold), ([Drawing.GraphicsUnit]::Pixel)
+		$note = New-Object Drawing.Font 'Segoe UI', (13 * $unit), ([Drawing.FontStyle]::Regular), ([Drawing.GraphicsUnit]::Pixel)
+		$g.DrawString('Veyon', $title, [Drawing.Brushes]::White, [single](20 * $unit), [single](170 * $unit))
+		$g.DrawString("Колледж`nКаспийского`nуниверситета", $note, [Drawing.Brushes]::White, [single](22 * $unit), [single](210 * $unit))
+	}
+	$logo.Dispose()
+	$g.Dispose()
+	$bitmap.Save($path, [Drawing.Imaging.ImageFormat]::Bmp)
+	$bitmap.Dispose()
+}
+Copy-Item -LiteralPath "$brand\logo.ico" -Destination $work
+Copy-Item -LiteralPath "$brand\logo.ico" -Destination $payload
+New-Banner "$work\wizard-164.bmp" 164 314
+New-Banner "$work\wizard-328.bmp" 328 628
+New-Banner "$work\small-55.bmp" 55 55 -Small
+New-Banner "$work\small-110.bmp" 110 110 -Small
+Copy-Item -LiteralPath "$here\wizard.iss" -Destination $work
+& $iscc /Q "/DVersion=$version" "/O$payload" "$work\wizard.iss"
+if ($LASTEXITCODE) { throw 'wizard.iss не собран' }
+
 # windres и g++ не читают пути с кириллицей — сборка идёт в папке инструментов
 Copy-Item "$here\setup.cpp", "$here\setup.manifest" $work
-Set-Content -LiteralPath "$work\setup.rc" -Value '1 24 "setup.manifest"' -Encoding ascii
+Set-Content -LiteralPath "$work\setup.rc" -Value '1 24 "setup.manifest"', '1 ICON "logo.ico"' -Encoding ascii
 Push-Location $work
 try {
 	& "$env:SystemRoot\System32\tar.exe" -a -cf payload.zip -C payload *

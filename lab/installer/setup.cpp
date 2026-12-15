@@ -1,6 +1,7 @@
 // Самораспаковывающийся установщик: к этому exe дописаны zip и его длина (8 байт).
 // Распаковывает в новую папку внутри Program Files (обычный пользователь туда не пишет),
-// запускает setup.ps1 с переданными ключами и возвращает его код выхода.
+// запускает setup.ps1 с переданными ключами и возвращает его код выхода. Двойной щелчок там, где Veyon
+// ещё нет, открывает мастер установки (wizard.iss); там, где есть, — обновление без вопросов.
 #include <windows.h>
 #include <shellapi.h>
 
@@ -87,16 +88,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 		else if (argument == L"/MASTER") options += L" -Master";
 	}
 
-	// где Veyon уже есть, обновляется то, что стоит. Где его нет, двойной щелчок спрашивает, чей это ПК
-	if (!silent && options.empty() && !veyonInstalled())
-	{
-		const auto answer = MessageBoxW(nullptr, L"Установить приложение преподавателя (Veyon Master)?\n\n"
-										L"Да — это компьютер преподавателя или админа.\n"
-										L"Нет — это компьютер ученика.", L"Veyon",
-										MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2);
-		if (answer != IDYES && answer != IDNO) return 2;
-		if (answer == IDYES) options += L" -Master";
-	}
+	// где Veyon уже есть, обновляется то, что стоит. Где его нет, чей это ПК и куда ставить, спросит мастер
+	const auto wizard = !silent && options.empty() && !veyonInstalled();
 
 	wchar_t programs[MAX_PATH], system[MAX_PATH];
 	GetEnvironmentVariableW(L"ProgramFiles", programs, MAX_PATH);
@@ -108,12 +101,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 	if (fs::create_directory(folder, error) && extractPayload(folder / "payload.zip") &&
 		run(L"\"" + std::wstring(system) + L"\\tar.exe\" -xf payload.zip", folder) == 0)
 	{
-		code = run(L"\"" + std::wstring(system) + L"\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile "
-				   L"-NonInteractive -ExecutionPolicy Bypass -File setup.ps1" + options, folder);
+		code = wizard ? run(L"\"" + (folder / "wizard.exe").wstring() + L"\" /PAYLOAD=\"" + folder.wstring() + L"\"", folder)
+					  : run(L"\"" + std::wstring(system) + L"\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile "
+							L"-NonInteractive -ExecutionPolicy Bypass -File setup.ps1" + options, folder);
 	}
 	fs::remove_all(folder, error);
 
-	if (!silent)
+	// мастер сам показывает, чем всё кончилось
+	if (!silent && !wizard)
 	{
 		const auto text = code == 0 ? L"Veyon установлен." :
 						  code == 4 ? L"Veyon установлен, но удалённое управление не включилось. Подробности: C:\\ProgramData\\Veyon-lab-setup.log" :

@@ -2,7 +2,8 @@
 # Нет Veyon Master — он не появится; есть — заменяется на нашу сборку вместе с его модулями.
 param(
 	[switch]$UpdateOnly,   # только там, где Veyon уже стоит
-	[switch]$Master        # поставить приложение преподавателя и там, где его не было
+	[switch]$Master,       # поставить приложение преподавателя и там, где его не было
+	[string]$Dir           # папка из мастера установки; действует только там, где Veyon ещё нет
 )
 $ErrorActionPreference = 'Stop'
 $log = "$env:ProgramData\Veyon-lab-setup.log"
@@ -130,6 +131,19 @@ function Set-MasterElevation {
 	}
 }
 
+# У Configurator значок внутри официального exe, поэтому логотип задаётся ярлыкам. Ярлыкам Master тоже: для кнопки на
+# панели задач Windows берёт значок ярлыка и долго держит в кэше прежний значок того же exe.
+function Set-ShortcutIcons([string]$veyon) {
+	$shell = New-Object -ComObject WScript.Shell
+	$folders = "$env:ProgramData\Microsoft\Windows\Start Menu", "$env:PUBLIC\Desktop"
+	foreach ($link in Get-ChildItem -Path $folders -Filter *.lnk -Recurse -ErrorAction SilentlyContinue) {
+		$shortcut = $shell.CreateShortcut($link.FullName)
+		if ($shortcut.TargetPath -notmatch '\\veyon-(master|configurator)\.exe$') { continue }
+		$shortcut.IconLocation = "$veyon\logo.ico,0"
+		$shortcut.Save()
+	}
+}
+
 # WinRM — для «Обновить Veyon», «Установить программу» и «Командной строки». Закрыт для всех: Veyon Master
 # открывает его для своего адреса по ключу (plugin\ManagementAccess.cpp), поэтому адреса здесь не нужны.
 function Enable-Management {
@@ -168,6 +182,8 @@ try {
 
 	$options = @('/S')
 	if (-not $withMaster) { $options += '/NoMaster' }
+	# NSIS: /D всегда последним и без кавычек, даже с пробелами в пути
+	if (-not $veyon -and $Dir) { $options += "/D=$Dir" }
 	Note "установка: было $(if ($veyon) { $veyon } else { 'не установлено' }), Master: $withMaster"
 	if ($veyon) { Stop-Veyon $veyon }
 	$setup = Start-Process -FilePath $official.FullName -ArgumentList $options -Wait -PassThru
@@ -189,12 +205,14 @@ try {
 			Copy-Item -LiteralPath "$payload\master\veyon-master.exe" -Destination "$veyon\" -Force
 			if (Test-Path -LiteralPath "$payload\master\ffmpeg.exe") { Copy-Item -LiteralPath "$payload\master\ffmpeg.exe" -Destination "$veyon\" -Force }
 		}
+		Copy-Item -LiteralPath "$payload\logo.ico" -Destination "$veyon\" -Force
 		try { Import-TeacherKey $veyon $payload } catch { Note "ключ преподавателя: $($_.Exception.Message)" }
 	} finally {
 		Start-Service VeyonService
 	}
 	# не получилось — Veyon всё равно установлен
 	try { Protect-PrivateKey $withMaster } catch { Note "права на закрытый ключ: $($_.Exception.Message)" }
+	if ($withMaster) { try { Set-ShortcutIcons $veyon } catch { Note "значки ярлыков: $($_.Exception.Message)" } }
 	if ($withMaster) { try { Set-MasterElevation } catch { Note "ярлыки Master: $($_.Exception.Message)" } }
 	try { Enable-WakeOnLan } catch { Note "Wake-on-LAN: $($_.Exception.Message)" }
 	$server = foreach ($i in 1..30) {

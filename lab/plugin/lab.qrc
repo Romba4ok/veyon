@@ -1,5 +1,8 @@
 <RCC>
 	<qresource prefix="/">
+		<file>check.png</file>
+		<file>arrow-down.png</file>
+		<file>arrow-up.png</file>
 		<file alias="install.ps1">../install.ps1</file>
 		<file alias="console.ps1">../console.ps1</file>
 		<file alias="lab-trust.ps1">../lab-trust.ps1</file>

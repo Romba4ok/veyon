@@ -1,6 +1,6 @@
 # Veyon
 
-Клон https://github.com/veyon/veyon (C++/Qt, CMake, GPL-2.0) для доработки своими дополнениями. Подробности: `README.md`.
+Клон https://github.com/veyon/veyon (C++/Qt, CMake, GPL-2.0) для доработки своими дополнениями. Подробности: `README.md` (наш), `lab/README.md`; общий README Veyon — `README.veyon.md`.
 
 ## Где что
 - `plugins/<имя>/` — функции-дополнения; каждая папка подхватывается автоматически (`plugins/CMakeLists.txt`). Образец: `plugins/textmessage/`.
@@ -9,7 +9,7 @@
 - `tests/unit/` — тесты.
 
 ## Сборка (на этой машине ещё не проверялась)
-Linux (зависимости — в `README.md`):
+Linux (зависимости — в `README.veyon.md`):
 
     mkdir build && cd build
     cmake -DWITH_TESTS=ON ..
@@ -23,7 +23,9 @@ Windows: кросс-сборка MinGW из Linux, скрипт `.ci/windows/bui
 - «Карта кабинетов», «Компьютеры», «Настройки» — прямо в `master/src/` (`MasterShell`, `ComputersPage`, `SettingsPage`, `ComputerCsv`, `PlanFile`, `Map*`, `Floor*`, `RoomCanvas`; из upstream-файлов тронуты `MainWindow`, `UserConfig.h`, `ComputerMonitoring{Widget,Model}`, `VeyonMaster.cpp`, `main.cpp`, `ComputerItemDelegate.h`). Сборка Master и проверка `mapcheck` — `lab/master/`, команды в `lab/README.md`; после правок прогонять режимы `create`, `restore`, `template`, `viewer`, `collect`, после правок оформления — ещё `style`. Оформление — бело-оранжевое, только светлая тема, без градиентов и тяжёлых теней. Цвета заданы только в списке `MAP_THEME_COLORS` (`master/src/MapTheme.h`), в стилях — `@Primary` и т. п. через `MapTheme::resolve()`; главные кнопки используют ActionFill (#C94B00) с белой надписью, поля в фокусе — оранжевую рамку. Синий — смысловой цвет значка перезагрузки. Иконки команд заданы в master/resources/menu-icons.svg; menu-icons.png хранит их альфа-маски при 4× для поставки без QtSvg. Опасное действие до подтверждения — красная рамка (`kind=danger`), кнопка подтверждения — красная (`kind=destructive`). Новую анимацию пускать через `MapTheme::motion()`. Не вызывать `setStyleSheet` у дочерних виджетов в конструкторе `CommandDialog`: Qt запомнит таблицу без правил окна-наследника. `border-radius` больше половины высоты Qt рисует прямым углом. Окно удалённого просмотра — `plugins/remoteaccess/` (использует `master/src/MapTheme.cpp`, собирается там же).
 - Панель команд (общая для «Компьютеров» и кабинета на карте) — `master/src/CommandBar.*`. Окна команд: общий каркас и история — `master/src/CommandDialog.*`, сами окна — в `plugins/{desktopservices,textmessage,filetransfer}` и `lab/plugin/LabPlugin.cpp`; эти DLL тоже собирает `lab/master` (`lab.dll` — `lab/plugin`), все лежат в `lab/dist`.
 - «Панель управления» (настройки Windows на ученических ПК) — `plugins/remotesettings/`, DLL собирает `lab/plugin` (`remotesettings.dll`, нужна и ученику, и Master). Новая настройка — запись `Add-Setting`/`Add-Table` в `agent.ps1` (UTF-8 с BOM), затем `lab/panel/catalog.ps1`; новую операцию запроса добавить и в список `RemoteSettingsPlugin.cpp`; произвольные команды не добавлять. Пароли не писать в журнал и очереди. План и что проверено — `lab/panel/PLAN.md`.
-- Установщик «всё в одном» — `lab/installer/build.ps1 -Official <официальный setup.exe>` (кладёт внутрь открытый ключ Veyon; WinRM на ученике закрыт, открывает его Master по ключу — `lab/plugin/ManagementAccess.*`); «Обновить Veyon» запускает его с `/S /UPDATEONLY`: ПК без Veyon пропускаются, Master появляется только там, где уже был.
+- Установщик «всё в одном» — `lab/installer/build.ps1 -Official <официальный setup.exe>` (кладёт внутрь открытый ключ Veyon; WinRM на ученике закрыт, открывает его Master по ключу — `lab/plugin/ManagementAccess.*`); «Обновить Veyon» запускает его с `/S /UPDATEONLY`: ПК без Veyon пропускаются, Master появляется только там, где уже был. Без Veyon двойной щелчок открывает мастер Inno Setup (`wizard.iss`, только спрашивает — ставит всё равно `setup.ps1`); в `[Code]` цвет задан числом, Inno не читает `MapTheme`.
+- Логотип — `lab/brand/` (герб колледжа с монитором, значок CaspianScreen пользователя из `D:\Коды\translation`): значки `.exe` и окон, боковая панель, заставка, установщик. Значки внутри официальных файлов (трей и блокировка на ПК ученика) остаются от Veyon.
+- Оформление Veyon Configurator — `lab/plugin/ConfiguratorTheme.cpp` (тема накладывается из `lab.dll`, сам Configurator официальный).
 - «Файлы ПК» (смотреть, отправить, забрать файлы ученика) — `plugins/filebrowser/`, DLL собирает `lab/plugin` (`filebrowser.dll`, нужна и ученику, и Master); проверка — `mapcheck files`.
 - Командная строка на выбранных ПК — `lab/console.ps1` (вшит в плагин, UTF-8 с BOM); окна хода установки и командной строки вместо консоли — `lab/plugin/TaskWindows.*`; кнопки «Обновить Veyon» и «Командная строка» — в `SettingsPage` у администратора, на панели команд их нет.
 - `lab/install.ps1` — установка по WinRM, вшит в плагин; сохранять в UTF-8 с BOM. Пароли в репозиторий не класть.

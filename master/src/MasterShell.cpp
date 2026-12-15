@@ -78,15 +78,9 @@ private:
 
 QPixmap logoTile(int side)
 {
-	QPixmap pixmap(side * 2, side * 2);
+	auto pixmap = QPixmap(QStringLiteral(":/brand/logo.png"))
+		.scaled(side * 2, side * 2, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 	pixmap.setDevicePixelRatio(2);
-	pixmap.fill(Qt::transparent);
-	QPainter p(&pixmap);
-	p.setRenderHint(QPainter::Antialiasing);
-	p.setPen(Qt::NoPen);
-	p.setBrush(MapTheme::Primary);
-	p.drawRoundedRect(QRectF(0, 0, side, side), side * 0.2, side * 0.2);
-	MapTheme::paintIcon(p, Icon::Monitor, QRectF(side * 0.2, side * 0.2, side * 0.6, side * 0.6), MapTheme::Surface);
 	return pixmap;
 }
 
@@ -208,7 +202,7 @@ QWidget* MasterShell::createSidebar()
 	auto brand = new QHBoxLayout;
 	brand->setSpacing(8);
 	auto logo = new QLabel;
-	logo->setPixmap(logoTile(38));
+	logo->setPixmap(logoTile(46));
 	brand->addWidget(logo, 0, Qt::AlignTop);
 	auto names = new QVBoxLayout;
 	names->setSpacing(2);

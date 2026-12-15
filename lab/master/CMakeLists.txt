@@ -26,13 +26,13 @@ list(FILTER MASTER_SOURCES EXCLUDE REGEX "/main\\.cpp$")
 
 # всё, кроме main(), в библиотеке: её же использует проверочная программа
 add_library(master-ui STATIC ${MASTER_SOURCES} ${SOURCE}/master/resources/master.qrc
-	${SOURCE}/master/resources/fonts.qrc)
+	${SOURCE}/master/resources/fonts.qrc ${SOURCE}/lab/brand/brand.qrc)
 target_include_directories(master-ui PUBLIC ${CMAKE_CURRENT_BINARY_DIR} ${SOURCE}/master/src ${SOURCE}/core/src ${QCA_INCLUDE_DIR})
 target_link_libraries(master-ui PUBLIC Qt6::Concurrent Qt6::Network Qt6::Widgets ${VEYON_DIR}/veyon-core.dll crypt32)
 
 # windres не читает пути с кириллицей, поэтому значок копируется рядом
-file(COPY ${SOURCE}/master/data/veyon-master.ico DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/icon.rc "IDI_ICON1 ICON \"veyon-master.ico\"\n")
+file(COPY ${SOURCE}/lab/brand/logo.ico DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/icon.rc "IDI_ICON1 ICON \"logo.ico\"\n")
 add_executable(veyon-master WIN32 ${SOURCE}/master/src/main.cpp ${CMAKE_CURRENT_BINARY_DIR}/icon.rc)
 target_link_libraries(veyon-master PRIVATE -Wl,--whole-archive master-ui -Wl,--no-whole-archive)
 

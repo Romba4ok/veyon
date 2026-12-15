@@ -29,6 +29,7 @@
 #include "ComputerControlInterface.h"
 #include "BlockDialog.h"
 #include "CommandDialog.h"
+#include "ConfiguratorTheme.h"
 #include "ExamGuard.h"
 #include "FeatureWorkerManager.h"
 #include "HostAddress.h"
@@ -108,6 +109,11 @@ LabPlugin::LabPlugin(QObject* parent) :
 							  QStringLiteral(":/file-finished.png"), Feature::Flag::AllComponents)),
 	m_features({m_examFeature, m_recordFeature, m_updateFeature, m_installFeature, m_consoleFeature, m_blockFeature})
 {
+	// Configurator в цветах нашего Master; после запуска: VeyonCore задаёт свои стили позже загрузки плагинов
+	if (VeyonCore::component() == VeyonCore::Component::Configurator)
+	{
+		QTimer::singleShot(0, this, []() { ConfiguratorTheme::apply(); });
+	}
 	// после перезагрузки посреди экзамена политика не должна остаться; преподаватель повторит команду сам
 	if (VeyonCore::component() == VeyonCore::Component::Server)
 	{

@@ -1,0 +1,6 @@
+<RCC>
+	<qresource prefix="/brand">
+		<file>logo.png</file>
+		<file>splash.png</file>
+	</qresource>
+</RCC>

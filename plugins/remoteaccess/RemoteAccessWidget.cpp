@@ -364,7 +364,7 @@ RemoteAccessWidget::RemoteAccessWidget(const ComputerControlInterface::Pointer& 
 
 	connect(m_computerControlInterface.data(), &ComputerControlInterface::userChanged, this, &RemoteAccessWidget::updateRemoteAccessTitle);
 
-	setWindowIcon(MapTheme::icon(Icon::Monitor, MapTheme::Primary));
+	setWindowIcon(QIcon(QStringLiteral(":/brand/logo.png")));
 	setAttribute(Qt::WA_DeleteOnClose, true);
 
 	m_vncView->installEventFilter(this);
