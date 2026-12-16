@@ -171,7 +171,7 @@ bool RemoteSettingsPlugin::handleFeatureMessage(VeyonServerInterface& server, co
 		error = QStringLiteral("версии программы преподавателя и ученического ПК различаются: обновите Veyon");
 	}
 	else if (QStringList{QStringLiteral("query"), QStringLiteral("apply"), QStringLiteral("key"),
-					  QStringLiteral("password")}.contains(operation) == false)
+					  QStringLiteral("password"), QStringLiteral("install")}.contains(operation) == false)
 	{
 		error = QStringLiteral("неизвестная операция");
 	}
@@ -204,6 +204,11 @@ bool RemoteSettingsPlugin::handleFeatureMessage(VeyonServerInterface& server, co
 	{
 		vInfo() << "remote settings: new password for account" << request.value(QStringLiteral("account")).toString();
 	}
+	else if (operation == QStringLiteral("install"))
+	{
+		// только имя файла: пароль и параметры в журнал не пишутся
+		vInfo() << "remote settings: install from teacher share" << request.value(QStringLiteral("file")).toString();
+	}
 
 	runNext();
 
@@ -229,8 +234,9 @@ void RemoteSettingsPlugin::runNext()
 	const QJsonObject input{
 		{QStringLiteral("script"), QString::fromUtf8(resource(QStringLiteral("agent.ps1")))},
 		{QStringLiteral("request"), QJsonDocument::fromJson(m_tasks.head().request).object()}};
-	const auto apply = input.value(QStringLiteral("request")).toObject().value(QStringLiteral("op")).toString() ==
-					   QStringLiteral("apply");
+	const auto operationName = input.value(QStringLiteral("request")).toObject().value(QStringLiteral("op")).toString();
+	const auto apply = operationName == QStringLiteral("apply");
+	const auto install = operationName == QStringLiteral("install");
 
 	m_process = new QProcess(this);
 	connect(m_process, &QProcess::finished, this, [this]() {
@@ -253,7 +259,7 @@ void RemoteSettingsPlugin::runNext()
 	m_deadline->setSingleShot(true);
 	connect(m_deadline, &QTimer::timeout, m_process, [this]() { m_process->kill(); });
 	// удаление программ идёт долго, чтение — нет
-	m_deadline->start(apply ? 15 * 60 * 1000 : 3 * 60 * 1000);
+	m_deadline->start(install ? 60 * 60 * 1000 : apply ? 15 * 60 * 1000 : 3 * 60 * 1000);
 
 #ifdef Q_OS_WIN
 	// без этого на экране ПК, где идёт чтение настроек, мигает окно PowerShell (на ПК преподавателя это видно)

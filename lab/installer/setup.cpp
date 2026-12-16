@@ -110,13 +110,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
 	// мастер сам показывает, чем всё кончилось
 	if (!silent && !wizard)
 	{
-		const auto text = code == 0 ? L"Veyon установлен." :
-						  code == 4 ? L"Veyon установлен, но удалённое управление не включилось. Подробности: C:\\ProgramData\\Veyon-lab-setup.log" :
-						  code == 3010 ? L"Veyon установлен. Нужна перезагрузка." :
-						  code == 2 ? L"Veyon на этом компьютере не установлен — обновлять нечего." :
-						  code == 3 ? L"Сначала закройте Veyon Master и запустите установщик ещё раз." :
+		const auto text = code == 0 ? L"Veyon CCU установлен." :
+						  code == 4 ? L"Veyon CCU установлен, но удалённое управление не включилось. Подробности: C:\\ProgramData\\Veyon-lab-setup.log" :
+						  code == 3010 ? L"Veyon CCU установлен. Нужна перезагрузка." :
+						  code == 2 ? L"Veyon CCU на этом компьютере не установлен — обновлять нечего." :
+						  code == 3 ? L"Сначала закройте Veyon CCU и запустите установщик ещё раз." :
 									  L"Установка не удалась. Подробности: C:\\ProgramData\\Veyon-lab-setup.log";
-		MessageBoxW(nullptr, text, L"Veyon", code == 0 || code == 3010 ? MB_ICONINFORMATION : MB_ICONWARNING);
+		MessageBoxW(nullptr, text, L"Veyon CCU", code == 0 || code == 3010 ? MB_ICONINFORMATION : MB_ICONWARNING);
 	}
 	return static_cast<int>(code);
 }

@@ -414,6 +414,16 @@ void MapTheme::paintIcon(QPainter& p, Icon type, const QRectF& rect, const QColo
 	case Icon::Check:
 		p.drawPolyline(QPolygonF{{5, 12}, {10, 17}, {19, 7}});
 		break;
+	case Icon::Key:
+		p.drawEllipse(QPointF(7.5, 15.5), 4, 4);
+		line(10.5, 12.5, 20.5, 2.5);
+		line(17, 6, 20, 9);
+		line(14, 9, 16.5, 11.5);
+		break;
+	case Icon::Plus:
+		line(12, 5, 12, 19);
+		line(5, 12, 19, 12);
+		break;
 	}
 
 	p.restore();
@@ -795,7 +805,7 @@ public:
 		}
 		struct Spec { Icon icon; QString title, ok; };
 		static const QHash<QString, Spec> specs{
-			{QStringLiteral("PasswordDialog"), {Icon::Lock, QStringLiteral("Вход в Veyon"), QStringLiteral("Войти")}},
+			{QStringLiteral("PasswordDialog"), {Icon::Lock, QStringLiteral("Вход в Veyon CCU"), QStringLiteral("Войти")}},
 			{QStringLiteral("UserLoginDialog"), {Icon::Person, QStringLiteral("Войти на компьютер"), QStringLiteral("Войти")}},
 			{QStringLiteral("PowerDownTimeInputDialog"), {Icon::Power, QStringLiteral("Выключить с задержкой"), QStringLiteral("Запустить таймер")}}};
 		const auto spec = specs.find(name);

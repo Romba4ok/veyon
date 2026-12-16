@@ -2583,6 +2583,24 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 	dialog->setAttribute(Qt::WA_DontShowOnScreen);
 	dialog->show();
 	auto nav = dialog->findChild<QListWidget*>(QStringLiteral("remoteSettingsNav"));
+	// технические разделы лежат под группой «Администратор»: раскрываем её щелчком по заголовку
+	const auto adminRoot = [nav]() -> QListWidgetItem* {
+		for (int row = 0; row < nav->count(); ++row)
+		{
+			if (nav->item(row)->data(Qt::UserRole).toString() == QStringLiteral("group:admin"))
+			{
+				return nav->item(row);
+			}
+		}
+		return nullptr;
+	}();
+	check(adminRoot != nullptr, "в меню есть группа «Администратор»");
+	if (adminRoot)
+	{
+		Q_EMIT nav->itemClicked(adminRoot);
+		wait(200);
+		dialog->grab().save(shots + QStringLiteral("/panel-admin-open.png"));
+	}
 	for (int row = 0; row < nav->count(); ++row)
 	{
 		const auto category = nav->item(row)->data(Qt::UserRole).toString();
@@ -2595,7 +2613,8 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 		nav->setCurrentRow(row);
 		wait(400);
 		const auto settings = answer.value(QStringLiteral("settings")).toArray();
-		if (category != QStringLiteral("home") && settings.isEmpty() == false)
+		// у «Программ» первая вкладка — таблица, настройки на другой вкладке и проверяются ниже
+		if (category != QStringLiteral("home") && category != QStringLiteral("programs") && settings.isEmpty() == false)
 		{
 			check(dialog->findChild<QLabel*>(settings.first().toObject().value(QStringLiteral("id")).toString() +
 											 QStringLiteral(".waiting")) != nullptr,
@@ -2628,19 +2647,108 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 		}
 		wait(600);
 		dialog->grab().save(shots + QStringLiteral("/panel-") + category + QStringLiteral(".png"));
+		// «Электропитание»: один ПК отвечает другим значением, остальные одинаково
+		if (category == QStringLiteral("power") && computers.size() > 1)
+		{
+			const auto sameBadge = dialog->findChild<QPushButton*>(QStringLiteral("power.monitor.ac.state"));
+			check(sameBadge && sameBadge->text().startsWith(QStringLiteral("Одинаково")), "у одинаковых значений плашка «Одинаково»");
+			auto changed = answer;
+			auto list = changed.value(QStringLiteral("settings")).toArray();
+			for (int i = 0; i < list.size(); ++i)
+			{
+				auto setting = list.at(i).toObject();
+				if (setting.value(QStringLiteral("id")).toString() == QStringLiteral("power.monitor.ac"))
+				{
+					setting.insert(QStringLiteral("value"), 15);
+					list.replace(i, setting);
+				}
+			}
+			changed.insert(QStringLiteral("settings"), list);
+			QMetaObject::invokeMethod(manager, "queried", Q_ARG(QString, computers.first()->computer().hostName()),
+									  Q_ARG(QString, category), Q_ARG(QString, QString()), Q_ARG(QJsonObject, changed));
+			wait(600);
+			const auto mixedBadge = dialog->findChild<QPushButton*>(QStringLiteral("power.monitor.ac.state"));
+			check(mixedBadge && mixedBadge->text() == QStringLiteral("Разные: 1 ПК"), "у разных значений плашка «Разные: 1 ПК»");
+			const auto edit = dialog->findChild<QLineEdit*>(QStringLiteral("power.monitor.ac.edit"));
+			check(edit && edit->text().isEmpty(), "при разных значениях поле пустое: ни одно не подставлено");
+			dialog->grab().save(shots + QStringLiteral("/panel-power-mixed.png"));
+			// вернуть одинаковые ответы для следующих проверок
+			QMetaObject::invokeMethod(manager, "queried", Q_ARG(QString, computers.first()->computer().hostName()),
+									  Q_ARG(QString, category), Q_ARG(QString, QString()), Q_ARG(QJsonObject, answer));
+			wait(300);
+		}
 		// выбранное другое значение: внизу появляется полоса с «Применить»
 		if (const auto combo = dialog->findChild<QComboBox*>(QStringLiteral("def.txt")); combo && combo->count() > 1)
 		{
 			const auto bar = dialog->findChild<QFrame*>(QStringLiteral("panelBar"));
-			check(bar && bar->isVisible() == false, "без изменений полосы «Применить» нет");
+			const auto apply = dialog->findChild<QPushButton*>(QStringLiteral("panelApply"));
+			check(bar && bar->isVisible() && apply && apply->isEnabled() == false, "без изменений «Применить» недоступно");
 			const auto other = combo->currentIndex() == 0 ? 1 : 0;
 			combo->setCurrentIndex(other);
 			Q_EMIT combo->activated(other);
 			wait(300);
-			check(bar && bar->isVisible(), "после выбора другой программы полоса «Применить» появилась");
+			check(bar && apply && apply->isEnabled(), "после выбора другой программы «Применить» доступно");
 			dialog->grab().save(shots + QStringLiteral("/panel-change.png"));
+			// «Применить» при ПК без связи: окно подтверждения называет пропущенных, на ПК ничего не уходит
+			bool confirmSeen = false;
+			bool skippedListed = false;
+			QTimer::singleShot(600, dialog, [&]() {
+				const auto box = qobject_cast<QMessageBox*>(qApp->activeModalWidget());
+				if (box && box->objectName() == QStringLiteral("panelConfirm"))
+				{
+					confirmSeen = true;
+					skippedListed = box->informativeText().contains(QStringLiteral("Нет связи, будут пропущены (%1)").arg(computers.size()));
+					box->findChild<QPushButton*>(QStringLiteral("panelConfirmApply"))->click();
+				}
+				// затем: «Нечего применять» — закрыть
+				QTimer::singleShot(500, dialog, []() {
+					if (const auto info = qobject_cast<QMessageBox*>(qApp->activeModalWidget()))
+					{
+						info->accept();
+					}
+				});
+			});
+			apply->click();
+			wait(1600);
+			check(confirmSeen && skippedListed, "подтверждение перечисляет компьютеры без связи, которые будут пропущены");
+			QFile history(qEnvironmentVariable("APPDATA") + QStringLiteral("/Veyon/RemoteSettings/history.json"));
+			history.open(QIODevice::ReadOnly);
+			check(history.readAll().contains(QStringLiteral("пропущен: нет связи").toUtf8()), "пропущенные записаны в журнал");
 		}
 	}
+	// выбор компьютеров: сетка с галочками, «Только онлайн», «Снять выбор», ПК преподавателя не показан
+	{
+		qApp->setProperty("panelOffscreen", true);
+		const auto chip = dialog->findChild<QPushButton*>(QStringLiteral("panelTargets"));
+		check(chip != nullptr, "есть кнопка выбора компьютеров");
+		QTimer::singleShot(900, dialog, [&]() {
+			const auto chooser = qApp->activeModalWidget();
+			check(chooser && chooser->objectName() == QStringLiteral("panelChooser"), "открылось окно выбора компьютеров");
+			if (chooser == nullptr)
+			{
+				return;
+			}
+			const auto boxes = chooser->findChildren<QCheckBox*>();
+			check(boxes.size() >= computers.size(), "для каждого компьютера есть галочка");
+			chooser->grab().save(shots + QStringLiteral("/chooser.png"));
+			const auto accept = chooser->findChild<QPushButton*>(QStringLiteral("panelChooserAccept"));
+			check(accept && accept->text().contains(QStringLiteral("Выбрать")), "кнопка подтверждения показывает число ПК");
+			for (const auto button : chooser->findChildren<QPushButton*>())
+			{
+				if (button->text() == QStringLiteral("Снять выбор"))
+				{
+					button->click();
+				}
+			}
+			wait(200);
+			check(accept && accept->isEnabled() == false, "без отметок выбрать нельзя");
+			chooser->grab().save(shots + QStringLiteral("/chooser-empty.png"));
+			static_cast<QDialog*>(chooser)->reject();
+		});
+		chip->click();
+		wait(300);
+	}
+
 	const auto open = [nav](const char* category) {
 		for (int row = 0; row < nav->count(); ++row)
 		{
@@ -2651,6 +2759,180 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 		}
 		wait(600);
 	};
+
+	// вкладки внутри разделов: «Система» и «Программы»
+	{
+		open("system");
+		const auto tab = [dialog](int index) { return dialog->findChild<QPushButton*>(QStringLiteral("panelTab.%1").arg(index)); };
+		check(tab(5) != nullptr && tab(6) == nullptr, "в «Системе» шесть вкладок");
+		check(dialog->findChild<QWidget*>(QStringLiteral("sys.name")) != nullptr, "на первой вкладке «Системы» есть имя компьютера");
+		check(dialog->findChild<QWidget*>(QStringLiteral("sys.clip.history")) == nullptr, "настройки другой вкладки не показаны");
+		tab(3)->click();
+		wait(500);
+		check(dialog->findChild<QWidget*>(QStringLiteral("sys.clip.history")) != nullptr &&
+				  dialog->findChild<QWidget*>(QStringLiteral("sys.name")) == nullptr,
+			  "вкладка «Буфер обмена» показывает свои настройки");
+		dialog->grab().save(shots + QStringLiteral("/tab-clipboard.png"));
+		// опасная настройка (RDP): подтверждение с красной кнопкой
+		tab(4)->click();
+		wait(500);
+		const auto rdp = dialog->findChild<QAbstractButton*>(QStringLiteral("sys.rdp"));
+		check(rdp != nullptr, "на вкладке «Удалённый доступ» есть RDP");
+		if (rdp)
+		{
+			rdp->click();
+			wait(300);
+			bool redButton = false;
+			QTimer::singleShot(600, dialog, [&]() {
+				const auto box = qobject_cast<QMessageBox*>(qApp->activeModalWidget());
+				if (box)
+				{
+					const auto accept = box->findChild<QPushButton*>(QStringLiteral("panelConfirmApply"));
+					redButton = accept && accept->property("kind").toString() == QStringLiteral("destructive") &&
+								box->text().contains(QStringLiteral("⚠"));
+					box->reject();
+				}
+			});
+			dialog->findChild<QPushButton*>(QStringLiteral("panelApply"))->click();
+			wait(1000);
+			check(redButton, "включение RDP спрашивает красной кнопкой и предупреждает");
+			dialog->findChild<QPushButton*>(QStringLiteral("panelRevert"))->click();
+			wait(300);
+		}
+		open("programs");
+		check(tab(3) != nullptr && tab(4) == nullptr, "в «Программах» четыре вкладки");
+		tab(1)->click();
+		wait(500);
+		check(dialog->findChild<QWidget*>(QStringLiteral("prog.install.run")) != nullptr, "вкладка «Установка и обновление» с установкой");
+		// установка из временной папки: без папки начать нельзя, способов шесть, лишних кнопок нет
+		const auto shareStart = dialog->findChild<QPushButton*>(QStringLiteral("shareStart"));
+		check(shareStart != nullptr && shareStart->isEnabled() == false, "установка из папки: без папки «Установить» недоступно");
+		const auto shareMode = dialog->findChild<QComboBox*>(QStringLiteral("shareMode"));
+		check(shareMode && shareMode->count() == 6, "установка из папки: шесть способов тихой установки");
+		check(dialog->findChild<QPushButton*>(QStringLiteral("shareStop")) && dialog->findChild<QPushButton*>(QStringLiteral("shareStop"))->isHidden(),
+			  "кнопка «Закрыть доступ» видна только когда папка открыта");
+		check(dialog->findChild<QWidget*>(QStringLiteral("shareFolder")) != nullptr, "установка из папки: есть выбор папки");
+		dialog->grab().save(shots + QStringLiteral("/tab-install.png"));
+		tab(2)->click();
+		wait(500);
+		dialog->grab().save(shots + QStringLiteral("/tab-startup.png"));
+		open("devices");
+		const auto usb = dialog->findChild<QComboBox*>(QStringLiteral("dev.usb"));
+		check(usb != nullptr && usb->count() == 3, "USB-накопители: разрешены, только чтение, запрещены");
+		dialog->grab().save(shots + QStringLiteral("/panel-devices2.png"));
+	}
+
+	// разделы администратора
+	{
+		open("accounts");
+		check(dialog->findChild<QWidget*>(QStringLiteral("acc.create.run")) != nullptr, "«Учётные записи»: есть создание записи");
+		check(dialog->findChild<QWidget*>(QStringLiteral("acc.pw.minlen")) != nullptr || dialog->findChild<QWidget*>(QStringLiteral("acc.pw.minlen.edit")) != nullptr,
+			  "«Учётные записи»: есть политика паролей");
+		check(dialog->findChild<QPushButton*>(QStringLiteral("users.Удалить")) != nullptr, "в таблице пользователей есть «Удалить»");
+		dialog->grab().save(shots + QStringLiteral("/admin-accounts.png"));
+		open("security");
+		const auto uac = dialog->findChild<QComboBox*>(QStringLiteral("sec.uac.level"));
+		check(uac != nullptr && uac->count() == 4, "UAC: четыре уровня, выключить нельзя");
+		check(dialog->findChild<QWidget*>(QStringLiteral("sec.scan.run")) != nullptr, "«Безопасность»: быстрая проверка Defender");
+		if (uac)
+		{
+			// смена уровня UAC — опасная: красное подтверждение
+			bool redButton = false;
+			QTimer::singleShot(900, dialog, [&]() {
+				const auto box = qobject_cast<QMessageBox*>(qApp->activeModalWidget());
+				if (box)
+				{
+					const auto accept = box->findChild<QPushButton*>(QStringLiteral("panelConfirmApply"));
+					redButton = accept && accept->property("kind").toString() == QStringLiteral("destructive");
+					box->reject();
+				}
+			});
+			const auto other = uac->currentIndex() == 0 ? 1 : 0;
+			uac->setCurrentIndex(other);
+			Q_EMIT uac->activated(other);
+			wait(300);
+			dialog->findChild<QPushButton*>(QStringLiteral("panelApply"))->click();
+			wait(2000);
+			check(redButton, "смена уровня UAC спрашивает красной кнопкой");
+			dialog->findChild<QPushButton*>(QStringLiteral("panelRevert"))->click();
+			wait(300);
+		}
+		dialog->grab().save(shots + QStringLiteral("/admin-security.png"));
+		open("updates");
+		check(dialog->findChild<QWidget*>(QStringLiteral("upd.mode")) != nullptr && dialog->findChild<QWidget*>(QStringLiteral("upd.day")) != nullptr,
+			  "«Обновления»: есть расписание");
+		open("storage");
+		check(dialog->findChild<QWidget*>(QStringLiteral("disk.auto")) != nullptr, "«Хранилище»: есть автоочистка");
+		check(dialog->findChild<QWidget*>(QStringLiteral("disk.cleanCache.run")) != nullptr, "«Хранилище»: есть очистка кэша браузеров");
+		dialog->grab().save(shots + QStringLiteral("/admin-storage.png"));
+	}
+
+	// режимы урока: подставляют значения, но ничего не отправляют
+	{
+		open("restrictions");
+		const auto exam = dialog->findChild<QPushButton*>(QStringLiteral("modeExam"));
+		check(exam != nullptr && dialog->findChild<QPushButton*>(QStringLiteral("modeLesson")) &&
+				  dialog->findChild<QPushButton*>(QStringLiteral("modeFree")), "есть три режима урока");
+		if (exam)
+		{
+			exam->click();
+			wait(600);
+			const auto status = dialog->findChild<QLabel*>(QStringLiteral("panelStatus"));
+			check(status && status->text().contains(QStringLiteral("Изменений: 9")), "режим «Экзамен» подставил 9 изменений");
+			const auto panel = dialog->findChild<QAbstractButton*>(QStringLiteral("lim.panel"));
+			check(panel && panel->isChecked(), "в «Экзамене» закрыты «Параметры»");
+			dialog->grab().save(shots + QStringLiteral("/mode-exam.png"));
+			dialog->findChild<QPushButton*>(QStringLiteral("modeFree"))->click();
+			wait(600);
+			check(dialog->findChild<QAbstractButton*>(QStringLiteral("lim.panel")) &&
+					  dialog->findChild<QAbstractButton*>(QStringLiteral("lim.panel"))->isChecked() == false,
+				  "режим «Свободный» снимает запрет");
+			dialog->findChild<QPushButton*>(QStringLiteral("panelRevert"))->click();
+			wait(300);
+		}
+	}
+
+	// профили: изменить состав и название, версия формата
+	{
+		const auto folder = qEnvironmentVariable("APPDATA") + QStringLiteral("/Veyon/RemoteSettings/profiles");
+		QDir().mkpath(folder);
+		QFile seed(folder + QStringLiteral("/Проба.json"));
+		seed.open(QIODevice::WriteOnly);
+		seed.write(QJsonDocument(QJsonObject{{QStringLiteral("settings"), QJsonArray{
+			QJsonObject{{QStringLiteral("id"), QStringLiteral("lim.panel")}, {QStringLiteral("value"), true},
+						{QStringLiteral("title"), QStringLiteral("Закрыть «Параметры»")}, {QStringLiteral("shown"), QStringLiteral("включено")},
+						{QStringLiteral("category"), QStringLiteral("restrictions")}},
+			QJsonObject{{QStringLiteral("id"), QStringLiteral("lim.cmd")}, {QStringLiteral("value"), true},
+						{QStringLiteral("title"), QStringLiteral("Запретить командную строку")}, {QStringLiteral("shown"), QStringLiteral("включено")},
+						{QStringLiteral("category"), QStringLiteral("restrictions")}}}}}).toJson());
+		seed.close();
+		open("profiles");
+		const auto list = dialog->findChild<QListWidget*>(QStringLiteral("profileList"));
+		check(list && list->count() >= 1, "профиль виден в списке");
+		if (list && list->count())
+		{
+			list->setCurrentRow(0);
+			QTimer::singleShot(700, dialog, [&]() {
+				const auto editor = qApp->activeModalWidget();
+				if (editor && editor->objectName() == QStringLiteral("profileEditor"))
+				{
+					editor->grab().save(shots + QStringLiteral("/profile-edit.png"));
+					editor->findChild<QListWidget*>(QStringLiteral("profileEditList"))->item(1)->setCheckState(Qt::Unchecked);
+					editor->findChild<QLineEdit*>(QStringLiteral("profileEditName"))->setText(QStringLiteral("Проба2"));
+					editor->findChild<QPushButton*>(QStringLiteral("profileEditSave"))->click();
+				}
+			});
+			dialog->findChild<QPushButton*>(QStringLiteral("profileEdit"))->click();
+			wait(1200);
+			QFile saved(folder + QStringLiteral("/Проба2.json"));
+			check(saved.open(QIODevice::ReadOnly), "изменённый профиль сохранён под новым названием");
+			const auto stored = QJsonDocument::fromJson(saved.readAll()).object();
+			check(stored.value(QStringLiteral("settings")).toArray().size() == 1 && stored.value(QStringLiteral("format")).toInt() == 1,
+				  "в профиле одна настройка и записана версия формата");
+			check(QFile::exists(folder + QStringLiteral("/Проба.json")) == false, "старое название удалено");
+			dialog->grab().save(shots + QStringLiteral("/profiles2.png"));
+		}
+	}
 
 	// уборка после пары — отдельное окно с кнопки на панели команд; тестовые ПК не в сети
 	Feature cleanupFeature;
@@ -2670,6 +2952,16 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 		wait(400);
 		window->grab().save(shots + QStringLiteral("/cleanup.png"));
 		const auto run = window->findChild<QPushButton*>(QStringLiteral("runCommand"));
+		// по умолчанию ничего не отмечено: преподаватель выбирает сам
+		for (const auto id : {"cleanPrograms", "cleanSignOut", "cleanPasswords", "cleanWallpaper"})
+		{
+			const auto box = window->findChild<QCheckBox*>(QString::fromLatin1(id));
+			check(box && box->isChecked() == false, QStringLiteral("«%1» по умолчанию не отмечено").arg(QString::fromLatin1(id)).toUtf8().constData());
+		}
+		for (const auto id : {"cleanPrograms", "cleanSignOut", "cleanWallpaper"})
+		{
+			window->findChild<QCheckBox*>(QString::fromLatin1(id))->setChecked(true);
+		}
 		run->click();
 		wait(200);
 		const auto later = window->findChild<QCheckBox*>(QStringLiteral("cleanLater"));

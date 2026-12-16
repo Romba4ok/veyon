@@ -26,6 +26,7 @@ namespace
 // отправка настроек идёт не больше чем на столько ПК разом: картинки обоев большие. Чтение не ограничено,
 // но каждому ПК — по одному запросу: он всё равно выполняет их по очереди
 constexpr int Parallel = 6;
+constexpr int ParallelInstalls = 4;
 constexpr int HistoryLimit = 2000;
 
 QJsonDocument readJson(const QString& path)
@@ -162,6 +163,40 @@ void RemoteSettingsManager::setPassword(const ComputerControlInterface::Pointer&
 
 
 
+void RemoteSettingsManager::installFromShare(const ComputerControlInterface::Pointer& computer, const QJsonObject& params,
+											 const QString& password, const QUuid& batch)
+{
+	// сначала спрашивается ключ компьютера, пароль папки отправляется вторым запросом вместе с остальным
+	auto body = params;
+	body.insert(QStringLiteral("op"), QStringLiteral("key"));
+	body.insert(QStringLiteral("then"), QStringLiteral("install"));
+	Request request{QUuid::createUuid(), computer, body, batch};
+	request.secret = password;
+	enqueue(std::move(request));
+}
+
+
+
+int RemoteSettingsManager::pendingInstalls() const
+{
+	const auto isInstall = [](const Request& request) {
+		return request.body.value(QStringLiteral("then")).toString() == QStringLiteral("install") ||
+			   request.body.value(QStringLiteral("op")).toString() == QStringLiteral("install");
+	};
+	int count = 0;
+	for (const auto& request : m_waiting)
+	{
+		count += isInstall(request) ? 1 : 0;
+	}
+	for (const auto& request : m_running)
+	{
+		count += isInstall(request) ? 1 : 0;
+	}
+	return count;
+}
+
+
+
 void RemoteSettingsManager::postpone(const ComputerControlInterface::Pointer& computer, const QJsonArray& changes,
 									 const QString& scope, int hours)
 {
@@ -261,12 +296,19 @@ int RemoteSettingsManager::nextRequest() const
 		return request.body.value(QStringLiteral("op")).toString() != QStringLiteral("query");
 	};
 
+	// установка идёт по сети с одного ПК: больших файлов за раз не больше нескольких
+	const auto isInstall = [](const Request& request) {
+		return request.body.value(QStringLiteral("then")).toString() == QStringLiteral("install") ||
+			   request.body.value(QStringLiteral("op")).toString() == QStringLiteral("install");
+	};
 	QList<ComputerControlInterface::Pointer> busy;
 	int applying = 0;
+	int installing = 0;
 	for (const auto& request : m_running)
 	{
 		busy.append(request.computer);
 		applying += isApply(request) ? 1 : 0;
+		installing += isInstall(request) ? 1 : 0;
 	}
 
 	for (int i = 0; i < m_waiting.size(); ++i)
@@ -274,7 +316,8 @@ int RemoteSettingsManager::nextRequest() const
 		const auto& request = m_waiting.at(i);
 		if (isApply(request))
 		{
-			if (applying < Parallel && busy.contains(request.computer) == false)
+			if (applying < Parallel && busy.contains(request.computer) == false &&
+				(isInstall(request) == false || installing < ParallelInstalls))
 			{
 				return i;
 			}
@@ -336,7 +379,9 @@ void RemoteSettingsManager::sendNext()
 			sendNext();
 			Q_EMIT progressChanged();
 		});
-		request.deadline->start(apply ? 16 * 60 * 1000 : 150 * 1000);
+		const auto install = request.body.value(QStringLiteral("then")).toString() == QStringLiteral("install") ||
+							 request.body.value(QStringLiteral("op")).toString() == QStringLiteral("install");
+		request.deadline->start(install ? 62 * 60 * 1000 : apply ? 16 * 60 * 1000 : 150 * 1000);
 		m_running.insert(id, request);
 
 		FeatureMessage message{m_featureUid, RemoteSettingsPlugin::FeatureCommand::Request};
@@ -375,7 +420,9 @@ void RemoteSettingsManager::receive(const ComputerControlInterface::Pointer& com
 		if (data.isEmpty() == false)
 		{
 			auto body = request.body;
-			body.insert(QStringLiteral("op"), QStringLiteral("password"));
+			// после ключа идёт «password» (смена пароля) или «install» (установка из папки)
+			body.insert(QStringLiteral("op"), request.body.value(QStringLiteral("then")).toString() == QStringLiteral("install") ?
+												  QStringLiteral("install") : QStringLiteral("password"));
 			body.insert(QStringLiteral("data"), QString::fromLatin1(data.toBase64()));
 			m_waiting.prepend({QUuid::createUuid(), computer, body, request.batch});
 			sendNext();
@@ -420,6 +467,22 @@ void RemoteSettingsManager::complete(const Request& request, const QString& erro
 	}
 
 	const auto op = request.body.value(QStringLiteral("op")).toString();
+	if (op == QStringLiteral("install") || request.body.value(QStringLiteral("then")).toString() == QStringLiteral("install"))
+	{
+		// в журнал — имя файла и итог; ни пароля, ни параметров запуска
+		QString message = error;
+		if (error.isEmpty() && answer.value(QStringLiteral("reboot")).toBool())
+		{
+			message = QStringLiteral("установлено, нужна перезагрузка");
+		}
+		addHistory(request,
+				   {{QStringLiteral("id"), QStringLiteral("prog.fromShare")},
+					{QStringLiteral("title"), QStringLiteral("Установка «%1» из папки преподавателя")
+												  .arg(request.body.value(QStringLiteral("file")).toString())}},
+				   {{QStringLiteral("ok"), error.isEmpty()}, {QStringLiteral("message"), message},
+					{QStringLiteral("reboot"), answer.value(QStringLiteral("reboot")).toBool()}});
+		return;
+	}
 	if (op == QStringLiteral("key") || op == QStringLiteral("password"))
 	{
 		// в журнал идёт только сам факт смены
@@ -486,6 +549,22 @@ void RemoteSettingsManager::addHistory(const Request& request, const QJsonObject
 
 
 
+void RemoteSettingsManager::recordSkipped(const ComputerControlInterface::Pointer& computer, const QJsonArray& changes,
+										  const QString& scope, const QUuid& batch)
+{
+	Request request;
+	request.computer = computer;
+	request.batch = batch;
+	request.body = QJsonObject{{QStringLiteral("scope"), scope}};
+	for (const auto& value : changes)
+	{
+		addHistory(request, value.toObject(),
+				   {{QStringLiteral("ok"), false}, {QStringLiteral("message"), QStringLiteral("пропущен: нет связи")}});
+	}
+}
+
+
+
 void RemoteSettingsManager::clearHistory()
 {
 	m_history = {};
@@ -523,8 +602,11 @@ bool RemoteSettingsManager::writeProfile(const QString& name, const QJsonObject&
 	{
 		return false;
 	}
+	// версия формата: файлы будущих версий не читаются вслепую
+	auto stored = profile;
+	stored.insert(QStringLiteral("format"), 1);
 	return writeJson(directory() + QStringLiteral("/profiles/") + name + QStringLiteral(".json"),
-					 QJsonDocument(profile));
+					 QJsonDocument(stored));
 }
 
 

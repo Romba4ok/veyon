@@ -862,6 +862,18 @@ function Set-Account($key, [bool]$enabled) {
 	} else { Enable-LocalUser -SID $account.SID }
 }
 
+# удаляется только сама запись: папка профиля и файлы пользователя остаются
+function Remove-Account($key) {
+	$account = Get-LocalUser -SID $key
+	if ($account.SID.Value -match '-(500|501|503|504)$') { throw 'встроенную учётную запись удалять нельзя' }
+	if ($account.Name -match '^(veyon|vlab)') { throw 'учётную запись службы Veyon удалять нельзя' }
+	$active = try { (Get-ActiveUser).Sid } catch { $null }
+	if ($active -and $active -eq $account.SID.Value) { throw 'под этой записью сейчас работают: сначала завершите сеанс' }
+	$admins = @(Get-LocalUser | Where-Object { $_.Enabled -and (Get-AdminSids) -contains $_.SID.Value })
+	if ($admins.SID.Value -contains $key -and $admins.Count -le 1) { throw 'это последняя включённая учётная запись администратора' }
+	Remove-LocalUser -SID $account.SID
+}
+
 # --- уборка после пары: выход из браузеров. Файлы учеников не трогаются ----------------------------------
 
 function Get-ProfileFolders {
@@ -990,7 +1002,7 @@ Add-Table accounts 'users' 'Локальные пользователи' @('Им
 		@{ key = $_.SID.Value; cells = @($_.Name, $(if ($_.Enabled) { 'включена' } else { 'отключена' }), $(if ($admins -contains $_.SID.Value) { 'да' } else { '' }),
 			"$(if ($_.LastLogon) { '{0:dd.MM.yyyy HH:mm}' -f $_.LastLogon })", $(if ("$($_.PrincipalSource)" -eq 'Local') { 'локальная' } else { "$($_.PrincipalSource)" })) }
 	}
-} @{ 'Включить' = { param($key) Set-Account $key $true }; 'Отключить' = { param($key) Set-Account $key $false } }
+} @{ 'Включить' = { param($key) Set-Account $key $true }; 'Отключить' = { param($key) Set-Account $key $false }; 'Удалить' = { param($key) Remove-Account $key } }
 Add-Table accounts 'groups' 'Локальные группы' @('Группа', 'Участники') {
 	Get-LocalGroup | ForEach-Object {
 		$members = try { (Get-LocalGroupMember -SID $_.SID).Name -join ', ' } catch { 'не читается' }
@@ -1041,10 +1053,6 @@ Add-Info security 'Антивирус' 'sec.antivirus' 'Зарегистриро
 	if ($names) { $names } else { 'нет' }
 }
 Add-Info security 'Политики' 'sec.uac' 'Контроль учётных записей (UAC)' { if ((Get-Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'EnableLUA' 1) -eq 1) { 'включён' } else { 'выключен' } }
-Add-Info security 'Политики' 'sec.idle' 'Блокировка при простое' {
-	$t = Get-Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'InactivityTimeoutSecs' 0
-	if ($t) { "через $([int]($t / 60)) мин" } else { 'не задана' }
-}
 Add-Info security 'Политики' 'sec.password' 'Политика паролей' { (@(& net.exe accounts 2>&1) | ForEach-Object { "$_".Trim() -replace '\s{2,}', ' ' } | Where-Object { $_ -match ':' }) -join "`n" }
 
 # --- обновления -------------------------------------------------------------------------------------------
@@ -1109,31 +1117,48 @@ Add-Restriction 'lim.network' 'Запретить менять сетевые н
 Add-Restriction 'lim.taskmgr' 'Запретить диспетчер задач' @(, @("$Policies\System", 'DisableTaskMgr'))
 Add-Restriction 'lim.regedit' 'Запретить редактор реестра' @(, @("$Policies\System", 'DisableRegistryTools'))
 Add-Restriction 'lim.cmd' 'Запретить командную строку' @(, @('SOFTWARE\Policies\Microsoft\Windows\System', 'DisableCMD'))
+# PowerShell запрещается тем же списком DisallowRun, что и «Запретить запуск программ»: две настройки делят список
+$ReservedRun = @('powershell.exe', 'powershell_ise.exe', 'pwsh.exe')
+function Get-DisallowList {
+	$root = @(Get-Hives 'students')[0]
+	$list = "$root\$Policies\Explorer\DisallowRun"
+	if (Test-Path $list) { @((Get-Item $list).Property | ForEach-Object { Get-Reg $list $_ }) } else { @() }
+}
+function Set-DisallowList([string[]]$names) {
+	foreach ($root in Get-Hives 'students') {
+		$base = "$root\$Policies\Explorer"
+		Remove-Item "$base\DisallowRun" -Recurse -Force -ErrorAction SilentlyContinue
+		if ($names.Count) {
+			Set-Reg $base 'DisallowRun' 1 'DWord'
+			for ($i = 0; $i -lt $names.Count; $i++) { Set-Reg "$base\DisallowRun" "$($i + 1)" $names[$i] }
+		} else { Remove-Reg $base 'DisallowRun' }
+	}
+}
 Add-Setting restrictions 'Для учеников (администраторов не касается)' 'lim.apps' 'Запретить запуск программ (имена .exe через запятую)' 'text' @{
 	students = $true
-	get = {
-		$root = @(Get-Hives 'students')[0]
-		$list = "$root\$Policies\Explorer\DisallowRun"
-		if (Test-Path $list) { ((Get-Item $list).Property | ForEach-Object { Get-Reg $list $_ }) -join ', ' } else { '' }
-	}
+	get = { (@(Get-DisallowList | Where-Object { $ReservedRun -notcontains $_ })) -join ', ' }
 	set = {
 		param($s, $v)
 		$names = @($v -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 		if ($names | Where-Object { $_ -notmatch '^[\w .()-]+\.exe$' -or $_ -match '^(veyon|explorer|userinit|winlogon)' }) { throw 'только имена .exe; Veyon и оболочку Windows запретить нельзя' }
-		foreach ($root in Get-Hives 'students') {
-			$base = "$root\$Policies\Explorer"
-			Remove-Item "$base\DisallowRun" -Recurse -Force -ErrorAction SilentlyContinue
-			if ($names.Count) {
-				Set-Reg $base 'DisallowRun' 1 'DWord'
-				for ($i = 0; $i -lt $names.Count; $i++) { Set-Reg "$base\DisallowRun" "$($i + 1)" $names[$i] }
-			} else { Remove-Reg $base 'DisallowRun' }
-		}
+		if ($names | Where-Object { $ReservedRun -contains $_.ToLower() }) { throw 'PowerShell запрещается отдельной настройкой' }
+		$keep = @(Get-DisallowList | Where-Object { $ReservedRun -contains $_ })
+		Set-DisallowList @($names + $keep)
 		$names -join ', '
 	}
 }
-Add-Setting restrictions 'Для всего компьютера' 'lim.usb' 'Запретить USB-накопители' 'bool' @{
-	get = { (Get-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\USBSTOR' 'Start' 3) -eq 4 }
-	set = { param($s, $v) Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\USBSTOR' 'Start' $(if ($v) { 4 } else { 3 }) 'DWord' }
+Add-Setting restrictions 'Для учеников (администраторов не касается)' 'lim.ps' 'Запретить PowerShell' 'bool' @{
+	students = $true
+	get = { @($ReservedRun | Where-Object { (Get-DisallowList) -contains $_ }).Count -eq $ReservedRun.Count }
+	set = {
+		param($s, $v)
+		$others = @(Get-DisallowList | Where-Object { $ReservedRun -notcontains $_ })
+		Set-DisallowList @($others + $(if ($v) { $ReservedRun } else { @() }))
+	}
+}
+Add-Setting restrictions 'Для всего компьютера' 'lim.usbrun' 'Запретить запуск программ со съёмных носителей' 'bool' @{
+	get = { (Get-Reg "$Removable\$DiskClass" 'Deny_Execute' 0) -eq 1 }
+	set = { param($s, $v) Set-DenyFlag $DiskClass 'Deny_Execute' $v }
 }
 Add-Setting restrictions 'Для всего компьютера' 'lim.msi' 'Запретить обычным пользователям установку программ (MSI)' 'bool' @{
 	get = { (Get-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer' 'DisableMSI' 0) -eq 1 }
@@ -1142,6 +1167,148 @@ Add-Setting restrictions 'Для всего компьютера' 'lim.msi' 'З�
 		$key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer'
 		if ($v) { Set-Reg $key 'DisableMSI' 1 'DWord' } else { Remove-Reg $key 'DisableMSI' }
 	}
+}
+
+# --- политики устройств, буфера обмена и удалённого доступа (панель, этап 3) -----------------------------
+# Всё — политики в реестре компьютера: общий для всех пользователей, снимается той же настройкой.
+$Removable = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices'
+$DiskClass = '{53f56307-b6bf-11d0-94f2-00a0c91efb8b}'
+$CdClass = '{53f56308-b6bf-11d0-94f2-00a0c91efb8b}'
+function Set-DenyFlag([string]$class, [string]$name, [bool]$on) {
+	if ($on) { Set-Reg "$Removable\$class" $name 1 'DWord' } else { Remove-Reg "$Removable\$class" $name }
+}
+$Storage = 'Накопители и устройства'
+Add-Setting devices $Storage 'dev.usb' 'USB-накопители (мыши и клавиатуры не затрагиваются)' 'choice' @{
+	options = { New-Options ([ordered]@{ allowed = 'Разрешены'; readonly = 'Только чтение'; denied = 'Запрещены' }) }
+	get = {
+		$read = (Get-Reg "$Removable\$DiskClass" 'Deny_Read' 0) -eq 1
+		$write = (Get-Reg "$Removable\$DiskClass" 'Deny_Write' 0) -eq 1
+		if ((Get-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\USBSTOR' 'Start' 3) -eq 4 -or ($read -and $write)) { 'denied' } elseif ($write) { 'readonly' } else { 'allowed' }
+	}
+	set = {
+		param($s, $v)
+		# прежний способ (служба USBSTOR выключена) заменён политикой: возвращаем службу, если её отключали
+		if ((Get-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\USBSTOR' 'Start' 3) -eq 4) { Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\USBSTOR' 'Start' 3 'DWord' }
+		Set-DenyFlag $DiskClass 'Deny_Write' ($v -ne 'allowed')
+		Set-DenyFlag $DiskClass 'Deny_Read' ($v -eq 'denied')
+	}
+}
+Add-Setting devices $Storage 'dev.cd' 'Запретить CD и DVD' 'bool' @{
+	get = { (Get-Reg "$Removable\$CdClass" 'Deny_Read' 0) -eq 1 }
+	set = { param($s, $v) Set-DenyFlag $CdClass 'Deny_Read' $v; Set-DenyFlag $CdClass 'Deny_Write' $v }
+}
+Add-Setting devices $Storage 'dev.camera' 'Запретить веб-камеру' 'bool' @{
+	get = { (Get-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Camera' 'AllowCamera' 1) -eq 0 }
+	set = {
+		param($s, $v)
+		if ($v) { Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Camera' 'AllowCamera' 0 'DWord' } else { Remove-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Camera' 'AllowCamera' }
+	}
+}
+Add-Setting devices $Storage 'dev.mic' 'Запретить микрофон для приложений' 'bool' @{
+	get = { (Get-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy' 'LetAppsAccessMicrophone' 0) -eq 2 }
+	set = {
+		param($s, $v)
+		$key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy'
+		if ($v) { Set-Reg $key 'LetAppsAccessMicrophone' 2 'DWord' } else { Remove-Reg $key 'LetAppsAccessMicrophone' }
+	}
+}
+Add-Setting devices $Storage 'dev.bluetooth' 'Выключить Bluetooth (служба; Bluetooth-мышь и клавиатура перестанут работать)' 'bool' @{
+	danger = $true
+	get = {
+		$key = 'HKLM:\SYSTEM\CurrentControlSet\Services\bthserv'
+		if (-not (Test-Path $key)) { Unsupported 'на компьютере нет службы Bluetooth' }
+		(Get-Reg $key 'Start' 3) -eq 4
+	}
+	set = {
+		param($s, $v)
+		$key = 'HKLM:\SYSTEM\CurrentControlSet\Services\bthserv'
+		if (-not (Test-Path $key)) { Unsupported 'на компьютере нет службы Bluetooth' }
+		if ($v) { Set-Reg $key 'Start' 4 'DWord'; Stop-Service bthserv -Force -ErrorAction SilentlyContinue }
+		else { Set-Reg $key 'Start' 3 'DWord' }
+	}
+}
+
+$Policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'
+Add-Setting system 'Буфер обмена' 'sys.clip.history' 'Запретить историю буфера обмена' 'bool' @{
+	get = { (Get-Reg $Policy 'AllowClipboardHistory' 1) -eq 0 }
+	set = { param($s, $v) if ($v) { Set-Reg $Policy 'AllowClipboardHistory' 0 'DWord' } else { Remove-Reg $Policy 'AllowClipboardHistory' } }
+}
+Add-Setting system 'Буфер обмена' 'sys.clip.cloud' 'Запретить синхронизацию буфера обмена между устройствами' 'bool' @{
+	get = { (Get-Reg $Policy 'AllowCrossDeviceClipboard' 1) -eq 0 }
+	set = { param($s, $v) if ($v) { Set-Reg $Policy 'AllowCrossDeviceClipboard' 0 'DWord' } else { Remove-Reg $Policy 'AllowCrossDeviceClipboard' } }
+}
+
+$Terminal = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
+function Test-RdpSupported { if ((Get-Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'EditionID') -match '^Core') { Unsupported 'в Windows Home удалённый рабочий стол не поддерживается' } }
+Add-Setting system 'Удалённый рабочий стол' 'sys.rdp' 'Разрешить удалённый рабочий стол (RDP)' 'bool' @{
+	danger = $true
+	get = { Test-RdpSupported; (Get-Reg $Terminal 'fDenyTSConnections' 1) -eq 0 }
+	set = {
+		param($s, $v)
+		Test-RdpSupported
+		Set-Reg $Terminal 'fDenyTSConnections' $(if ($v) { 0 } else { 1 }) 'DWord'
+		# правила брандмауэра включаются и выключаются вместе: сам брандмауэр остаётся включённым
+		$null = Get-NetFirewallRule -Group '@FirewallAPI.dll,-28752' -ErrorAction SilentlyContinue | ForEach-Object { if ($v) { Enable-NetFirewallRule -InputObject $_ } else { Disable-NetFirewallRule -InputObject $_ } }
+		if ($v) { Set-Reg "$Terminal\WinStations\RDP-Tcp" 'UserAuthentication' 1 'DWord' }
+	}
+}
+Add-Setting system 'Удалённый рабочий стол' 'sys.rdp.nla' 'Требовать проверку подлинности до подключения (NLA)' 'bool' @{
+	get = { Test-RdpSupported; (Get-Reg "$Terminal\WinStations\RDP-Tcp" 'UserAuthentication' 1) -eq 1 }
+	set = { param($s, $v) Test-RdpSupported; Set-Reg "$Terminal\WinStations\RDP-Tcp" 'UserAuthentication' $(if ($v) { 1 } else { 0 }) 'DWord' }
+}
+
+# мышь: параметры пользователя, вступают после следующего входа
+$Mouse = 'Control Panel\Mouse'
+Add-Setting system 'Мышь (вступит после следующего входа)' 'sys.mouse.swap' 'Поменять кнопки мыши местами' 'bool' @{
+	user = $true
+	get = { (Get-UserReg $Mouse 'SwapMouseButtons' '0') -eq '1' }
+	set = { param($s, $v) Set-UserReg $Mouse 'SwapMouseButtons' $(if ($v) { '1' } else { '0' }) 'String' }
+}
+Add-Setting system 'Мышь (вступит после следующего входа)' 'sys.mouse.speed' 'Скорость указателя' 'number' @{
+	user = $true; min = 1; max = 20; unit = 'из 20 (по умолчанию 10)'
+	get = { [int](Get-UserReg $Mouse 'MouseSensitivity' '10') }
+	set = { param($s, $v) Set-UserReg $Mouse 'MouseSensitivity' "$([int]$v)" 'String' }
+}
+
+Add-Info network 'Wi-Fi' 'net.wifi' 'Подключение Wi-Fi' {
+	$out = @(& netsh.exe wlan show interfaces 2>$null)
+	if ($LASTEXITCODE -ne 0 -or -not $out) { return 'нет адаптера Wi-Fi' }
+	$ssid = ($out | Where-Object { $_ -match '^\s*SSID\s*:' } | Select-Object -First 1) -replace '^\s*SSID\s*:\s*', ''
+	$signal = ($out | Where-Object { $_ -match '^\s*(Signal|Сигнал)\s*:' } | Select-Object -First 1) -replace '^[^:]*:\s*', ''
+	if ($ssid) { "сеть $($ssid.Trim())$(if ($signal) { ", сигнал $($signal.Trim())" })" } else { 'не подключён' }
+}
+
+# --- установка и обновление программ: только winget из своего источника, хеш установщика проверяет сам winget ----
+
+function Get-Winget {
+	$found = @(Get-ChildItem "$env:ProgramFiles\WindowsApps\Microsoft.DesktopAppInstaller_*__8wekyb3d8bbwe\winget.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending)
+	if (-not $found) { Unsupported 'на компьютере нет winget (приложение «Установщик приложений»)' }
+	$found[0].FullName
+}
+function Invoke-Winget([string[]]$arguments) {
+	$exe = Get-Winget
+	$log = Join-Path $env:TEMP "veyon-winget-$([guid]::NewGuid().ToString('N')).log"
+	try {
+		$p = Start-Process -FilePath $exe -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $log
+		if (-not $p.WaitForExit(900000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; throw 'установка не завершилась за 15 минут' }
+		# 0x8A15002B — «нечего обновлять», это не ошибка
+		if ($p.ExitCode -ne 0 -and $p.ExitCode -ne -1978335189) { throw ('winget завершился с кодом 0x{0:X8}' -f $p.ExitCode) }
+	} finally { Remove-Item $log -Force -ErrorAction SilentlyContinue }
+}
+function Test-PackageId([string]$id) {
+	if ($id -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{1,99}$' -or $id -notmatch '\.') { throw 'идентификатор в виде Издатель.Программа, например Google.Chrome' }
+}
+$Winget = 'Установка и обновление'
+Add-Setting programs $Winget 'prog.install' 'Установить программу (идентификатор winget, например 7zip.7zip)' 'action' @{
+	input = $true
+	set = { param($s, $v) Test-PackageId $v; Invoke-Winget @('install', '--id', $v, '--exact', '--source', 'winget', '--silent', '--accept-package-agreements', '--accept-source-agreements') }
+}
+Add-Setting programs $Winget 'prog.upgrade' 'Обновить программу (идентификатор winget)' 'action' @{
+	input = $true
+	set = { param($s, $v) Test-PackageId $v; Invoke-Winget @('upgrade', '--id', $v, '--exact', '--source', 'winget', '--silent', '--accept-package-agreements', '--accept-source-agreements') }
+}
+Add-Setting programs $Winget 'prog.upgradeAll' 'Обновить все программы, для которых есть обновление' 'action' @{
+	set = { Invoke-Winget @('upgrade', '--all', '--source', 'winget', '--silent', '--accept-package-agreements', '--accept-source-agreements') }
 }
 
 # --- хранилище --------------------------------------------------------------------------------------------
@@ -1190,7 +1357,7 @@ $Protected = 'VeyonService', 'RpcSs', 'RpcEptMapper', 'DcomLaunch', 'LSM', 'SamS
 	'mpssvc', 'BFE', 'Dnscache', 'Dhcp', 'NlaSvc', 'nsi', 'LanmanWorkstation', 'CryptSvc', 'ProfSvc', 'UserManager', 'WinDefend', 'gpsvc', 'netprofm'
 function Set-ServiceState($key, [string]$action) {
 	$service = Get-Service -Name $key
-	if ($Protected -contains $service.Name -and $action -notin 'start', 'auto') { throw "служба $($service.Name) защищена: без неё нарушится работа Windows или связь с Veyon" }
+	if (($Protected -contains $service.Name -or $service.Name -like 'Veyon*') -and $action -notin 'start', 'auto') { throw "служба $($service.Name) защищена: без неё нарушится работа Windows или связь с Veyon" }
 	switch ($action) {
 		'start' { Start-Service -Name $service.Name }
 		'stop' { Stop-Service -Name $service.Name -Force }
@@ -1212,6 +1379,211 @@ Add-Table services 'services' 'Службы Windows' @('Служба', 'Назв
 	'Авто' = { param($key) Set-ServiceState $key 'auto' }
 	'Вручную' = { param($key) Set-ServiceState $key 'manual' }
 	'Отключить' = { param($key) Set-ServiceState $key 'disabled' }
+}
+
+# --- разделы администратора (панель, этап 5) --------------------------------------------------------------
+# Защиту Windows эти настройки только включают или усиливают: выключить Defender, брандмауэр, UAC и обновления нельзя.
+
+$SystemPolicy = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+Add-Setting security 'Вход и блокировка' 'sec.idle' 'Блокировать экран при простое через (минут)' 'number' @{
+	min = 0; max = 1440; unit = 'мин (0 — никогда)'
+	get = { [int]((Get-Reg $SystemPolicy 'InactivityTimeoutSecs' 0) / 60) }
+	set = { param($s, $v) if ([int]$v -eq 0) { Remove-Reg $SystemPolicy 'InactivityTimeoutSecs' } else { Set-Reg $SystemPolicy 'InactivityTimeoutSecs' ([int]$v * 60) 'DWord' } }
+}
+Add-Setting security 'Вход и блокировка' 'acc.lastuser' 'Не показывать имя последнего вошедшего пользователя' 'bool' @{
+	get = { (Get-Reg $SystemPolicy 'DontDisplayLastUserName' 0) -eq 1 }
+	set = { param($s, $v) if ($v) { Set-Reg $SystemPolicy 'DontDisplayLastUserName' 1 'DWord' } else { Remove-Reg $SystemPolicy 'DontDisplayLastUserName' } }
+}
+Add-Setting security 'Контроль учётных записей (UAC)' 'sec.uac.level' 'Уровень уведомлений UAC (полностью выключить нельзя)' 'choice' @{
+	danger = $true
+	options = { New-Options ([ordered]@{ always = 'Всегда уведомлять'; default = 'По умолчанию'; nodim = 'Без затемнения экрана'; custom = 'Другое (не менять)' }) }
+	get = {
+		if ((Get-Reg $SystemPolicy 'EnableLUA' 1) -ne 1) { return 'custom' }
+		$level = Get-Reg $SystemPolicy 'ConsentPromptBehaviorAdmin' 5
+		$secure = Get-Reg $SystemPolicy 'PromptOnSecureDesktop' 1
+		if ($level -eq 2 -and $secure -eq 1) { 'always' } elseif ($level -eq 5 -and $secure -eq 1) { 'default' } elseif ($level -eq 5 -and $secure -eq 0) { 'nodim' } else { 'custom' }
+	}
+	set = {
+		param($s, $v)
+		if ($v -eq 'custom') { throw 'выберите один из стандартных уровней' }
+		Set-Reg $SystemPolicy 'EnableLUA' 1 'DWord'
+		Set-Reg $SystemPolicy 'ConsentPromptBehaviorAdmin' $(if ($v -eq 'always') { 2 } else { 5 }) 'DWord'
+		Set-Reg $SystemPolicy 'PromptOnSecureDesktop' $(if ($v -eq 'nodim') { 0 } else { 1 }) 'DWord'
+	}
+}
+Add-Setting security 'SmartScreen' 'sec.smartscreen' 'Принудительно включить SmartScreen (политикой)' 'bool' @{
+	get = { (Get-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'EnableSmartScreen' 0) -eq 1 }
+	set = {
+		param($s, $v)
+		$key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'
+		if ($v) { Set-Reg $key 'EnableSmartScreen' 1 'DWord'; Set-Reg $key 'ShellSmartScreenLevel' 'Warn' 'String' }
+		else { Remove-Reg $key 'EnableSmartScreen'; Remove-Reg $key 'ShellSmartScreenLevel' }
+	}
+}
+function Get-MpCmd {
+	$found = @(Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending)
+	if ($found) { return $found[0].FullName }
+	$old = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+	if (Test-Path $old) { return $old }
+	Unsupported 'Microsoft Defender не найден (стоит другой антивирус?)'
+}
+Add-Setting security 'Microsoft Defender' 'sec.scan' 'Запустить быструю проверку' 'action' @{
+	# проверка идёт в фоне: ответ приходит, когда она запущена, а не когда закончилась
+	set = { Start-Process -FilePath (Get-MpCmd) -ArgumentList @('-Scan', '-ScanType', '1') -WindowStyle Hidden }
+}
+Add-Setting security 'Microsoft Defender' 'sec.signatures' 'Обновить базы Defender' 'action' @{
+	set = { Start-Process -FilePath (Get-MpCmd) -ArgumentList @('-SignatureUpdate') -WindowStyle Hidden }
+}
+
+# политика паролей: net accounts выводит строки в одном порядке на любом языке
+function Get-AccountPolicy([int]$index) {
+	$lines = @(& net.exe accounts 2>&1 | Where-Object { "$_" -match ':' })
+	$text = ("$($lines[$index])" -split ':')[-1].Trim()
+	if ($text -match '^\d+$') { [int]$text } else { 0 }
+}
+Add-Setting accounts 'Политика паролей' 'acc.pw.minlen' 'Минимальная длина пароля' 'number' @{
+	min = 0; max = 14; unit = 'символов'
+	get = { Get-AccountPolicy 3 }
+	set = { param($s, $v) $o = & net.exe accounts "/minpwlen:$([int]$v)" 2>&1; if ($LASTEXITCODE -ne 0) { throw "$o".Trim() } }
+}
+Add-Setting accounts 'Политика паролей' 'acc.lock.threshold' 'Блокировать вход после неудачных попыток' 'number' @{
+	min = 0; max = 999; unit = 'попыток (0 — никогда)'
+	get = { Get-AccountPolicy 5 }
+	set = { param($s, $v) $o = & net.exe accounts "/lockoutthreshold:$([int]$v)" 2>&1; if ($LASTEXITCODE -ne 0) { throw "$o".Trim() } }
+}
+# новая запись создаётся отключённой и без пароля: пароль задаётся отдельной кнопкой (шифруется ключом компьютера)
+Add-Setting accounts 'Создать' 'acc.create' 'Создать учётную запись (имя; пароль задайте ниже, до этого запись отключена)' 'action' @{
+	input = $true
+	set = {
+		param($s, $v)
+		if ($v -notmatch '^[\w.-]{1,20}$') { throw 'имя: до 20 букв, цифр, точки, дефиса и подчёркивания' }
+		if ($v -match '^(veyon|vlab)') { throw 'такое имя занято под службу Veyon' }
+		if (Get-LocalUser | Where-Object { $_.Name -eq $v }) { throw "запись «$v» уже есть" }
+		$user = New-LocalUser -Name $v -NoPassword -Description 'создана панелью Veyon'
+		Disable-LocalUser -SID $user.SID
+		Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user.SID
+	}
+}
+
+# обновления: расписание через политику, автоматическое обновление выключить нельзя
+$WuPolicy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'
+Add-Setting updates 'Расписание' 'upd.mode' 'Как устанавливать обновления' 'choice' @{
+	options = { New-Options ([ordered]@{ default = 'Как настроено в Windows'; notify = 'Скачивать и спрашивать'; schedule = 'Скачивать и ставить по расписанию' }) }
+	get = {
+		if ((Get-Reg $WuPolicy 'NoAutoUpdate' 0) -eq 1) { Unsupported 'автообновление выключено политикой, панель это не меняет' }
+		switch (Get-Reg $WuPolicy 'AUOptions' 0) { 3 { 'notify' } 4 { 'schedule' } default { 'default' } }
+	}
+	set = {
+		param($s, $v)
+		if ((Get-Reg $WuPolicy 'NoAutoUpdate' 0) -eq 1) { Unsupported 'автообновление выключено политикой, панель это не меняет' }
+		if ($v -eq 'default') { Remove-Reg $WuPolicy 'AUOptions' }
+		else { Set-Reg $WuPolicy 'NoAutoUpdate' 0 'DWord'; Set-Reg $WuPolicy 'AUOptions' $(if ($v -eq 'notify') { 3 } else { 4 }) 'DWord' }
+	}
+}
+Add-Setting updates 'Расписание' 'upd.day' 'День установки по расписанию' 'choice' @{
+	options = { New-Options ([ordered]@{ '0' = 'Каждый день'; '1' = 'Воскресенье'; '2' = 'Понедельник'; '3' = 'Вторник'; '4' = 'Среда'; '5' = 'Четверг'; '6' = 'Пятница'; '7' = 'Суббота' }) }
+	get = { "$(Get-Reg $WuPolicy 'ScheduledInstallDay' 0)" }
+	set = { param($s, $v) Set-Reg $WuPolicy 'ScheduledInstallDay' ([int]$v) 'DWord' }
+}
+Add-Setting updates 'Расписание' 'upd.time' 'Час установки по расписанию' 'number' @{
+	min = 0; max = 23; unit = 'час'
+	get = { [int](Get-Reg $WuPolicy 'ScheduledInstallTime' 3) }
+	set = { param($s, $v) Set-Reg $WuPolicy 'ScheduledInstallTime' ([int]$v) 'DWord' }
+}
+Add-Setting updates 'Действия' 'upd.cancelRestart' 'Отменить назначенную перезагрузку' 'action' @{
+	set = { $o = & shutdown.exe /a 2>&1; if ($LASTEXITCODE -ne 0) { throw 'назначенной перезагрузки нет' } }
+}
+
+# хранилище: кэш браузеров (не личные файлы) и еженедельная автоочистка временных файлов
+function Get-BrowserCaches {
+	$patterns = @('AppData\Local\Google\Chrome\User Data\*\Cache', 'AppData\Local\Google\Chrome\User Data\*\Code Cache', 'AppData\Local\Google\Chrome\User Data\*\GPUCache',
+		'AppData\Local\Microsoft\Edge\User Data\*\Cache', 'AppData\Local\Microsoft\Edge\User Data\*\Code Cache', 'AppData\Local\Microsoft\Edge\User Data\*\GPUCache',
+		'AppData\Local\Yandex\YandexBrowser\User Data\*\Cache', 'AppData\Local\Yandex\YandexBrowser\User Data\*\Code Cache',
+		'AppData\Local\Mozilla\Firefox\Profiles\*\cache2')
+	foreach ($folder in Get-ProfileFolders) { foreach ($pattern in $patterns) { Get-ChildItem -Path (Join-Path $folder $pattern) -Directory -ErrorAction SilentlyContinue } }
+}
+Add-Info storage 'Кэш браузеров' 'disk.cacheSize' 'Кэш браузеров (Chrome, Edge, Яндекс, Firefox)' {
+	$sum = (Get-BrowserCaches | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force -ErrorAction SilentlyContinue } | Measure-Object Length -Sum).Sum
+	'{0:N0} МБ' -f ($sum / 1MB)
+}
+Add-Setting storage 'Кэш браузеров' 'disk.cleanCache' 'Очистить кэш браузеров (пароли, закладки и вход остаются)' 'action' @{
+	danger = $true
+	set = { Get-BrowserCaches | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue } }
+}
+$AutoClean = 'VeyonPanelAutoClean'
+Add-Setting storage 'Автоочистка' 'disk.auto' 'Каждое воскресенье в 3:00 удалять временные файлы старше суток' 'bool' @{
+	get = { $null -ne (Get-ScheduledTask -TaskName $AutoClean -ErrorAction SilentlyContinue) }
+	set = {
+		param($s, $v)
+		if ($v) {
+			# в задачу зашит постоянный текст, из ввода в него ничего не попадает
+			$code = 'Get-ChildItem -LiteralPath "$env:SystemRoot\Temp" -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object LastWriteTime -lt (Get-Date).AddDays(-1) | Remove-Item -Force -ErrorAction SilentlyContinue'
+			$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
+			$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $encoded"
+			$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 3am
+			$principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+			Register-ScheduledTask -TaskName $AutoClean -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
+		} else { Unregister-ScheduledTask -TaskName $AutoClean -Confirm:$false -ErrorAction SilentlyContinue }
+	}
+}
+
+# --- установка из временной общей папки преподавателя ------------------------------------------------------
+# Папка открывается на ПК преподавателя только на время установки; пароль к ней приходит зашифрованным ключом этого ПК.
+# Запускается только файл .exe или .msi из этой папки; проверяется подпись или хеш, параметры — по ограниченному набору символов.
+
+function Unprotect-Secret([string]$data) {
+	$rsa = Open-PasswordKey
+	try { [Text.Encoding]::UTF8.GetString($rsa.Decrypt([Convert]::FromBase64String($data), $true)) }
+	finally { $rsa.PersistKeyInCsp = $false; $rsa.Clear() }
+}
+
+function Install-FromShare($request) {
+	$servers = @($request.servers | ForEach-Object { "$_" })
+	if (-not $servers.Count -or ($servers | Where-Object { $_ -notmatch '^[\w.-]{1,63}$' })) { throw 'неверный адрес компьютера преподавателя' }
+	$share = "$($request.share)"; $user = "$($request.user)"; $file = "$($request.file)"
+	if ($share -notmatch '^[\w.$-]{1,40}$' -or $user -notmatch '^[\w.-]{1,40}$') { throw 'неверные параметры доступа к папке' }
+	if ($file -notmatch '^[\w .()+-]{1,100}\.(exe|msi)$') { throw 'можно запускать только файл .exe или .msi из папки, без вложенных путей' }
+	$arguments = @($request.args | ForEach-Object { "$_" })
+	if ($arguments.Count -gt 12 -or ($arguments | Where-Object { $_ -notmatch '^[\w .:/=,\\+@()-]{0,200}$' })) { throw 'в параметрах установки есть недопустимые символы' }
+	$hash = "$($request.sha256)".ToLower()
+	if ($hash -and $hash -notmatch '^[0-9a-f]{64}$') { throw 'неверный хеш установщика' }
+
+	# какой из адресов преподавателя доступен с этого ПК
+	$server = $servers | Where-Object { try { $c = New-Object Net.Sockets.TcpClient; $r = $c.BeginConnect($_, 445, $null, $null); $ok = $r.AsyncWaitHandle.WaitOne(3000) -and $c.Connected; $c.Close(); $ok } catch { $false } } | Select-Object -First 1
+	if (-not $server) { throw 'ПК преподавателя недоступен по сети (порт 445): папка закрыта или не включён ПК' }
+
+	$plain = Unprotect-Secret "$($request.data)"
+	$remote = "\\$server\$share"
+	$secure = New-Object Security.SecureString
+	foreach ($c in $plain.ToCharArray()) { $secure.AppendChar($c) }
+	$plain = $null
+	$credential = New-Object Management.Automation.PSCredential("$server\$user", $secure)
+	$connected = $false
+	try {
+		New-SmbMapping -RemotePath $remote -UserName $credential.UserName -Password $credential.GetNetworkCredential().Password | Out-Null
+		$connected = $true
+		$path = Join-Path $remote $file
+		$item = Get-Item -LiteralPath $path -ErrorAction Stop
+		# подпись или хеш: хеш больших файлов не считается (файл не читается дважды по сети)
+		$trusted = $false
+		if ($hash -and $item.Length -le 500MB) {
+			if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLower() -ne $hash) { throw 'хеш установщика не совпал: файл изменён' }
+			$trusted = $true
+		}
+		if (-not $trusted) {
+			$signature = Get-AuthenticodeSignature -LiteralPath $path
+			if ($signature.Status -ne 'Valid') { throw "у установщика нет действительной цифровой подписи ($($signature.Status)), а хеш для файла такого размера не проверяется" }
+		}
+		if ($item.Extension -eq '.msi') { $exe = Join-Path $env:SystemRoot 'System32\msiexec.exe'; $list = @('/i', "`"$path`"") + $arguments }
+		else { $exe = $path; $list = $arguments }
+		$p = Start-Process -FilePath $exe -ArgumentList $list -WorkingDirectory $remote -WindowStyle Hidden -PassThru
+		if (-not $p.WaitForExit(55 * 60 * 1000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; throw 'установка не завершилась за 55 минут' }
+		# 3010 и 1641 — «установлено, нужна перезагрузка»; сама перезагрузка не запускается
+		if ($p.ExitCode -notin 0, 3010, 1641) { throw ('установщик завершился с кодом {0}' -f $p.ExitCode) }
+		@{ ok = $true; reboot = ($p.ExitCode -in 3010, 1641) }
+	} finally {
+		if ($connected) { Remove-SmbMapping -RemotePath $remote -Force -UpdateProfile -ErrorAction SilentlyContinue }
+	}
 }
 
 # --- выполнение -------------------------------------------------------------------------------------------
@@ -1368,6 +1740,8 @@ try {
 	} elseif ($Request.op -eq 'password') {
 		Set-AccountPassword $Request
 		$answer = @{ ok = $true }
+	} elseif ($Request.op -eq 'install') {
+		$answer = Install-FromShare $Request
 	} elseif ($Request.op -eq 'catalog') {
 		$answer = Get-Catalog
 	} else {

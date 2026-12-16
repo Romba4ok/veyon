@@ -42,8 +42,16 @@ public:
 	void setPassword(const ComputerControlInterface::Pointer& computer, const QString& account, const QString& password,
 					 bool forbid, const QUuid& batch);
 	// отложить до появления компьютера в сети, но не дольше hours часов
+	// установка из временной общей папки преподавателя: пароль папки уходит зашифрованным ключом ПК
+	void installFromShare(const ComputerControlInterface::Pointer& computer, const QJsonObject& params,
+						  const QString& password, const QUuid& batch);
+	// сколько установок ещё идёт или ждёт очереди
+	int pendingInstalls() const;
 	void postpone(const ComputerControlInterface::Pointer& computer, const QJsonArray& changes,
 				  const QString& scope, int hours);
+	// компьютер без связи пропущен: запись в журнале, на ПК ничего не уходит
+	void recordSkipped(const ComputerControlInterface::Pointer& computer, const QJsonArray& changes,
+					   const QString& scope, const QUuid& batch);
 	void receive(const ComputerControlInterface::Pointer& computer, const QUuid& id, const QByteArray& data);
 	// убрать из очереди то, что ещё не отправлено
 	void cancelPending();

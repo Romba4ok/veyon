@@ -11,6 +11,8 @@ build_veyon_plugin(remotesettings
 	RemoteSettingsDialog.h
 	CleanupDialog.cpp
 	CleanupDialog.h
+	ShareHost.cpp
+	ShareHost.h
 	remotesettings.qrc
 	# общий вид окон команд
 	${CMAKE_SOURCE_DIR}/master/src/CommandDialog.cpp
@@ -22,5 +24,5 @@ build_veyon_plugin(remotesettings
 
 target_include_directories(remotesettings PRIVATE ${CMAKE_SOURCE_DIR}/master/src)
 if(WIN32)
-	target_link_libraries(remotesettings PRIVATE crypt32)
+	target_link_libraries(remotesettings PRIVATE crypt32 shell32)
 endif()

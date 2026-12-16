@@ -8,6 +8,7 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QFile>
+#include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGridLayout>
@@ -23,7 +24,16 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScreen>
+#include <functional>
+
+#include <memory>
+
+#include <QCloseEvent>
+#include <QCryptographicHash>
+#include <QProgressDialog>
 #include <QSet>
+#include <QStyledItemDelegate>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTableWidget>
@@ -40,6 +50,7 @@
 #include "PlatformUserFunctions.h"
 #include "RemoteSettingsDialog.h"
 #include "RemoteSettingsManager.h"
+#include "ShareHost.h"
 #include "VeyonCore.h"
 #include "VeyonMasterInterface.h"
 
@@ -55,6 +66,8 @@ struct Category {
 	Icon icon;
 	// по этим словам поиск открывает раздел
 	const char* words;
+	// технические разделы: под группой «Администратор»
+	bool admin;
 };
 
 // читаются заранее, открытый раздел — первым. «Обновлений» здесь нет: там поиск в Windows Update
@@ -74,23 +87,91 @@ const QJsonObject& catalog()
 
 
 const Category Categories[] = {
-	{"home", "Главная", Icon::Grid, "обзор состояние"},
-	{"personalization", "Персонализация", Icon::Image, "обои фон тема цвет акцент заставка блокировка панель задач значки"},
-	{"power", "Электропитание", Icon::Power, "сон монитор гибернация схема кнопка крышка usb процессор диск"},
-	{"system", "Система", Icon::Monitor, "имя компьютер windows процессор память видеокарта bios дата время часовой пояс язык регион разрешение масштаб уведомления"},
-	{"programs", "Программы", Icon::Window, "приложения удалить автозагрузка компоненты версия"},
-	{"defaults", "По умолчанию", Icon::Layers, "по умолчанию браузер pdf фото видео музыка открывать чем"},
-	{"network", "Сеть", Icon::Globe, "адаптер ip mac dns шлюз dhcp прокси wi-fi wake"},
-	{"accounts", "Учётные записи", Icon::Person, "пользователи группы сеансы пароль администратор"},
-	{"devices", "Устройства", Icon::Keyboard, "принтер usb монитор звук драйвер"},
-	{"security", "Безопасность", Icon::Shield, "брандмауэр defender антивирус uac политика пароли"},
-	{"updates", "Обновления Windows", Icon::Refresh, "обновление перезагрузка активные часы wsus"},
-	{"restrictions", "Ограничения", Icon::Lock, "запретить диспетчер реестр панель управления usb накопители установка"},
-	{"storage", "Хранилище", Icon::Folder, "диск место временные файлы корзина накопитель"},
-	{"services", "Службы", Icon::Gear, "служба запуск остановить"},
-	{"profiles", "Профили", Icon::Layers, "профиль конфигурация соответствие экзамен учебный"},
-	{"history", "Результаты и журнал", Icon::Info, "журнал история результаты откат восстановить очередь"},
+	{"home", "Главная", Icon::Grid, "обзор состояние", false},
+	{"personalization", "Персонализация", Icon::Image, "обои фон тема цвет акцент заставка блокировка панель задач значки", false},
+	{"power", "Электропитание", Icon::Power, "сон монитор гибернация схема кнопка крышка usb процессор диск", false},
+	{"system", "Система", Icon::Monitor, "имя компьютер windows процессор память видеокарта bios дата время часовой пояс язык регион разрешение масштаб уведомления", false},
+	{"programs", "Программы", Icon::Window, "приложения удалить автозагрузка компоненты версия", false},
+	{"defaults", "По умолчанию", Icon::Layers, "по умолчанию браузер pdf фото видео музыка открывать чем", false},
+	{"network", "Сеть", Icon::Globe, "адаптер ip mac dns шлюз dhcp прокси wi-fi wake", false},
+	{"devices", "Устройства", Icon::Keyboard, "принтер usb монитор звук драйвер", false},
+	{"restrictions", "Ограничения", Icon::Lock, "запретить диспетчер реестр панель управления usb накопители установка", false},
+	{"profiles", "Профили", Icon::Layers, "профиль конфигурация соответствие экзамен учебный", false},
+	{"history", "Результаты и журнал", Icon::Info, "журнал история результаты откат восстановить очередь", false},
+	{"accounts", "Учётные записи", Icon::Person, "пользователи группы сеансы пароль администратор", true},
+	{"security", "Безопасность", Icon::Shield, "брандмауэр defender антивирус uac политика пароли", true},
+	{"updates", "Обновления Windows", Icon::Refresh, "обновление перезагрузка активные часы wsus", true},
+	{"storage", "Хранилище", Icon::Folder, "диск место временные файлы корзина накопитель", true},
+	{"services", "Службы", Icon::Gear, "служба запуск остановить", true},
 };
+
+// роли данных пунктов меню: группа «Администратор» и принадлежность к ней
+constexpr int GroupRole = Qt::UserRole + 1;
+constexpr int GroupOpenRole = Qt::UserRole + 2;
+constexpr int AdminRole = Qt::UserRole + 3;
+
+// стрелка раскрытия справа у группы «Администратор»
+class NavDelegate : public QStyledItemDelegate
+{
+public:
+	using QStyledItemDelegate::QStyledItemDelegate;
+
+	void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+	{
+		QStyledItemDelegate::paint(painter, option, index);
+		if (index.data(GroupRole).toBool())
+		{
+			MapTheme::paintIcon(*painter,
+								index.data(GroupOpenRole).toBool() ? Icon::ChevronDown : Icon::ChevronRight,
+								QRectF(option.rect.right() - 30, option.rect.center().y() - 8, 16, 16), MapTheme::TextSecondary);
+		}
+	}
+};
+
+// вкладки внутри раздела: какие группы настроек и таблицы на какой вкладке; всё, чего нет в списке, видно всегда
+struct Tab {
+	const char* category;
+	const char* title;
+	QStringList groups;
+	QStringList tables;
+};
+
+const QList<Tab>& allTabs()
+{
+	static const QList<Tab> tabs{
+		{"system", "О компьютере", {"Компьютер", "Оборудование"}, {}},
+		{"system", "Экран", {"Экран", "Мышь (вступит после следующего входа)"}, {}},
+		{"system", "Время и язык", {"Дата и язык"}, {}},
+		{"system", "Буфер обмена", {"Буфер обмена"}, {}},
+		{"system", "Удалённый доступ", {"Удалённый рабочий стол"}, {}},
+		{"system", "Уведомления", {"Уведомления"}, {}},
+		{"programs", "Установленные", {}, {"apps"}},
+		{"programs", "Установка и обновление", {"Установка и обновление"}, {}},
+		{"programs", "Автозагрузка", {}, {"startup"}},
+		{"programs", "Компоненты Windows", {}, {"features"}},
+	};
+	return tabs;
+}
+
+QList<Tab> tabsOf(const QString& category)
+{
+	QList<Tab> list;
+	for (const auto& tab : allTabs())
+	{
+		if (category == QLatin1String(tab.category))
+		{
+			list.append(tab);
+		}
+	}
+	return list;
+}
+
+// технические компьютеры в выборе не показываются, пока не попросят
+bool isTeacherComputer(const QString& name)
+{
+	const auto lower = name.toLower();
+	return lower.startsWith(QLatin1String("teacher")) || lower.startsWith(QStringLiteral("преподав"));
+}
 
 // «Мой набор» — профиль, в который сам складывается всё применённое: новому ПК он ставится одной кнопкой
 const auto SavedSet = QStringLiteral("Мой набор");
@@ -334,7 +415,9 @@ Icon rowIcon(const QString& id, Icon section)
 	static const QList<std::pair<const char*, Icon>> Prefixes{
 		{"def.browser", Icon::Globe}, {"def.mail", Icon::Message}, {"def.maps", Icon::Building},
 		{"def.audio", Icon::Play}, {"def.photo", Icon::Image}, {"def.video", Icon::Camera},
-		{"def.open", Icon::External}, {"def.", Icon::Folder}};
+		{"def.open", Icon::External}, {"def.", Icon::Folder},
+		{"dev.camera", Icon::Camera}, {"sys.rdp", Icon::External}, {"sys.clip", Icon::Layers}, {"sys.mouse", Icon::Gear},
+		{"net.wifi", Icon::Globe}};
 	for (const auto& [prefix, icon] : Prefixes)
 	{
 		if (id.startsWith(QLatin1String(prefix)))
@@ -374,87 +457,137 @@ RemoteSettingsDialog::RemoteSettingsDialog(RemoteSettingsManager& manager, Veyon
 	m_isAdministrator(currentUserIsAdministrator())
 {
 	setObjectName(QStringLiteral("remoteSettings"));
-	setWindowTitle(QStringLiteral("Панель управления"));
-	resize(1220, 800);
-	// расположение как в «Параметрах» Windows: слева компьютеры, поиск и разделы, справа страница с карточками
+	setWindowTitle(QStringLiteral("Veyon CCU — Панель управления"));
+	// окно целиком помещается на экране (Full HD при 150% — это 1280×720 за вычетом панели задач)
+	const auto area = screen() ? screen()->availableGeometry() : QRect(0, 0, 1280, 720);
+	resize(qMin(1280, area.width()), qMin(720, area.height()));
+	setMinimumSize(qMin(1100, area.width()), qMin(620, area.height()));
+	// расположение как в «Параметрах» Windows: слева разделы, справа шапка, страница и полоса изменений
 	setStyleSheet(MapTheme::resolve(QStringLiteral(
 		"#remoteSettings { background: @Background; }"
-		"#remoteSettingsNav { background: transparent; border: none; outline: 0; font-weight: 600; }"
-		"#remoteSettingsNav::item { height: 38px; padding-left: 8px; border-radius: 8px; border-left: 3px solid transparent;"
-		" color: @TextPrimary; }"
+		"#remoteSettingsSide { background: @Surface; border-right: 1px solid @Border; }"
+		"#remoteSettingsNav { background: transparent; border: none; outline: 0; font-weight: 600; font-size: 15px; }"
+		"#remoteSettingsNav::item { height: 38px; padding-left: 8px; border-radius: 8px; color: @TextPrimary; }"
 		"#remoteSettingsNav::item:hover { background: @Neutral; }"
-		"#remoteSettingsNav::item:selected { background: @Surface; color: @TextPrimary; border-left: 3px solid @Primary; }"
+		"#remoteSettingsNav::item:selected { background: @SelectedBackground; color: @PrimaryText; }"
 		"#remoteSettingsPage, QScrollArea { background: @Background; border: none; }"
-		"#remoteSettings QPushButton#panelTargets { text-align: left; padding: 10px 12px; min-height: 42px;"
-		" background: transparent; border: 1px solid transparent; border-radius: 10px; color: @TextPrimary; }"
+		"#remoteSettings QPushButton#panelTargets { text-align: left; padding: 6px 14px; min-height: 40px;"
+		" background: @Surface; border: 1px solid @BorderStrong; border-radius: 10px; color: @TextPrimary; font-weight: 700; }"
 		"#remoteSettings QPushButton#panelTargets:hover { background: @Neutral; }"
 		"#remoteSettings QPushButton#panelTargets:focus { border: 1px solid @Primary; }"
+		"#remoteSettings QFrame#panelBar { background: @Surface; border: none; border-top: 1px solid @Border; border-radius: 0; }"
 		"#remoteSettings QFrame[kind=\"row\"] { background: @Surface; border: 1px solid @Border; border-radius: 8px; }"
 		"#remoteSettings QLabel[kind=\"group\"] { font-weight: 800; padding: 12px 2px 2px 2px; }"
-		"#remoteSettings QLabel[kind=\"page\"] { font-family: Manrope; font-size: 28px; font-weight: 800; }"
+		"#remoteSettings QLabel[kind=\"page\"] { font-family: Manrope; font-size: 30px; font-weight: 800; }"
+		"#remoteSettings QPushButton[tab=\"true\"] { min-height: 36px; padding: 4px 14px; border: none; border-radius: 0;"
+		" border-bottom: 3px solid transparent; background: transparent; color: @TextSecondary; font-weight: 600; }"
+		"#remoteSettings QPushButton[tab=\"true\"]:hover { color: @TextPrimary; }"
+		"#remoteSettings QPushButton[tab=\"true\"][current=true] { color: @PrimaryText; border-bottom: 3px solid @Primary; }"
+		"#remoteSettings QPushButton[tab=\"true\"]:focus { border-bottom: 3px solid @Primary; }"
+		"#remoteSettings QPushButton[tone] { min-height: 28px; padding: 2px 10px; border: none; border-radius: 8px; font-weight: 600; }"
+		"#remoteSettings QPushButton[tone=\"ok\"] { background: @SuccessLight; color: @SuccessText; }"
+		"#remoteSettings QPushButton[tone=\"warn\"] { background: @WarningLight; color: @WarningText; }"
+		"#remoteSettings QPushButton[tone=\"error\"] { background: @ErrorLight; color: @ErrorText; }"
+		"#remoteSettings QPushButton[tone]:focus { border: 1px solid @Primary; }"
 		"#remoteSettings QPushButton[tile=\"true\"] { text-align: left; padding: 12px 14px; }")));
 
 	auto layout = new QHBoxLayout(this);
-	layout->setContentsMargins(12, 14, 16, 14);
-	layout->setSpacing(18);
+	layout->setContentsMargins(0, 0, 0, 0);
+	layout->setSpacing(0);
 
-	auto side = new QVBoxLayout;
-	side->setSpacing(10);
-	m_computers = button({});
-	m_computers->setObjectName(QStringLiteral("panelTargets"));
-	m_computers->setToolTip(QStringLiteral("Изменить список компьютеров"));
-	m_computers->setIcon(QIcon(MapTheme::badge(Icon::Monitor, MapTheme::ActionFill, MapTheme::PrimaryLight)));
-	m_computers->setIconSize({40, 40});
-	side->addWidget(m_computers);
-	m_search = new QLineEdit;
-	m_search->setObjectName(QStringLiteral("panelSearch"));
-	m_search->setPlaceholderText(QStringLiteral("Найти настройку"));
-	m_search->setClearButtonEnabled(true);
-	m_search->addAction(MapTheme::icon(Icon::Search), QLineEdit::LeadingPosition);
-	side->addWidget(m_search);
+	// слева только разделы: группа «Администратор» раскрывается и доступна администратору этого ПК
 	m_nav = new QListWidget;
 	m_nav->setObjectName(QStringLiteral("remoteSettingsNav"));
 	m_nav->setIconSize({20, 20});
+	m_nav->setItemDelegate(new NavDelegate(m_nav));
+	m_nav->setAccessibleName(QStringLiteral("Разделы панели управления"));
 	for (const auto& item : Categories)
 	{
+		if (item.admin && m_adminHeader == nullptr)
+		{
+			m_adminHeader = new QListWidgetItem(MapTheme::icon(Icon::Key, MapTheme::TextSecondary), QStringLiteral("Администратор"), m_nav);
+			m_adminHeader->setData(Qt::UserRole, QStringLiteral("group:admin"));
+			m_adminHeader->setData(GroupRole, true);
+			m_adminHeader->setData(GroupOpenRole, false);
+			m_adminHeader->setFont([]() { QFont f; f.setBold(true); return f; }());
+			m_adminHeader->setToolTip(m_isAdministrator ? QStringLiteral("Технические разделы: Enter — раскрыть или свернуть") :
+														  QStringLiteral("Технические разделы доступны администратору этого компьютера"));
+			if (m_isAdministrator == false)
+			{
+				m_adminHeader->setFlags(m_adminHeader->flags() & ~Qt::ItemIsEnabled);
+			}
+		}
 		auto entry = new QListWidgetItem(MapTheme::icon(item.icon, MapTheme::ActionFill), QString::fromUtf8(item.title), m_nav);
 		entry->setData(Qt::UserRole, QString::fromUtf8(item.id));
+		entry->setData(AdminRole, item.admin);
+		entry->setHidden(item.admin);
 	}
+	auto sidebar = new QFrame;
+	sidebar->setObjectName(QStringLiteral("remoteSettingsSide"));
+	sidebar->setFixedWidth(248);
+	auto side = new QVBoxLayout(sidebar);
+	side->setContentsMargins(10, 12, 10, 12);
 	side->addWidget(m_nav, 1);
-	auto sidebar = new QWidget;
-	sidebar->setFixedWidth(252);
-	side->setContentsMargins(0, 0, 0, 0);
-	sidebar->setLayout(side);
 	layout->addWidget(sidebar);
 
-	auto main = new QVBoxLayout;
-	main->setSpacing(8);
+	auto content = new QVBoxLayout;
+	content->setContentsMargins(0, 0, 0, 0);
+	content->setSpacing(0);
+
+	auto top = new QVBoxLayout;
+	top->setContentsMargins(24, 16, 24, 0);
+	top->setSpacing(10);
 	auto header = new QHBoxLayout;
 	m_title = label({}, "page");
 	m_title->setObjectName(QStringLiteral("panelTitle"));
 	header->addWidget(m_title, 1);
+	m_search = new QLineEdit;
+	m_search->setObjectName(QStringLiteral("panelSearch"));
+	m_search->setPlaceholderText(QStringLiteral("Найти настройку"));
+	m_search->setAccessibleName(QStringLiteral("Поиск по настройкам"));
+	m_search->setClearButtonEnabled(true);
+	m_search->setFixedWidth(280);
+	m_search->addAction(MapTheme::icon(Icon::Search), QLineEdit::LeadingPosition);
+	header->addWidget(m_search);
+	top->addLayout(header);
+
+	auto info = new QHBoxLayout;
+	info->setSpacing(12);
+	m_computers = button({});
+	m_computers->setObjectName(QStringLiteral("panelTargets"));
+	m_computers->setToolTip(QStringLiteral("Изменить список компьютеров"));
+	m_computers->setIcon(MapTheme::icon(Icon::Person, MapTheme::ActionFill));
+	m_computers->setIconSize({20, 20});
+	info->addWidget(m_computers);
+	m_summary = label({}, "muted");
+	m_summary->setObjectName(QStringLiteral("panelSummary"));
+	m_summary->setTextFormat(Qt::RichText);
+	m_summary->setWordWrap(false);
+	info->addWidget(m_summary, 1);
 	auto restore = button(QStringLiteral("Восстановить прежние"));
 	restore->setObjectName(QStringLiteral("panelRestore"));
+	restore->setIcon(MapTheme::icon(Icon::Rotate, MapTheme::TextPrimary));
 	restore->setToolTip(QStringLiteral("Вернуть значения, которые были до последней отправки"));
 	auto refresh = button(QStringLiteral("Обновить"));
 	refresh->setObjectName(QStringLiteral("panelRefresh"));
-	header->addWidget(restore);
-	header->addWidget(refresh);
-	main->addLayout(header);
-	m_summary = label({}, "muted");
-	m_summary->setObjectName(QStringLiteral("panelSummary"));
-	main->addWidget(m_summary);
+	refresh->setToolTip(QStringLiteral("Прочитать настройки с компьютеров заново"));
+	info->addWidget(restore);
+	info->addWidget(refresh);
+	top->addLayout(info);
+	content->addLayout(top);
+
 	m_scroll = new QScrollArea;
 	m_scroll->setWidgetResizable(true);
-	main->addWidget(m_scroll, 1);
-	layout->addLayout(main, 1);
+	auto body = new QHBoxLayout;
+	body->setContentsMargins(24, 12, 16, 0);
+	body->addWidget(m_scroll);
+	content->addLayout(body, 1);
 
-	// полоса изменений появляется, только когда есть что применить или операции ещё идут
+	// полоса изменений видна всегда: что накоплено и на скольких ПК это сработает
 	m_bar = new QFrame;
 	m_bar->setObjectName(QStringLiteral("panelBar"));
-	m_bar->setProperty("kind", QStringLiteral("card"));
 	auto footer = new QHBoxLayout(m_bar);
-	footer->setContentsMargins(16, 10, 16, 10);
+	footer->setContentsMargins(24, 12, 24, 12);
 	m_status = label({}, "muted");
 	m_status->setObjectName(QStringLiteral("panelStatus"));
 	footer->addWidget(m_status, 1);
@@ -464,19 +597,20 @@ RemoteSettingsDialog::RemoteSettingsDialog(RemoteSettingsManager& manager, Veyon
 	m_scope->addItem(QStringLiteral("Все пользователи и новые"), QStringLiteral("all"));
 	m_scope->setToolTip(QStringLiteral("Для обоев, темы и других личных настроек"));
 	footer->addWidget(m_scope);
-	m_remember = new MapTheme::CheckBox;
-	m_remember->setObjectName(QStringLiteral("panelRemember"));
-	m_remember->setText(QStringLiteral("Запомнить для новых ПК"));
-	m_remember->setToolTip(QStringLiteral("Дописать эти настройки в «Мой набор» на главной странице"));
-	m_remember->setChecked(true);
-	footer->addWidget(m_remember);
 	m_revert = button(QStringLiteral("Отменить изменения"));
 	m_revert->setObjectName(QStringLiteral("panelRevert"));
+	m_addToSet = button(QStringLiteral("В мой набор"));
+	m_addToSet->setObjectName(QStringLiteral("panelAddToSet"));
+	m_addToSet->setIcon(MapTheme::icon(Icon::Plus, MapTheme::TextPrimary));
+	m_addToSet->setToolTip(QStringLiteral("Запомнить эти настройки в «Моём наборе» (на ПК они не отправляются)"));
 	m_apply = button(QStringLiteral("Применить"), "primary");
 	m_apply->setObjectName(QStringLiteral("panelApply"));
+	m_apply->setIcon(MapTheme::icon(Icon::Check, MapTheme::Surface));
 	footer->addWidget(m_revert);
+	footer->addWidget(m_addToSet);
 	footer->addWidget(m_apply);
-	main->addWidget(m_bar);
+	content->addWidget(m_bar);
+	layout->addLayout(content, 1);
 
 	m_render = new QTimer(this);
 	m_render->setSingleShot(true);
@@ -495,8 +629,35 @@ RemoteSettingsDialog::RemoteSettingsDialog(RemoteSettingsManager& manager, Veyon
 		scheduleRender();
 	});
 	connect(restore, &QPushButton::clicked, this, [this]() { restorePrevious({}); });
-	connect(m_apply, &QPushButton::clicked, this, [this]() { applyChanges(m_remember->isChecked()); });
+	connect(m_apply, &QPushButton::clicked, this, [this]() { applyChanges(false); });
+	connect(m_addToSet, &QPushButton::clicked, this, [this]() {
+		if (m_changes.isEmpty())
+		{
+			return;
+		}
+		remember(m_changes);
+		m_note = QStringLiteral("В «Мой набор» добавлено настроек: %1").arg(m_changes.size());
+		updateFooter();
+		QTimer::singleShot(6000, this, [this]() {
+			m_note.clear();
+			updateFooter();
+		});
+	});
+	// группа «Администратор» раскрывается щелчком и клавишей Enter
+	const auto toggleGroup = [this](QListWidgetItem* item) {
+		if (item == m_adminHeader && m_isAdministrator)
+		{
+			setAdminOpen(m_adminOpen == false);
+		}
+	};
+	connect(m_nav, &QListWidget::itemClicked, this, toggleGroup);
+	connect(m_nav, &QListWidget::itemActivated, this, toggleGroup);
 	connect(m_nav, &QListWidget::currentRowChanged, this, [this]() {
+		// заголовок группы страницу не меняет
+		if (m_nav->currentItem() == m_adminHeader)
+		{
+			return;
+		}
 		m_scroll->verticalScrollBar()->setValue(0);
 		// открытый раздел читается первым, даже если другие уже стоят в очереди
 		m_manager.focus(category());
@@ -535,6 +696,18 @@ RemoteSettingsDialog::RemoteSettingsDialog(RemoteSettingsManager& manager, Veyon
 	connect(&m_manager, &RemoteSettingsManager::progressChanged, this, [this]() {
 		updateHeader();
 		updateFooter();
+		shareProgress();
+	});
+	m_share = new ShareHost(this);
+	connect(m_share, &ShareHost::stopped, this, [this]() {
+		m_shareSent = false;
+		m_shareStatus = QStringLiteral("Доступ к папке закрыт. Итог по каждому ПК — в «Результаты и журнал».");
+		scheduleRender();
+	});
+	connect(m_share, &ShareHost::failed, this, [this](const QString& error) {
+		m_shareSent = false;
+		m_shareStatus = QStringLiteral("Ошибка: %1").arg(error);
+		scheduleRender();
 	});
 
 	setTargets(computers);
@@ -563,11 +736,46 @@ void RemoteSettingsDialog::showCategory(const QString& id)
 {
 	for (int row = 0; row < m_nav->count(); ++row)
 	{
-		if (m_nav->item(row)->data(Qt::UserRole).toString() == id)
+		const auto item = m_nav->item(row);
+		if (item->data(Qt::UserRole).toString() == id)
 		{
+			if (item->data(AdminRole).toBool())
+			{
+				// технический раздел виден только администратору
+				if (m_isAdministrator == false)
+				{
+					return;
+				}
+				setAdminOpen(true);
+			}
 			m_nav->setCurrentRow(row);
 		}
 	}
+}
+
+
+
+void RemoteSettingsDialog::setAdminOpen(bool open)
+{
+	m_adminOpen = open;
+	if (m_adminHeader)
+	{
+		m_adminHeader->setData(GroupOpenRole, open);
+	}
+	for (int row = 0; row < m_nav->count(); ++row)
+	{
+		const auto item = m_nav->item(row);
+		if (item->data(AdminRole).toBool())
+		{
+			item->setHidden(open == false);
+		}
+	}
+	// выбранный раздел под свёрнутой группой заменяется «Главной»
+	if (open == false && m_nav->currentItem() && m_nav->currentItem()->data(AdminRole).toBool())
+	{
+		m_nav->setCurrentRow(0);
+	}
+	m_nav->viewport()->update();
 }
 
 
@@ -723,38 +931,38 @@ void RemoteSettingsDialog::updateHeader()
 		}
 		online += RemoteSettingsManager::isOnline(item) ? 1 : 0;
 	}
+	const auto offline = m_targets.size() - online;
 
-	QStringList parts;
-	if (rooms.isEmpty() == false)
-	{
-		parts.append(rooms.join(QStringLiteral(", ")));
-	}
-	if (m_targets.size() == 1)
-	{
-		parts.append(m_targets.first()->computerName());
-	}
-	parts.append(QStringLiteral("выбрано: %1").arg(m_targets.size()));
-	parts.append(QStringLiteral("доступно: %1").arg(online));
-	parts.append(QStringLiteral("недоступно: %1").arg(m_targets.size() - online));
+	// онлайн и офлайн различаются и словом, и цветом
+	auto summary = QStringLiteral("<span style=\"color:%1\">онлайн %2</span> &nbsp; <span style=\"color:%3\">офлайн %4</span>")
+					   .arg(MapTheme::SuccessText.name()).arg(online).arg(MapTheme::ErrorText.name()).arg(offline);
 	if (m_manager.pending() > m_manager.pendingApply())
 	{
-		parts.append(QStringLiteral("собираются данные…"));
+		summary += QStringLiteral(" &nbsp; собираются данные…");
 	}
-	m_summary->setText(parts.join(QStringLiteral(" · ")));
+	m_summary->setText(m_targets.isEmpty() ? QString() : summary);
 
 	const auto name = m_targets.size() == 1 ? m_targets.first()->computerName() :
 					  rooms.isEmpty()		? QStringLiteral("Компьютеры") :
 					  rooms.size() == 1		? (rooms.first().startsWith(QStringLiteral("Кабинет")) ?
 										   rooms.first() : QStringLiteral("Кабинет %1").arg(rooms.first())) :
 											  QStringLiteral("Кабинеты: %1").arg(rooms.size());
-	m_computers->setText(m_targets.isEmpty() ? QStringLiteral("Компьютеры не выбраны\nнажмите, чтобы выбрать") :
-											   QStringLiteral("%1\nвыбрано: %2 · изменить").arg(name).arg(m_targets.size()));
+	m_computers->setText(m_targets.isEmpty() ? QStringLiteral("Выбрать компьютеры…") :
+											   QStringLiteral("%1 · выбрано %2").arg(name).arg(m_targets.size()));
+	m_computers->setAccessibleName(QStringLiteral("Выбранные компьютеры: %1. Нажмите, чтобы изменить").arg(m_computers->text()));
 }
 
 
 
 void RemoteSettingsDialog::updateFooter()
 {
+	int online = 0;
+	for (const auto& item : std::as_const(m_targets))
+	{
+		online += RemoteSettingsManager::isOnline(item) ? 1 : 0;
+	}
+	const auto offline = m_targets.size() - online;
+
 	QStringList parts;
 	if (m_isAdministrator == false)
 	{
@@ -763,17 +971,30 @@ void RemoteSettingsDialog::updateFooter()
 	if (m_changes.isEmpty() == false)
 	{
 		parts.append(QStringLiteral("Изменений: %1").arg(m_changes.size()));
+		parts.append(QStringLiteral("будет применено к %1 ПК").arg(online));
+		if (offline)
+		{
+			parts.append(QStringLiteral("без связи %1 — пропущены").arg(offline));
+		}
+	}
+	else if (m_targets.isEmpty() == false)
+	{
+		parts.append(QStringLiteral("Изменений нет"));
 	}
 	if (m_manager.pendingApply())
 	{
 		parts.append(QStringLiteral("отправляется: %1").arg(m_manager.pendingApply()));
 	}
+	if (m_note.isEmpty() == false)
+	{
+		parts.append(m_note);
+	}
 	m_status->setText(parts.join(QStringLiteral(" · ")));
+	m_apply->setText(m_targets.isEmpty() ? QStringLiteral("Применить") : QStringLiteral("Применить к %1 ПК").arg(online));
 	m_apply->setEnabled(m_isAdministrator && m_changes.isEmpty() == false && m_targets.isEmpty() == false);
-	m_revert->setEnabled(m_changes.isEmpty() == false);
+	m_revert->setVisible(m_changes.isEmpty() == false);
+	m_addToSet->setEnabled(m_changes.isEmpty() == false);
 	m_scope->setVisible(std::any_of(m_changes.cbegin(), m_changes.cend(), [](const Change& change) { return change.user; }));
-	m_remember->setVisible(m_changes.isEmpty() == false);
-	m_bar->setVisible(m_status->text().isEmpty() == false);
 }
 
 
@@ -789,6 +1010,10 @@ void RemoteSettingsDialog::render()
 	page->setSpacing(12);
 
 	const auto id = category();
+	if (id != QStringLiteral("history") && id != QStringLiteral("profiles"))
+	{
+		renderTabs(page);
+	}
 	if (id == QStringLiteral("history"))
 	{
 		renderHistory(page);
@@ -851,6 +1076,14 @@ void RemoteSettingsDialog::render()
 			if (id == QStringLiteral("accounts") && m_isAdministrator)
 			{
 				renderPassword(page);
+			}
+			if (id == QStringLiteral("restrictions"))
+			{
+				renderModes(page);
+			}
+			if (id == QStringLiteral("programs") && m_tabs.value(id) == 1 && m_search->text().trimmed().isEmpty())
+			{
+				renderShareInstall(page);
 			}
 			renderSettings(page);
 			renderTables(page);
@@ -931,6 +1164,10 @@ void RemoteSettingsDialog::renderSettings(QVBoxLayout* page)
 	page->setSpacing(6);
 	for (const auto& group : std::as_const(groups))
 	{
+		if (hiddenByTab(group))
+		{
+			continue;
+		}
 		bool titled = false;
 		for (const auto& id : std::as_const(ids))
 		{
@@ -1274,6 +1511,86 @@ void RemoteSettingsDialog::addRow(QVBoxLayout* layout, const QString& id, const 
 		editor->setEnabled(good.isEmpty() == false && (type != QStringLiteral("action") || m_isAdministrator));
 		row->addWidget(editor, 0, Qt::AlignVCenter);
 	}
+
+	if (type != QStringLiteral("action") && type != QStringLiteral("info"))
+	{
+		// плашка состояния: слово и значок, не только цвет; по щелчку — какие ПК чем отличаются
+		QStringList offline;
+		for (const auto& target : std::as_const(m_targets))
+		{
+			if (RemoteSettingsManager::isOnline(target) == false)
+			{
+				offline.append(target->computerName());
+			}
+		}
+		// значения, которых меньше всего: «разные» — это ПК не с самым частым значением
+		int majority = 0;
+		for (const auto& value : std::as_const(values))
+		{
+			majority = qMax(majority, int(where.value(value).size()));
+		}
+		const auto differing = good.size() - majority;
+		QString text;
+		QString tone;
+		Icon icon = Icon::Check;
+		QStringList details;
+		if (good.isEmpty())
+		{
+			text = QStringLiteral("Ошибка");
+			tone = QStringLiteral("error");
+			icon = Icon::Info;
+			details = problems;
+		}
+		else if (mixed)
+		{
+			text = QStringLiteral("Разные: %1 ПК").arg(differing);
+			tone = QStringLiteral("warn");
+			icon = Icon::Info;
+			for (const auto& value : std::as_const(values))
+			{
+				details.append(QStringLiteral("%1 — %2").arg(value, where.value(value).join(QStringLiteral(", "))));
+			}
+			details.append(problems);
+		}
+		else if (problems.isEmpty() == false)
+		{
+			text = QStringLiteral("Ответили не все: %1").arg(problems.size());
+			tone = QStringLiteral("warn");
+			icon = Icon::Info;
+			details = problems;
+		}
+		else if (offline.isEmpty() == false)
+		{
+			text = QStringLiteral("Одинаково · нет связи: %1").arg(offline.size());
+			tone = QStringLiteral("ok");
+		}
+		else
+		{
+			text = QStringLiteral("Одинаково");
+			tone = QStringLiteral("ok");
+		}
+		if (offline.isEmpty() == false && good.isEmpty() == false)
+		{
+			details.append(QStringLiteral("Нет связи (значение неизвестно): %1").arg(offline.join(QStringLiteral(", "))));
+		}
+		auto badge = new QPushButton(text);
+		badge->setObjectName(id + QStringLiteral(".state"));
+		badge->setProperty("tone", tone);
+		badge->setFlat(true);
+		badge->setCursor(details.isEmpty() ? Qt::ArrowCursor : Qt::PointingHandCursor);
+		badge->setIcon(MapTheme::icon(icon, tone == QLatin1String("ok") ? MapTheme::SuccessText :
+											 tone == QLatin1String("error") ? MapTheme::ErrorText : MapTheme::WarningText));
+		badge->setIconSize({16, 16});
+		badge->setAccessibleName(QStringLiteral("%1: %2").arg(title, text));
+		badge->setToolTip(details.isEmpty() ? QString() : QStringLiteral("Нажмите, чтобы увидеть компьютеры"));
+		if (details.isEmpty() == false)
+		{
+			connect(badge, &QPushButton::clicked, this, [this, title, details]() {
+				QMessageBox::information(this, title, details.join(QStringLiteral("\n\n")));
+			});
+		}
+		row->addWidget(badge, 0, Qt::AlignVCenter);
+	}
 	layout->addLayout(row);
 }
 
@@ -1289,12 +1606,72 @@ void RemoteSettingsDialog::setChange(const QString& id, const QJsonObject& setti
 	else
 	{
 		m_changes.insert(id, {value, setting.value(QStringLiteral("title")).toString(), text,
-							  setting.value(QStringLiteral("user")).toBool(), category()});
+							  setting.value(QStringLiteral("user")).toBool(), category(),
+							  setting.value(QStringLiteral("danger")).toBool()});
 	}
 	const auto base = note->property("base").toString();
 	note->setText(same ? base : (base.isEmpty() ? QString() : base + QLatin1Char('\n')) + QStringLiteral("● будет: ") + text);
 	note->setVisible(note->text().isEmpty() == false);
 	updateFooter();
+}
+
+
+
+bool RemoteSettingsDialog::hiddenByTab(const QString& group, const QString& table) const
+{
+	const auto tabs = tabsOf(category());
+	if (tabs.isEmpty() || m_search->text().trimmed().isEmpty() == false)
+	{
+		return false;
+	}
+	const auto current = qBound(0, m_tabs.value(category()), int(tabs.size()) - 1);
+	bool listed = false;
+	for (int i = 0; i < tabs.size(); ++i)
+	{
+		const auto here = group.isEmpty() ? tabs.at(i).tables.contains(table) : tabs.at(i).groups.contains(group);
+		if (here)
+		{
+			listed = true;
+			if (i == current)
+			{
+				return false;
+			}
+		}
+	}
+	// чего нет ни на одной вкладке, видно всегда
+	return listed;
+}
+
+
+
+void RemoteSettingsDialog::renderTabs(QVBoxLayout* page)
+{
+	const auto tabs = tabsOf(category());
+	if (tabs.isEmpty() || m_search->text().trimmed().isEmpty() == false)
+	{
+		return;
+	}
+	const auto current = qBound(0, m_tabs.value(category()), int(tabs.size()) - 1);
+	auto bar = new QHBoxLayout;
+	bar->setSpacing(4);
+	for (int i = 0; i < tabs.size(); ++i)
+	{
+		auto tab = new QPushButton(QString::fromUtf8(tabs.at(i).title));
+		tab->setObjectName(QStringLiteral("panelTab.%1").arg(i));
+		tab->setProperty("tab", true);
+		tab->setProperty("current", i == current);
+		tab->setFlat(true);
+		tab->setCursor(Qt::PointingHandCursor);
+		tab->setAccessibleName(QStringLiteral("Вкладка «%1»%2").arg(QString::fromUtf8(tabs.at(i).title),
+																  i == current ? QStringLiteral(", выбрана") : QString()));
+		connect(tab, &QPushButton::clicked, this, [this, i]() {
+			m_tabs.insert(category(), i);
+			scheduleRender();
+		});
+		bar->addWidget(tab);
+	}
+	bar->addStretch();
+	page->addLayout(bar);
 }
 
 
@@ -1404,6 +1781,10 @@ void RemoteSettingsDialog::renderTables(QVBoxLayout* page)
 	}
 	for (const auto& data : std::as_const(tables))
 	{
+		if (hiddenByTab({}, data.id))
+		{
+			continue;
+		}
 		auto layout = card(page, data.title);
 		if (data.problems.isEmpty() == false)
 		{
@@ -1628,7 +2009,7 @@ void RemoteSettingsDialog::renderSavedSet(QVBoxLayout* page)
 	auto layout = card(page, saved.isEmpty() ? SavedSet : QStringLiteral("%1 — настроек: %2").arg(SavedSet).arg(saved.size()));
 	if (saved.isEmpty())
 	{
-		layout->addWidget(label(QStringLiteral("Пока пусто. Откройте раздел, выберите настройки и нажмите «Применить»: они "
+		layout->addWidget(label(QStringLiteral("Пока пусто. Откройте раздел, выберите настройки и нажмите «В мой набор»: они "
 											   "запомнятся здесь, и новый компьютер получит их одной кнопкой."), "muted"));
 		return;
 	}
@@ -1788,7 +2169,8 @@ void RemoteSettingsDialog::remember(const QMap<QString, Change>& changes)
 	{
 		const QJsonObject entry{{QStringLiteral("id"), it.key()}, {QStringLiteral("value"), it->value},
 								{QStringLiteral("title"), it->title}, {QStringLiteral("shown"), it->shown},
-								{QStringLiteral("user"), it->user}, {QStringLiteral("category"), it->category}};
+								{QStringLiteral("user"), it->user}, {QStringLiteral("category"), it->category},
+								{QStringLiteral("danger"), it->danger}};
 		auto index = 0;
 		while (index < settings.size() && settings.at(index).toObject().value(QStringLiteral("id")).toString() != it.key())
 		{
@@ -1837,11 +2219,34 @@ void RemoteSettingsDialog::forget(const QStringList& ids)
 
 void RemoteSettingsDialog::applySet()
 {
-	const auto saved = RemoteSettingsManager::readProfile(SavedSet).value(QStringLiteral("settings")).toArray();
+	// новому компьютеру набор нужен целиком, а не только тому, кто сейчас вошёл
+	applySettings(SavedSet, RemoteSettingsManager::readProfile(SavedSet).value(QStringLiteral("settings")).toArray(),
+				  QStringLiteral("all"));
+}
+
+
+
+void RemoteSettingsDialog::applySettings(const QString& name, const QJsonArray& saved, const QString& scope)
+{
+	if (mayChange() == false)
+	{
+		return;
+	}
 	QList<QJsonObject> settings;
+	QStringList categories;
 	for (const auto& value : saved)
 	{
 		settings.append(value.toObject());
+		const auto category = value.toObject().value(QStringLiteral("category")).toString();
+		if (category.isEmpty() == false && categories.contains(category) == false)
+		{
+			categories.append(category);
+		}
+	}
+	// в старых наборах раздел не записан
+	if (categories.isEmpty())
+	{
+		categories = ProfileCategories;
 	}
 	// сначала схема питания: таймауты пишутся уже в неё
 	std::stable_sort(settings.begin(), settings.end(), [](const QJsonObject& a, const QJsonObject& b) {
@@ -1849,17 +2254,124 @@ void RemoteSettingsDialog::applySet()
 			   PowerFirst.contains(b.value(QStringLiteral("id")).toString()) == false;
 	});
 
-	QJsonArray list;
+	ComputerControlInterfaceList online;
+	for (const auto& item : std::as_const(m_targets))
+	{
+		if (RemoteSettingsManager::isOnline(item))
+		{
+			online.append(item);
+		}
+	}
+	// список изменений строится по текущим значениям: сначала они читаются
+	bool ready = true;
+	for (const auto& category : std::as_const(categories))
+	{
+		for (const auto& item : std::as_const(online))
+		{
+			const auto answers = m_answers.value(category);
+			if (answers.contains(item->computer().hostName()) == false || answers.value(item->computer().hostName()).pending)
+			{
+				ready = false;
+			}
+		}
+		if (ready == false)
+		{
+			load(category, false);
+		}
+	}
+	if (ready == false)
+	{
+		scheduleRender();
+		QMessageBox::information(this, windowTitle(), QStringLiteral("Читаю текущие значения компьютеров, чтобы показать, что изменится. "
+																   "Повторите через несколько секунд."));
+		return;
+	}
+
+	// что на каком компьютере отличается от «%name»
+	const auto differs = [this](const ComputerControlInterface::Pointer& item, const QJsonObject& wanted) {
+		const auto answers = m_answers.value(wanted.value(QStringLiteral("category")).toString());
+		const auto answer = answers.value(item->computer().hostName());
+		if (answer.error.isEmpty() == false)
+		{
+			return true;
+		}
+		const auto expected = wanted.value(QStringLiteral("value"));
+		for (const auto& value : answer.data.value(QStringLiteral("settings")).toArray())
+		{
+			const auto actual = value.toObject();
+			if (actual.value(QStringLiteral("id")) == wanted.value(QStringLiteral("id")))
+			{
+				return actual.value(QStringLiteral("status")).toString() != QStringLiteral("ok") ||
+					   expected.toString().size() > 300 ||
+					   plain(actual.value(QStringLiteral("value"))).compare(plain(expected), Qt::CaseInsensitive) != 0;
+			}
+		}
+		return true;
+	};
+
+	QHash<QString, QJsonArray> changes;
 	QStringList lines;
 	bool user = false;
+	bool danger = false;
+	QSet<QString> used;
+	for (const auto& item : std::as_const(online))
+	{
+		QJsonArray list;
+		for (const auto& setting : std::as_const(settings))
+		{
+			if (differs(item, setting) == false)
+			{
+				continue;
+			}
+			list.append(QJsonObject{{QStringLiteral("id"), setting.value(QStringLiteral("id"))},
+									{QStringLiteral("value"), setting.value(QStringLiteral("value"))},
+									{QStringLiteral("title"), setting.value(QStringLiteral("title"))}});
+			used.insert(setting.value(QStringLiteral("id")).toString());
+		}
+		if (list.isEmpty() == false)
+		{
+			changes.insert(item->computer().hostName(), list);
+		}
+	}
+	for (const auto& item : std::as_const(m_targets))
+	{
+		// без связи значения неизвестны: полный список, он пропускается или откладывается
+		if (RemoteSettingsManager::isOnline(item) == false)
+		{
+			QJsonArray list;
+			for (const auto& setting : std::as_const(settings))
+			{
+				list.append(QJsonObject{{QStringLiteral("id"), setting.value(QStringLiteral("id"))},
+										{QStringLiteral("value"), setting.value(QStringLiteral("value"))},
+										{QStringLiteral("title"), setting.value(QStringLiteral("title"))}});
+			}
+			changes.insert(item->computer().hostName(), list);
+		}
+	}
+	if (online.isEmpty() == false && used.isEmpty() && changes.size() == m_targets.size() - online.size())
+	{
+		QMessageBox::information(this, windowTitle(),
+								 QStringLiteral("Все доступные компьютеры (%1) уже соответствуют «%2». Менять нечего.").arg(online.size()).arg(name));
+		return;
+	}
 	for (const auto& setting : std::as_const(settings))
 	{
-		list.append(QJsonObject{{QStringLiteral("id"), setting.value(QStringLiteral("id"))},
-								{QStringLiteral("value"), setting.value(QStringLiteral("value"))},
-								{QStringLiteral("title"), setting.value(QStringLiteral("title"))}});
-		lines.append(QStringLiteral("• %1: %2").arg(setting.value(QStringLiteral("title")).toString(),
-													setting.value(QStringLiteral("shown")).toString()));
+		const auto id = setting.value(QStringLiteral("id")).toString();
+		if (online.isEmpty() == false && used.contains(id) == false)
+		{
+			continue;
+		}
+		int count = 0;
+		for (const auto& item : std::as_const(online))
+		{
+			count += differs(item, setting) ? 1 : 0;
+		}
+		lines.append(QStringLiteral("• %1: %2%3%4").arg(setting.value(QStringLiteral("title")).toString(),
+														setting.value(QStringLiteral("shown")).toString(),
+														setting.value(QStringLiteral("danger")).toBool() ? QStringLiteral(" ⚠") : QString(),
+														online.isEmpty() ? QString() : QStringLiteral(" — изменится на %1 из %2 ПК").arg(count).arg(online.size())));
 		user = user || setting.value(QStringLiteral("user")).toBool();
+		danger = danger || setting.value(QStringLiteral("danger")).toBool();
 	}
 	if (lines.size() > 12)
 	{
@@ -1868,19 +2380,18 @@ void RemoteSettingsDialog::applySet()
 		lines.append(QStringLiteral("…и ещё %1").arg(more));
 	}
 
-	QHash<QString, QJsonArray> changes;
-	for (const auto& item : std::as_const(m_targets))
-	{
-		changes.insert(item->computer().hostName(), list);
-	}
-
-	auto question = QStringLiteral("Применить «%1»?\n\n").arg(SavedSet) + lines.join(QLatin1Char('\n'));
-	// новому компьютеру набор нужен целиком, а не только тому, кто сейчас вошёл
+	auto question = QStringLiteral("Применить «%1»?\n\n").arg(name) + lines.join(QLatin1Char('\n'));
 	if (user)
 	{
-		question += QStringLiteral("\n\nЛичные настройки: все пользователи и новые");
+		question += QStringLiteral("\n\nЛичные настройки: %1").arg(scope == QLatin1String("all") ? QStringLiteral("все пользователи и новые")
+																								 : m_scope->currentText().toLower());
 	}
-	send(changes, QStringLiteral("all"), question, false);
+	if (danger)
+	{
+		question += QStringLiteral("\n\n⚠ Часть изменений меняет доступ к устройствам или удалённый вход. "
+								   "Прежние значения запоминаются: «Восстановить прежние» вернёт их.");
+	}
+	send(changes, scope, question, danger);
 }
 
 
@@ -1889,62 +2400,191 @@ void RemoteSettingsDialog::chooseTargets()
 {
 	QDialog dialog(this);
 	dialog.setObjectName(QStringLiteral("panelChooser"));
-	dialog.setWindowTitle(QStringLiteral("Компьютеры для панели управления"));
-	dialog.resize(440, 560);
+	dialog.setWindowTitle(QStringLiteral("Выбор компьютеров"));
+	dialog.resize(900, 600);
+	// проверка mapcheck снимает это окно, не показывая его пользователю
+	dialog.setAttribute(Qt::WA_DontShowOnScreen, qApp->property("panelOffscreen").toBool());
 	auto layout = new QVBoxLayout(&dialog);
+	layout->setContentsMargins(24, 20, 24, 16);
+	layout->setSpacing(12);
+	layout->addWidget(label(QStringLiteral("Выбор компьютеров"), "heading"));
 
-	auto tree = new QTreeWidget;
-	tree->setObjectName(QStringLiteral("panelChooserTree"));
-	tree->setHeaderHidden(true);
-	QHash<QString, QTreeWidgetItem*> rooms;
 	const auto& all = m_master.allComputerControlInterfaces();
+	// отмеченные: по номеру в общем списке, держатся при смене кабинета
+	QSet<int> selected;
 	for (int i = 0; i < all.size(); ++i)
 	{
-		const auto& item = all.at(i);
-		const auto room = item->computer().location().isEmpty() ? QStringLiteral("Без кабинета") : item->computer().location();
-		auto& parent = rooms[room];
-		if (parent == nullptr)
+		if (m_targets.contains(all.at(i)))
 		{
-			parent = new QTreeWidgetItem(tree, {room});
-			parent->setFlags(parent->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsAutoTristate);
-			parent->setCheckState(0, Qt::Unchecked);
-			parent->setExpanded(true);
+			selected.insert(i);
 		}
-		auto child = new QTreeWidgetItem(parent, {item->computerName() +
-												  (RemoteSettingsManager::isOnline(item) ? QString() : QStringLiteral(" — недоступен"))});
-		child->setData(0, Qt::UserRole, i);
-		child->setFlags(child->flags() | Qt::ItemIsUserCheckable);
-		child->setCheckState(0, m_targets.contains(item) ? Qt::Checked : Qt::Unchecked);
 	}
-	layout->addWidget(label(QStringLiteral("Отметьте компьютеры или целый кабинет."), "muted"));
-	layout->addWidget(tree, 1);
-
-	const auto checked = [tree, &all]() {
-		ComputerControlInterfaceList list;
-		for (int room = 0; room < tree->topLevelItemCount(); ++room)
-		{
-			const auto parent = tree->topLevelItem(room);
-			for (int i = 0; i < parent->childCount(); ++i)
-			{
-				if (parent->child(i)->checkState(0) == Qt::Checked)
-				{
-					list.append(all.at(parent->child(i)->data(0, Qt::UserRole).toInt()));
-				}
-			}
-		}
-		return list;
+	const auto roomOf = [&all](int i) {
+		const auto room = all.at(i)->computer().location();
+		return room.isEmpty() ? QStringLiteral("Без кабинета") : room;
 	};
+
+	auto row = new QHBoxLayout;
+	auto room = new MapTheme::ComboBox;
+	room->setObjectName(QStringLiteral("panelChooserRoom"));
+	room->setAccessibleName(QStringLiteral("Кабинет"));
+	room->addItem(QStringLiteral("Все кабинеты"), QString{});
+	QStringList rooms;
+	for (int i = 0; i < all.size(); ++i)
+	{
+		if (rooms.contains(roomOf(i)) == false)
+		{
+			rooms.append(roomOf(i));
+		}
+	}
+	rooms.sort();
+	for (const auto& name : std::as_const(rooms))
+	{
+		room->addItem(name, name);
+	}
+	// если выбран один кабинет, он и открыт
+	QStringList chosenRooms;
+	for (const auto i : std::as_const(selected))
+	{
+		if (chosenRooms.contains(roomOf(i)) == false)
+		{
+			chosenRooms.append(roomOf(i));
+		}
+	}
+	if (chosenRooms.size() == 1)
+	{
+		room->setCurrentIndex(room->findData(chosenRooms.first()));
+	}
+	auto selectAll = button(QStringLiteral("Выбрать все"));
+	auto onlyOnline = button(QStringLiteral("Только онлайн"));
+	auto clear = button(QStringLiteral("Снять выбор"));
+	auto teachers = new MapTheme::CheckBox;
+	teachers->setText(QStringLiteral("Показать компьютеры преподавателей"));
+	row->addWidget(room);
+	row->addWidget(selectAll);
+	row->addWidget(onlyOnline);
+	row->addWidget(clear);
+	row->addStretch();
+	row->addWidget(teachers);
+	layout->addLayout(row);
+
+	auto scroll = new QScrollArea;
+	scroll->setWidgetResizable(true);
+	auto cells = new QWidget;
+	cells->setObjectName(QStringLiteral("panelChooserCells"));
+	auto grid = new QGridLayout(cells);
+	grid->setSpacing(8);
+	scroll->setWidget(cells);
+	layout->addWidget(scroll, 1);
+
+	auto note = label(QStringLiteral("Компьютер преподавателя в список не входит."), "muted");
+	layout->addWidget(note);
 
 	auto buttons = new QHBoxLayout;
 	auto wake = button(QStringLiteral("Разбудить выключенные"), "link");
 	auto cancel = button(QStringLiteral("Отмена"));
 	auto accept = button(QStringLiteral("Выбрать"), "primary");
 	accept->setObjectName(QStringLiteral("panelChooserAccept"));
+	accept->setIcon(MapTheme::icon(Icon::Check, MapTheme::Surface));
 	buttons->addWidget(wake);
 	buttons->addStretch();
 	buttons->addWidget(cancel);
 	buttons->addWidget(accept);
 	layout->addLayout(buttons);
+
+	// компьютеры, которые сейчас показаны
+	const auto shown = [&]() {
+		QList<int> list;
+		for (int i = 0; i < all.size(); ++i)
+		{
+			const auto matchesRoom = room->currentData().toString().isEmpty() || roomOf(i) == room->currentData().toString();
+			const auto teacher = isTeacherComputer(all.at(i)->computerName());
+			if (matchesRoom && (teacher == false || teachers->isChecked()))
+			{
+				list.append(i);
+			}
+		}
+		return list;
+	};
+	const auto refreshAccept = [&]() {
+		accept->setText(QStringLiteral("Выбрать %1 ПК").arg(selected.size()));
+		accept->setEnabled(selected.isEmpty() == false);
+	};
+	std::function<void()> fill;
+	fill = [&]() {
+		while (auto item = grid->takeAt(0))
+		{
+			delete item->widget();
+			delete item;
+		}
+		int n = 0;
+		for (const auto i : shown())
+		{
+			const auto online = RemoteSettingsManager::isOnline(all.at(i));
+			auto box = new MapTheme::CheckBox;
+			box->setText(all.at(i)->computerName() + (online ? QString() : QStringLiteral(" · офлайн")));
+			box->setChecked(selected.contains(i));
+			box->setEnabled(true);
+			if (online == false)
+			{
+				box->setStyleSheet(MapTheme::resolve(QStringLiteral("QCheckBox { color: @Disabled; }")));
+			}
+			connect(box, &QCheckBox::toggled, &dialog, [&, i](bool on) {
+				if (on)
+				{
+					selected.insert(i);
+				}
+				else
+				{
+					selected.remove(i);
+				}
+				refreshAccept();
+			});
+			grid->addWidget(box, n / 4, n % 4);
+			++n;
+		}
+		grid->setRowStretch(n / 4 + 1, 1);
+		refreshAccept();
+	};
+	connect(room, &QComboBox::currentIndexChanged, &dialog, [&]() { fill(); });
+	connect(teachers, &QCheckBox::toggled, &dialog, [&]() { fill(); });
+	connect(selectAll, &QPushButton::clicked, &dialog, [&]() {
+		for (const auto i : shown())
+		{
+			selected.insert(i);
+		}
+		fill();
+	});
+	connect(onlyOnline, &QPushButton::clicked, &dialog, [&]() {
+		for (const auto i : shown())
+		{
+			if (RemoteSettingsManager::isOnline(all.at(i)))
+			{
+				selected.insert(i);
+			}
+			else
+			{
+				selected.remove(i);
+			}
+		}
+		fill();
+	});
+	connect(clear, &QPushButton::clicked, &dialog, [&]() {
+		selected.clear();
+		fill();
+	});
+
+	const auto checked = [&]() {
+		ComputerControlInterfaceList list;
+		for (int i = 0; i < all.size(); ++i)
+		{
+			if (selected.contains(i))
+			{
+				list.append(all.at(i));
+			}
+		}
+		return list;
+	};
 
 	connect(wake, &QPushButton::clicked, &dialog, [this, &dialog, checked]() {
 		ComputerControlInterfaceList offline;
@@ -1971,6 +2611,7 @@ void RemoteSettingsDialog::chooseTargets()
 	connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
 	connect(accept, &QPushButton::clicked, &dialog, &QDialog::accept);
 
+	fill();
 	if (dialog.exec() == QDialog::Accepted)
 	{
 		setTargets(checked());
@@ -2174,9 +2815,10 @@ bool RemoteSettingsDialog::send(const QHash<QString, QJsonArray>& changes, const
 		return false;
 	}
 
-	ComputerControlInterfaceList computers;
+	ComputerControlInterfaceList online;
+	ComputerControlInterfaceList offline;
 	QStringList names;
-	int offline = 0;
+	QStringList offlineNames;
 	for (auto it = changes.begin(); it != changes.end(); ++it)
 	{
 		const auto item = computer(it.key());
@@ -2184,30 +2826,46 @@ bool RemoteSettingsDialog::send(const QHash<QString, QJsonArray>& changes, const
 		{
 			continue;
 		}
-		computers.append(item);
-		names.append(item->computerName());
-		offline += RemoteSettingsManager::isOnline(item) ? 0 : 1;
+		if (RemoteSettingsManager::isOnline(item))
+		{
+			online.append(item);
+			names.append(item->computerName());
+		}
+		else
+		{
+			offline.append(item);
+			offlineNames.append(item->computerName());
+		}
 	}
-	if (computers.isEmpty())
+	if (online.isEmpty() && offline.isEmpty())
 	{
 		QMessageBox::warning(this, windowTitle(), QStringLiteral("Этих компьютеров нет в списке Veyon."));
 		return false;
 	}
 	names.sort();
+	offlineNames.sort();
 
 	QMessageBox box(QMessageBox::Question, windowTitle(), question, QMessageBox::NoButton, this);
 	box.setObjectName(QStringLiteral("panelConfirm"));
 	box.setTextFormat(Qt::PlainText);
-	box.setInformativeText(QStringLiteral("Компьютеры (%1): %2").arg(computers.size()).arg(names.join(QStringLiteral(", "))));
+	auto details = online.isEmpty() ? QStringLiteral("Компьютеров со связью нет.") :
+									  QStringLiteral("Компьютеры (%1): %2").arg(online.size()).arg(names.join(QStringLiteral(", ")));
+	if (offline.isEmpty() == false)
+	{
+		details += QStringLiteral("\n\nНет связи, будут пропущены (%1): %2").arg(offline.size()).arg(offlineNames.join(QStringLiteral(", ")));
+	}
+	box.setInformativeText(details);
 	auto accept = box.addButton(QStringLiteral("Применить"), destructive ? QMessageBox::DestructiveRole : QMessageBox::AcceptRole);
 	accept->setObjectName(QStringLiteral("panelConfirmApply"));
 	accept->setProperty("kind", destructive ? QStringLiteral("destructive") : QStringLiteral("primary"));
 	box.addButton(QStringLiteral("Отмена"), QMessageBox::RejectRole);
 	QCheckBox* later = nullptr;
-	if (offline)
+	if (offline.isEmpty() == false)
 	{
+		// отложенное применение — только по явному выбору
 		later = new MapTheme::CheckBox;
-		later->setText(QStringLiteral("Недоступным (%1) выполнить, когда включатся (сутки)").arg(offline));
+		later->setText(QStringLiteral("Недоступным (%1) выполнить, когда включатся (сутки)").arg(offline.size()));
+		later->setChecked(false);
 		box.setCheckBox(later);
 	}
 	box.exec();
@@ -2216,21 +2874,31 @@ bool RemoteSettingsDialog::send(const QHash<QString, QJsonArray>& changes, const
 		return false;
 	}
 
+	const auto postpone = later && later->isChecked();
 	m_batch = QUuid::createUuid();
 	m_sent = changes;
 	m_sentScope = scope;
-	const auto postpone = later && later->isChecked();
-	for (const auto& item : std::as_const(computers))
+	for (const auto& item : std::as_const(online))
+	{
+		m_manager.apply(item, changes.value(item->computer().hostName()), scope, m_batch);
+	}
+	for (const auto& item : std::as_const(offline))
 	{
 		const auto list = changes.value(item->computer().hostName());
-		if (postpone && RemoteSettingsManager::isOnline(item) == false)
+		if (postpone)
 		{
 			m_manager.postpone(item, list, scope, 24);
 		}
 		else
 		{
-			m_manager.apply(item, list, scope, m_batch);
+			// пропущенные видны в результате и повторяются кнопкой «Повторить неудачные»
+			m_manager.recordSkipped(item, list, scope, m_batch);
 		}
+	}
+	if (online.isEmpty() && postpone == false)
+	{
+		QMessageBox::information(this, windowTitle(), QStringLiteral("Нечего применять: у всех выбранных компьютеров нет связи. Пропуски записаны в журнал."));
+		return false;
 	}
 	// после изменений значения читаются заново
 	m_answers.clear();
@@ -2253,13 +2921,15 @@ void RemoteSettingsDialog::applyChanges(bool keep)
 	QJsonArray list;
 	QStringList lines;
 	bool user = false;
+	bool danger = false;
 	for (const auto& id : std::as_const(ids))
 	{
 		const auto change = m_changes.value(id);
 		list.append(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("value"), change.value},
 								{QStringLiteral("title"), change.title}});
-		lines.append(QStringLiteral("• %1: %2").arg(change.title, change.shown));
+		lines.append(QStringLiteral("• %1: %2%3").arg(change.title, change.shown, change.danger ? QStringLiteral(" ⚠") : QString()));
 		user = user || change.user;
+		danger = danger || change.danger;
 	}
 
 	QHash<QString, QJsonArray> changes;
@@ -2274,7 +2944,12 @@ void RemoteSettingsDialog::applyChanges(bool keep)
 		question += QStringLiteral("\n\nЛичные настройки: ") + m_scope->currentText().toLower();
 	}
 
-	if (send(changes, m_scope->currentData().toString(), question, false))
+	if (danger)
+	{
+		question += QStringLiteral("\n\n⚠ Часть изменений меняет доступ к устройствам или удалённый вход. "
+								   "Прежние значения запоминаются: «Восстановить прежние» вернёт их.");
+	}
+	if (send(changes, m_scope->currentData().toString(), question, danger))
 	{
 		if (keep)
 		{
@@ -2632,7 +3307,8 @@ void RemoteSettingsDialog::renderProfiles(QVBoxLayout* page)
 		{
 			settings.append(QJsonObject{{QStringLiteral("id"), it.key()}, {QStringLiteral("value"), it->value},
 										{QStringLiteral("title"), it->title}, {QStringLiteral("shown"), it->shown},
-										{QStringLiteral("user"), it->user}, {QStringLiteral("category"), it->category}});
+										{QStringLiteral("user"), it->user}, {QStringLiteral("category"), it->category},
+										{QStringLiteral("danger"), it->danger}});
 		}
 		store(name, {{QStringLiteral("settings"), settings}});
 	});
@@ -2648,6 +3324,11 @@ void RemoteSettingsDialog::renderProfiles(QVBoxLayout* page)
 		if (profile.value(QStringLiteral("settings")).toArray().isEmpty())
 		{
 			QMessageBox::warning(this, windowTitle(), QStringLiteral("В файле нет настроек профиля."));
+			return;
+		}
+		if (profile.value(QStringLiteral("format")).toInt(1) > 1)
+		{
+			QMessageBox::warning(this, windowTitle(), QStringLiteral("Профиль сделан более новой версией программы и здесь не читается."));
 			return;
 		}
 		const auto name = askName(QStringLiteral("Импорт профиля"), QFileInfo(path).completeBaseName());
@@ -2687,6 +3368,13 @@ void RemoteSettingsDialog::renderProfiles(QVBoxLayout* page)
 		auto profile = RemoteSettingsManager::readProfile(name);
 		profile.insert(QStringLiteral("room"), m_targets.first()->computer().location());
 		store(name, profile);
+	});
+	add(second, QStringLiteral("Изменить…"), "profileEdit", [this, selected]() {
+		const auto name = selected();
+		if (name.isEmpty() == false)
+		{
+			editProfile(name);
+		}
 	});
 	add(second, QStringLiteral("Копия"), "profileCopy", [selected, askName, store]() {
 		const auto name = selected();
@@ -2776,6 +3464,516 @@ void RemoteSettingsDialog::renderProfiles(QVBoxLayout* page)
 		fitColumns(view, 320);
 		check->addWidget(view);
 	}
+}
+
+
+
+void RemoteSettingsDialog::editProfile(const QString& name)
+{
+	auto profile = RemoteSettingsManager::readProfile(name);
+	const auto settings = profile.value(QStringLiteral("settings")).toArray();
+	QDialog dialog(this);
+	dialog.setObjectName(QStringLiteral("profileEditor"));
+	dialog.setWindowTitle(QStringLiteral("Изменить профиль"));
+	dialog.resize(640, 520);
+	auto layout = new QVBoxLayout(&dialog);
+	layout->setContentsMargins(24, 20, 24, 16);
+	layout->setSpacing(10);
+	layout->addWidget(label(QStringLiteral("Изменить профиль"), "heading"));
+	auto title = new QLineEdit(name);
+	title->setObjectName(QStringLiteral("profileEditName"));
+	title->setAccessibleName(QStringLiteral("Название профиля"));
+	layout->addWidget(title);
+	layout->addWidget(label(QStringLiteral("Снимите отметку с настройки, чтобы убрать её из профиля."), "muted"));
+	auto list = new QListWidget;
+	list->setObjectName(QStringLiteral("profileEditList"));
+	for (const auto& value : settings)
+	{
+		const auto setting = value.toObject();
+		auto item = new QListWidgetItem(QStringLiteral("%1: %2").arg(setting.value(QStringLiteral("title")).toString(),
+																	 setting.value(QStringLiteral("shown")).toString()), list);
+		item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+		item->setCheckState(Qt::Checked);
+	}
+	layout->addWidget(list, 1);
+	auto buttons = new QHBoxLayout;
+	buttons->addStretch();
+	auto cancel = button(QStringLiteral("Отмена"));
+	auto save = button(QStringLiteral("Сохранить"), "primary");
+	save->setObjectName(QStringLiteral("profileEditSave"));
+	buttons->addWidget(cancel);
+	buttons->addWidget(save);
+	layout->addLayout(buttons);
+	connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+	connect(save, &QPushButton::clicked, &dialog, &QDialog::accept);
+	if (dialog.exec() != QDialog::Accepted)
+	{
+		return;
+	}
+	QJsonArray left;
+	for (int i = 0; i < list->count(); ++i)
+	{
+		if (list->item(i)->checkState() == Qt::Checked)
+		{
+			left.append(settings.at(i));
+		}
+	}
+	const auto newName = title->text().trimmed();
+	if (left.isEmpty() || newName.isEmpty())
+	{
+		QMessageBox::warning(this, windowTitle(), QStringLiteral("В профиле должны остаться название и хотя бы одна настройка."));
+		return;
+	}
+	profile.insert(QStringLiteral("settings"), left);
+	if (newName != name && RemoteSettingsManager::profiles().contains(newName))
+	{
+		QMessageBox::warning(this, windowTitle(), QStringLiteral("Профиль «%1» уже есть.").arg(newName));
+		return;
+	}
+	if (RemoteSettingsManager::writeProfile(newName, profile) == false)
+	{
+		QMessageBox::warning(this, windowTitle(), QStringLiteral("Профиль не сохранён: проверьте название."));
+		return;
+	}
+	if (newName != name)
+	{
+		RemoteSettingsManager::removeProfile(name);
+	}
+	m_selectedProfile = newName;
+	scheduleRender();
+}
+
+
+
+// режимы урока: наборы значений для «Ограничений» и «Устройств»; сами ничего не отправляют
+void RemoteSettingsDialog::applyMode(const QString& mode)
+{
+	struct Value {
+		const char* id;
+		QJsonValue free;
+		QJsonValue lesson;
+		QJsonValue exam;
+	};
+	static const QList<Value> values{
+		{"lim.panel", false, true, true},	  {"lim.taskmgr", false, true, true}, {"lim.regedit", false, true, true},
+		{"lim.cmd", false, true, true},		  {"lim.ps", false, true, true},	  {"lim.usbrun", false, true, true},
+		{"lim.msi", false, true, true},		  {"dev.cd", false, false, true},
+		{"dev.usb", QStringLiteral("allowed"), QStringLiteral("readonly"), QStringLiteral("denied")}};
+	const auto known = catalog().value(QStringLiteral("settings")).toArray();
+	const auto choiceText = [](const QString& key) {
+		return key == QLatin1String("allowed") ? QStringLiteral("разрешены") :
+			   key == QLatin1String("readonly") ? QStringLiteral("только чтение") : QStringLiteral("запрещены");
+	};
+	int count = 0;
+	for (const auto& entry : values)
+	{
+		const auto value = mode == QLatin1String("free") ? entry.free : mode == QLatin1String("exam") ? entry.exam : entry.lesson;
+		for (const auto& item : known)
+		{
+			const auto setting = item.toObject();
+			if (setting.value(QStringLiteral("id")).toString() != QLatin1String(entry.id))
+			{
+				continue;
+			}
+			m_changes.insert(QString::fromLatin1(entry.id),
+							 {value, setting.value(QStringLiteral("title")).toString(),
+							  value.isString() ? choiceText(value.toString()) : value.toBool() ? QStringLiteral("включено") : QStringLiteral("выключено"),
+							  false, setting.value(QStringLiteral("category")).toString(), setting.value(QStringLiteral("danger")).toBool()});
+			++count;
+		}
+	}
+	const auto name = mode == QLatin1String("free") ? QStringLiteral("Свободный") :
+					  mode == QLatin1String("exam") ? QStringLiteral("Экзамен") : QStringLiteral("Учебный класс");
+	m_note = QStringLiteral("Режим «%1»: готово %2 изменений, проверьте и нажмите «Применить»").arg(name).arg(count);
+	scheduleRender();
+	updateFooter();
+	QTimer::singleShot(10000, this, [this]() {
+		m_note.clear();
+		updateFooter();
+	});
+}
+
+
+
+void RemoteSettingsDialog::renderModes(QVBoxLayout* page)
+{
+	auto layout = card(page, QStringLiteral("Режим урока"));
+	layout->addWidget(label(QStringLiteral("Выберите режим — настройки ниже подставятся, но на компьютеры ничего не уйдёт, "
+										   "пока вы не нажмёте «Применить». Администраторов и службу Veyon режимы не ограничивают."), "muted"));
+	auto line = new QHBoxLayout;
+	const auto add = [this, line](const QString& text, const char* name, const QString& mode) {
+		auto item = button(text);
+		item->setObjectName(QLatin1String(name));
+		item->setEnabled(m_isAdministrator);
+		connect(item, &QPushButton::clicked, this, [this, mode]() { applyMode(mode); });
+		line->addWidget(item);
+	};
+	add(QStringLiteral("Учебный класс"), "modeLesson", QStringLiteral("lesson"));
+	add(QStringLiteral("Экзамен"), "modeExam", QStringLiteral("exam"));
+	add(QStringLiteral("Свободный"), "modeFree", QStringLiteral("free"));
+	line->addStretch();
+	layout->addLayout(line);
+}
+
+
+
+void RemoteSettingsDialog::closeEvent(QCloseEvent* event)
+{
+	// установка идёт из временной папки: закрытие окна её оборвёт
+	if (m_share && m_share->active() && m_manager.pendingInstalls() > 0)
+	{
+		if (MapTheme::confirmDestructive(this, windowTitle(),
+										 QStringLiteral("Идёт установка из папки преподавателя (ПК: %1). Если закрыть окно, доступ к папке закроется "
+														"и установка на этих ПК оборвётся. Закрыть?").arg(m_manager.pendingInstalls()),
+										 QStringLiteral("Закрыть и оборвать")) == false)
+		{
+			event->ignore();
+			return;
+		}
+	}
+	else if (m_changes.isEmpty() == false)
+	{
+		if (MapTheme::confirmDestructive(this, windowTitle(),
+										 QStringLiteral("Есть неотправленные изменения (%1). Закрыть окно и потерять их? "
+														"Сохранить выбранные настройки можно кнопкой «В мой набор».").arg(m_changes.size()),
+										 QStringLiteral("Закрыть без сохранения")) == false)
+		{
+			event->ignore();
+			return;
+		}
+	}
+	QDialog::closeEvent(event);
+}
+
+
+
+// способы тихого запуска: имя в списке, расширение файла, параметры; «Свои параметры» вводятся вручную
+struct ShareMode {
+	const char* title;
+	const char* extension;
+	QStringList args;
+};
+
+static const QList<ShareMode>& shareModes()
+{
+	static const QList<ShareMode> modes{
+		{"MSI: тихо (/qn /norestart)", ".msi", {"/qn", "/norestart"}},
+		{"EXE: /S", ".exe", {"/S"}},
+		{"EXE: /quiet /norestart", ".exe", {"/quiet", "/norestart"}},
+		{"EXE: /silent /norestart", ".exe", {"/silent", "/norestart"}},
+		{"Office: /configure configuration.xml", ".exe", {"/configure", "configuration.xml"}},
+		{"Свои параметры", "", {}},
+	};
+	return modes;
+}
+
+
+
+void RemoteSettingsDialog::renderShareInstall(QVBoxLayout* page)
+{
+	auto layout = card(page, QStringLiteral("Установка из папки на этом ПК"));
+	layout->addWidget(label(QStringLiteral("Установщик не копируется на ученические ПК: на время установки на этом ПК открывается папка "
+										   "только на чтение (под временной записью), ПК запускают установщик прямо из неё, а после "
+										   "окончания доступ закрывается. Нужен запрос UAC и включённый ПК преподавателя."), "muted"));
+
+	if (m_share->active() == false && ShareHost::hasLeftovers())
+	{
+		auto warning = label(QStringLiteral("От прошлой установки осталась открытая папка или временная запись."), "error");
+		layout->addWidget(warning);
+		auto clean = button(QStringLiteral("Закрыть остатки"));
+		clean->setObjectName(QStringLiteral("shareCleanup"));
+		connect(clean, &QPushButton::clicked, this, [this]() {
+			m_shareStatus = QStringLiteral("Убираю остатки…");
+			m_share->cleanupLeftovers();
+			scheduleRender();
+		});
+		layout->addWidget(clean, 0, Qt::AlignLeft);
+	}
+
+	const auto busy = m_share->active();
+	auto folderLine = new QHBoxLayout;
+	auto folder = new QLineEdit(m_shareFolder);
+	folder->setObjectName(QStringLiteral("shareFolder"));
+	folder->setPlaceholderText(QStringLiteral("Папка с установщиком на этом ПК"));
+	folder->setReadOnly(true);
+	folder->setAccessibleName(QStringLiteral("Папка с установщиком"));
+	auto choose = button(QStringLiteral("Выбрать папку…"));
+	choose->setObjectName(QStringLiteral("shareChoose"));
+	choose->setEnabled(busy == false);
+	folderLine->addWidget(folder, 1);
+	folderLine->addWidget(choose);
+	layout->addLayout(folderLine);
+
+	auto fileLine = new QHBoxLayout;
+	auto file = new MapTheme::ComboBox;
+	file->setObjectName(QStringLiteral("shareFile"));
+	file->setAccessibleName(QStringLiteral("Файл установщика"));
+	file->setMinimumWidth(320);
+	file->setEnabled(busy == false);
+	if (m_shareFolder.isEmpty() == false)
+	{
+		const auto files = QDir(m_shareFolder).entryList({QStringLiteral("*.exe"), QStringLiteral("*.msi")}, QDir::Files, QDir::Name);
+		for (const auto& name : files)
+		{
+			file->addItem(name);
+		}
+		file->setCurrentIndex(qMax(0, file->findText(m_shareFile)));
+	}
+	auto mode = new MapTheme::ComboBox;
+	mode->setObjectName(QStringLiteral("shareMode"));
+	mode->setAccessibleName(QStringLiteral("Способ тихой установки"));
+	mode->setEnabled(busy == false);
+	for (const auto& item : shareModes())
+	{
+		mode->addItem(QString::fromUtf8(item.title));
+	}
+	mode->setCurrentIndex(m_shareMode);
+	fileLine->addWidget(file, 1);
+	fileLine->addWidget(mode);
+	layout->addLayout(fileLine);
+
+	auto args = new QLineEdit(m_shareArgs);
+	args->setObjectName(QStringLiteral("shareArgs"));
+	args->setPlaceholderText(QStringLiteral("Параметры тихой установки (буквы, цифры, пробел и / - = . : , \\)"));
+	args->setAccessibleName(QStringLiteral("Свои параметры установки"));
+	args->setVisible(m_shareMode == shareModes().size() - 1);
+	args->setEnabled(busy == false);
+	layout->addWidget(args);
+
+	connect(choose, &QPushButton::clicked, this, [this]() {
+		const auto path = QFileDialog::getExistingDirectory(this, QStringLiteral("Папка с установщиком"), m_shareFolder);
+		if (path.isEmpty() == false)
+		{
+			m_shareFolder = path;
+			m_shareFile.clear();
+			scheduleRender();
+		}
+	});
+	connect(file, &QComboBox::currentTextChanged, this, [this, mode](const QString& name) {
+		m_shareFile = name;
+		// способ подбирается по расширению: MSI или EXE
+		const auto isMsi = name.endsWith(QStringLiteral(".msi"), Qt::CaseInsensitive);
+		if (shareModes().at(m_shareMode).extension != QByteArray() &&
+			QByteArray(shareModes().at(m_shareMode).extension) != (isMsi ? ".msi" : ".exe"))
+		{
+			mode->setCurrentIndex(isMsi ? 0 : 1);
+		}
+	});
+	connect(mode, &QComboBox::currentIndexChanged, this, [this, args](int index) {
+		m_shareMode = index;
+		args->setVisible(index == shareModes().size() - 1);
+	});
+	connect(args, &QLineEdit::textChanged, this, [this](const QString& text) { m_shareArgs = text; });
+
+	auto actions = new QHBoxLayout;
+	int online = 0;
+	for (const auto& item : std::as_const(m_targets))
+	{
+		online += RemoteSettingsManager::isOnline(item) ? 1 : 0;
+	}
+	auto start = button(QStringLiteral("Установить на %1 ПК").arg(online), "primary");
+	start->setObjectName(QStringLiteral("shareStart"));
+	start->setEnabled(m_isAdministrator && busy == false && online > 0 && m_shareFolder.isEmpty() == false && file->count() > 0);
+	connect(start, &QPushButton::clicked, this, &RemoteSettingsDialog::startShareInstall);
+	actions->addWidget(start);
+
+	auto cancel = button(QStringLiteral("Отменить ожидающие"));
+	cancel->setObjectName(QStringLiteral("shareCancel"));
+	cancel->setVisible(busy && m_manager.pendingInstalls() > 0);
+	cancel->setToolTip(QStringLiteral("Не начатые установки отменяются, идущие заканчиваются, затем доступ закрывается"));
+	connect(cancel, &QPushButton::clicked, this, [this]() {
+		m_manager.cancelPending();
+		shareProgress();
+	});
+	actions->addWidget(cancel);
+
+	auto close = button(QStringLiteral("Закрыть доступ сейчас"), "destructive");
+	close->setObjectName(QStringLiteral("shareStop"));
+	close->setVisible(busy);
+	connect(close, &QPushButton::clicked, this, [this]() {
+		if (m_manager.pendingInstalls() == 0 ||
+			MapTheme::confirmDestructive(this, windowTitle(),
+										 QStringLiteral("Идущие установки (ПК: %1) оборвутся. Закрыть доступ сейчас?").arg(m_manager.pendingInstalls()),
+										 QStringLiteral("Закрыть доступ")))
+		{
+			m_share->stop();
+			m_shareStatus = QStringLiteral("Закрываю доступ…");
+			scheduleRender();
+		}
+	});
+	actions->addWidget(close);
+	actions->addStretch();
+	layout->addLayout(actions);
+
+	auto status = label(busy && m_shareStatus.isEmpty() ? QStringLiteral("Папка открыта.") : m_shareStatus, "muted");
+	status->setObjectName(QStringLiteral("shareStatus"));
+	status->setWordWrap(true);
+	layout->addWidget(status);
+}
+
+
+
+void RemoteSettingsDialog::shareProgress()
+{
+	if (m_share == nullptr || m_share->active() == false || m_shareSent == false)
+	{
+		return;
+	}
+	const auto pending = m_manager.pendingInstalls();
+	if (pending == 0)
+	{
+		// все закончили или отменены: доступ закрывается сам
+		m_shareSent = false;
+		m_shareStatus = QStringLiteral("Установка закончилась, закрываю доступ…");
+		m_share->stop();
+	}
+	else
+	{
+		m_shareStatus = QStringLiteral("Идёт установка: осталось ПК — %1. Не выключайте этот ПК.").arg(pending);
+	}
+	if (category() == QStringLiteral("programs"))
+	{
+		scheduleRender();
+	}
+}
+
+
+
+void RemoteSettingsDialog::startShareInstall()
+{
+	if (mayChange() == false || m_share->active())
+	{
+		return;
+	}
+	const auto& mode = shareModes().at(m_shareMode);
+	if (m_shareFolder.isEmpty() || m_shareFile.isEmpty() || QFileInfo(m_shareFolder + QLatin1Char('/') + m_shareFile).isFile() == false)
+	{
+		QMessageBox::information(this, windowTitle(), QStringLiteral("Выберите папку и файл установщика."));
+		return;
+	}
+	const auto isMsi = m_shareFile.endsWith(QStringLiteral(".msi"), Qt::CaseInsensitive);
+	if (mode.extension != QByteArray() && QByteArray(mode.extension) != (isMsi ? ".msi" : ".exe"))
+	{
+		QMessageBox::information(this, windowTitle(), QStringLiteral("Способ «%1» не подходит к файлу %2.").arg(QString::fromUtf8(mode.title), m_shareFile));
+		return;
+	}
+	QStringList args = mode.args;
+	if (m_shareMode == shareModes().size() - 1)
+	{
+		static const QRegularExpression allowed(QStringLiteral("^[\\w .:/=,\\\\+@()-]{0,200}$"));
+		args = m_shareArgs.trimmed().isEmpty() ? QStringList{} : m_shareArgs.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+		for (const auto& item : std::as_const(args))
+		{
+			if (allowed.match(item).hasMatch() == false)
+			{
+				QMessageBox::warning(this, windowTitle(), QStringLiteral("В параметрах есть недопустимые символы: %1").arg(item));
+				return;
+			}
+		}
+	}
+
+	ComputerControlInterfaceList online;
+	QStringList onlineNames;
+	QStringList offlineNames;
+	ComputerControlInterfaceList offline;
+	for (const auto& item : std::as_const(m_targets))
+	{
+		if (RemoteSettingsManager::isOnline(item))
+		{
+			online.append(item);
+			onlineNames.append(item->computerName());
+		}
+		else
+		{
+			offline.append(item);
+			offlineNames.append(item->computerName());
+		}
+	}
+	if (online.isEmpty())
+	{
+		QMessageBox::information(this, windowTitle(), QStringLiteral("Нет компьютеров в сети."));
+		return;
+	}
+
+	// хеш файла: ПК сверяют его до запуска (файлы больше 500 МБ проверяются цифровой подписью)
+	QString hash;
+	const auto path = m_shareFolder + QLatin1Char('/') + m_shareFile;
+	QFile installer(path);
+	if (installer.size() <= 500LL * 1024 * 1024 && installer.open(QIODevice::ReadOnly))
+	{
+		QCryptographicHash sum(QCryptographicHash::Sha256);
+		while (installer.atEnd() == false)
+		{
+			sum.addData(installer.read(8 * 1024 * 1024));
+		}
+		hash = QString::fromLatin1(sum.result().toHex());
+	}
+
+	QMessageBox box(QMessageBox::Question, windowTitle(),
+					QStringLiteral("Установить «%1» на %2 ПК из папки на этом компьютере?").arg(m_shareFile).arg(online.size()), QMessageBox::NoButton, this);
+	box.setObjectName(QStringLiteral("shareConfirm"));
+	box.setTextFormat(Qt::PlainText);
+	QString details = QStringLiteral("Параметры: %1\n\nКомпьютеры (%2): %3")
+						  .arg(args.isEmpty() ? QStringLiteral("без параметров") : args.join(QLatin1Char(' ')))
+						  .arg(online.size()).arg(onlineNames.join(QStringLiteral(", ")));
+	if (offline.isEmpty() == false)
+	{
+		details += QStringLiteral("\n\nНет связи, будут пропущены (%1): %2").arg(offline.size()).arg(offlineNames.join(QStringLiteral(", ")));
+	}
+	details += QStringLiteral("\n\nНа этом ПК временно откроется папка «%1» только на чтение (порт 445 для сети кабинета) и временная учётная запись. "
+							  "После установки всё закроется автоматически. Понадобится подтверждение UAC. ПК перезагружаться сами не будут.")
+				   .arg(QDir::toNativeSeparators(m_shareFolder));
+	box.setInformativeText(details);
+	auto accept = box.addButton(QStringLiteral("Начать установку"), QMessageBox::AcceptRole);
+	accept->setObjectName(QStringLiteral("shareConfirmApply"));
+	accept->setProperty("kind", QStringLiteral("primary"));
+	box.addButton(QStringLiteral("Отмена"), QMessageBox::RejectRole);
+	box.exec();
+	if (box.clickedButton() != accept)
+	{
+		return;
+	}
+
+	m_shareStatus = QStringLiteral("Открываю папку… подтвердите запрос UAC.");
+	m_shareSent = false;
+	// когда папка открыта, установка уходит на все ПК из списка
+	auto connection = std::make_shared<QMetaObject::Connection>();
+	*connection = connect(m_share, &ShareHost::ready, this, [this, connection, online, offline, args, hash](const ShareHost::Info& info) {
+		disconnect(*connection);
+		const auto batch = QUuid::createUuid();
+		QJsonArray servers;
+		for (const auto& address : info.addresses)
+		{
+			servers.append(address);
+		}
+		if (servers.isEmpty())
+		{
+			servers.append(info.computer);
+		}
+		QJsonArray list;
+		for (const auto& item : args)
+		{
+			list.append(item);
+		}
+		const QJsonObject params{{QStringLiteral("servers"), servers}, {QStringLiteral("share"), info.share}, {QStringLiteral("user"), info.user},
+								 {QStringLiteral("file"), m_shareFile}, {QStringLiteral("args"), list}, {QStringLiteral("sha256"), hash}};
+		for (const auto& item : online)
+		{
+			m_manager.installFromShare(item, params, info.password, batch);
+		}
+		for (const auto& item : offline)
+		{
+			m_manager.recordSkipped(item,
+									QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("prog.fromShare")},
+														   {QStringLiteral("title"), QStringLiteral("Установка «%1» из папки преподавателя").arg(m_shareFile)}}},
+									QStringLiteral("all"), batch);
+		}
+		m_shareSent = true;
+		m_shareStatus = QStringLiteral("Папка открыта, установка отправлена на ПК: %1.").arg(online.size());
+		scheduleRender();
+	});
+	m_share->start(m_shareFolder);
+	scheduleRender();
 }
 
 
@@ -2872,19 +4070,7 @@ void RemoteSettingsDialog::finishCapture()
 
 void RemoteSettingsDialog::applyProfile(const QString& name)
 {
-	const auto settings = RemoteSettingsManager::readProfile(name).value(QStringLiteral("settings")).toArray();
-	m_changes.clear();
-	for (const auto& value : settings)
-	{
-		const auto setting = value.toObject();
-		m_changes.insert(setting.value(QStringLiteral("id")).toString(),
-						 {setting.value(QStringLiteral("value")), setting.value(QStringLiteral("title")).toString(),
-						  setting.value(QStringLiteral("shown")).toString(), setting.value(QStringLiteral("user")).toBool(),
-						  setting.value(QStringLiteral("category")).toString()});
-	}
-	updateFooter();
-	if (m_changes.isEmpty() == false)
-	{
-		applyChanges(false);
-	}
+	// неотправленные изменения в панели профилем не затираются: он применяется отдельно
+	applySettings(name, RemoteSettingsManager::readProfile(name).value(QStringLiteral("settings")).toArray(),
+				  m_scope->currentData().toString());
 }

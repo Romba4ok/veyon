@@ -178,7 +178,7 @@ try {
 	$veyon = Get-VeyonDir
 	if (-not $veyon -and $UpdateOnly) { Note 'Veyon не установлен: пропущено'; exit 2 }
 	$withMaster = $Master -or ($veyon -and (Test-Path -LiteralPath "$veyon\veyon-master.exe"))
-	if ($withMaster -and (Get-Process veyon-master -ErrorAction SilentlyContinue)) { Note 'открыт Veyon Master'; exit 3 }
+	if ($withMaster -and (Get-Process veyon-master -ErrorAction SilentlyContinue)) { Note 'открыт Veyon CCU'; exit 3 }
 
 	$options = @('/S')
 	if (-not $withMaster) { $options += '/NoMaster' }

@@ -1,4 +1,4 @@
-﻿# Управление окнами Veyon Master для сквозных проверок: . .\gui.ps1
+﻿# Управление окнами Veyon CCU для сквозных проверок: . .\gui.ps1
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
 Add-Type @'
 using System;
@@ -164,8 +164,8 @@ function Set-Field([string]$Id, [string]$Text, $Window = (Get-Windows | Select-O
 	if ($Text) { Send-Text $Text }
 }
 
-function Get-Main { Get-Windows | Where-Object Title -eq 'Veyon Master' | Select-Object -First 1 }
-function Get-Popup { Get-Windows | Where-Object Title -ne 'Veyon Master' | Select-Object -First 1 }
+function Get-Main { Get-Windows | Where-Object Title -eq 'Veyon CCU' | Select-Object -First 1 }
+function Get-Popup { Get-Windows | Where-Object Title -ne 'Veyon CCU' | Select-Object -First 1 }
 
 # выделить единственную карточку тестового ПК и убедиться, что получатель ровно один
 function Select-TestPc {
@@ -204,7 +204,7 @@ function Get-StudentView([string]$Name) {
 	$card = Get-Elements (Get-Main) | Where-Object { $_.Type -eq 'ListItem' -and $_.Id -eq 'computerMonitoringWidget' } | Select-Object -First 1
 	Set-Front (Get-Main); Invoke-Click ($card.X - 45) ($card.Y + 73)
 	Start-Sleep -Seconds 3
-	$viewer = Get-Windows | Where-Object { $_.Title -ne 'Veyon Master' } | Sort-Object { $_.W * $_.H } -Descending | Select-Object -First 1
+	$viewer = Get-Windows | Where-Object { $_.Title -ne 'Veyon CCU' } | Sort-Object { $_.W * $_.H } -Descending | Select-Object -First 1
 	if (-not $viewer) { throw 'окно просмотра не открылось' }
 	Save-Shot $Name $viewer
 	[void][Win]::PostMessage($viewer.Handle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
@@ -216,7 +216,7 @@ function Invoke-Demo([string]$Mode) {
 	Invoke-Element -Id 'groupLesson' -Window (Get-Main); Start-Sleep -Milliseconds 800
 	$item = Get-Elements (Get-Popup) | Where-Object Id -eq 'Demo' | Select-Object -First 1
 	Invoke-Click $item.X $item.Y; Start-Sleep -Milliseconds 900
-	foreach ($w in Get-Windows | Where-Object Title -ne 'Veyon Master') {
+	foreach ($w in Get-Windows | Where-Object Title -ne 'Veyon CCU') {
 		$sub = Get-Elements $w | Where-Object Id -eq $Mode | Select-Object -First 1
 		if ($sub) { Invoke-Click $sub.X $sub.Y; Start-Sleep -Seconds 1; return }
 	}

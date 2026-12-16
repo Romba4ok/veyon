@@ -20,6 +20,7 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QSettings>
+#include <QSystemTrayIcon>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -126,6 +127,28 @@ LabPlugin::LabPlugin(QObject* parent) :
 		auto expiry = new QTimer(this);
 		connect(expiry, &QTimer::timeout, this, []() { ManagementAccess::expire(); });
 		expiry->start(60 * 60 * 1000);
+		// значок службы в трее — от официального Veyon: подменяем на значок колледжа и дописываем «CCU» в подсказку.
+		// Если сервер держит значок без родителя и найти его не удалось, остаётся как есть (запись в журнал сервера).
+		auto tray = new QTimer(this);
+		connect(tray, &QTimer::timeout, this, [tray, reported = false]() mutable {
+			const auto icons = QCoreApplication::instance()->findChildren<QSystemTrayIcon*>();
+			if (icons.isEmpty() && reported == false)
+			{
+				reported = true;
+				vInfo() << "lab: tray icon of the server not found, left as is";
+			}
+			static const QIcon logo(QStringLiteral(":/brand/logo.png"));
+			for (auto icon : icons)
+			{
+				if (icon->toolTip().contains(QStringLiteral("CCU")) == false)
+				{
+					icon->setIcon(logo);
+					icon->setToolTip(QString(icon->toolTip()).replace(QStringLiteral("Veyon"), QStringLiteral("Veyon CCU")));
+				}
+			}
+			Q_UNUSED(tray)
+		});
+		tray->start(5000);
 	}
 }
 

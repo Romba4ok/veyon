@@ -16,7 +16,7 @@ $version = (Get-Item (Join-Path $veyon 'veyon-server.exe')).VersionInfo.FileVers
 if (-not $Restore -and $version -ne '4.11.6') { throw "Сборка рассчитана на Veyon 4.11.6, а установлен $version." }
 $dist = Join-Path (Split-Path $PSScriptRoot) 'dist'
 
-if (Get-Process veyon-master -ErrorAction SilentlyContinue) { throw 'Сначала закройте Veyon Master.' }
+if (Get-Process veyon-master -ErrorAction SilentlyContinue) { throw 'Сначала закройте Veyon CCU.' }
 
 # путь внутри папки Veyon -> файл сборки
 $files = [ordered]@{ 'veyon-master.exe' = 'veyon-master.exe'; 'ffmpeg.exe' = 'ffmpeg.exe' }

@@ -94,7 +94,7 @@ void SlideshowPanel::switchViewMode()
 	{
 		m_originalParent = parentWidget();
 		setParent(nullptr);
-		setWindowTitle(tr("Veyon Master – Slideshow"));
+		setWindowTitle(tr("Veyon CCU – Slideshow"));
 		showMaximized();
 	}
 	else

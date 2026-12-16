@@ -24,6 +24,8 @@ class QTimer;
 class QVBoxLayout;
 class QComboBox;
 class RemoteSettingsManager;
+class ShareHost;
+class QCloseEvent;
 class VeyonMasterInterface;
 
 // изменения разрешены только администратору компьютера преподавателя
@@ -38,6 +40,9 @@ public:
 						 const ComputerControlInterfaceList& computers);
 
 	void setTargets(const ComputerControlInterfaceList& computers);
+
+protected:
+	void closeEvent(QCloseEvent* event) override;
 
 private:
 	struct Answer {
@@ -56,6 +61,8 @@ private:
 		QString shown;
 		bool user = false;
 		QString category;
+		// опасное изменение: подтверждение с красной кнопкой
+		bool danger = false;
 	};
 	// сравнение одного компьютера с набором настроек
 	struct Match {
@@ -83,6 +90,9 @@ private:
 
 	void renderSettings(QVBoxLayout* page);
 	void renderTables(QVBoxLayout* page);
+	void renderTabs(QVBoxLayout* page);
+	// скрыта ли группа или таблица вкладкой (при поиске вкладки не прячут ничего)
+	bool hiddenByTab(const QString& group, const QString& table = {}) const;
 	void renderPassword(QVBoxLayout* page);
 	void changePassword();
 	void renderHome(QVBoxLayout* page);
@@ -94,11 +104,14 @@ private:
 	void remember(const QMap<QString, Change>& changes);
 	void forget(const QStringList& ids);
 	void applySet();
+	// профиль или набор: показывает, что изменится на каких ПК, и отправляет только отличающееся
+	void applySettings(const QString& name, const QJsonArray& settings, const QString& scope);
 	void addRow(QVBoxLayout* card, const QString& id, const QList<Item>& items);
 	void setChange(const QString& id, const QJsonObject& setting, const QJsonValue& value, const QString& shown,
 				   QLabel* note, bool same);
 
 	void chooseTargets();
+	void setAdminOpen(bool open);
 	// remember — дописать отправленное в «Мой набор»
 	void applyChanges(bool remember);
 	void runAction(const QString& id, const QJsonObject& setting);
@@ -111,6 +124,13 @@ private:
 	void captureProfile();
 	void finishCapture();
 	void applyProfile(const QString& name);
+	void editProfile(const QString& name);
+	void applyMode(const QString& mode);
+	void renderModes(QVBoxLayout* page);
+	// установка из временной общей папки на ПК преподавателя
+	void renderShareInstall(QVBoxLayout* page);
+	void startShareInstall();
+	void shareProgress();
 	bool mayChange();
 
 	ComputerControlInterface::Pointer computer(const QString& host) const;
@@ -146,6 +166,19 @@ private:
 	QComboBox* m_scope;
 	QPushButton* m_apply;
 	QPushButton* m_revert;
-	QCheckBox* m_remember;
+	QPushButton* m_addToSet;
+	QListWidgetItem* m_adminHeader = nullptr;
+	bool m_adminOpen = false;
+	// короткое сообщение в полосе изменений
+	QString m_note;
+	// выбранная вкладка в каждом разделе
+	QHash<QString, int> m_tabs;
+	ShareHost* m_share = nullptr;
+	QString m_shareFolder;
+	QString m_shareFile;
+	int m_shareMode = 0;
+	QString m_shareArgs;
+	QString m_shareStatus;
+	bool m_shareSent = false;
 	QTimer* m_render;
 };

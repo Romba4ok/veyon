@@ -2,6 +2,7 @@
     <qresource prefix="/remotesettings">
         <file>agent.ps1</file>
         <file>bootstrap.ps1</file>
+        <file>share.ps1</file>
         <file>catalog.json</file>
     </qresource>
 </RCC>

@@ -206,7 +206,7 @@ QWidget* MasterShell::createSidebar()
 	brand->addWidget(logo, 0, Qt::AlignTop);
 	auto names = new QVBoxLayout;
 	names->setSpacing(2);
-	auto appName = new QLabel(QStringLiteral("Veyon Master"));
+	auto appName = new QLabel(QStringLiteral("Veyon CCU"));
 	appName->setObjectName(QStringLiteral("appName"));
 	auto college = new QLabel(QStringLiteral("Колледж Каспийского университета"));
 	college->setObjectName(QStringLiteral("college"));

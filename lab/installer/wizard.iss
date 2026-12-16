@@ -4,7 +4,7 @@
 
 [Setup]
 AppId={{6E0D2B9A-6B0F-4E55-9B1B-7C1E5B0B4A11}
-AppName=Veyon
+AppName=Veyon CCU
 AppVersion={#Version}
 AppPublisher=Колледж Каспийского университета
 DefaultDirName={autopf}\Veyon
@@ -28,11 +28,11 @@ WizardSmallImageFile=small-55.bmp,small-110.bmp
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Messages]
-WelcomeLabel1=Установка Veyon
-WelcomeLabel2=Программа управления компьютерным классом.%n%nНа следующих шагах выберите, чей это компьютер и куда установить Veyon.
-FinishedHeadingLabel=Veyon установлен
+WelcomeLabel1=Установка Veyon CCU
+WelcomeLabel2=Программа управления компьютерным классом.%n%nНа следующих шагах выберите, чей это компьютер и куда установить Veyon CCU.
+FinishedHeadingLabel=Veyon CCU установлен
 ClickFinish=Нажмите «Завершить», чтобы закрыть окно.
-SelectDirLabel3=Veyon будет установлен в эту папку. Лучше её не менять: обычный пользователь не может подменить в ней файлы.
+SelectDirLabel3=Veyon CCU будет установлен в эту папку. Лучше её не менять: обычный пользователь не может подменить в ней файлы.
 
 [Code]
 const
@@ -53,7 +53,7 @@ begin
   RolePage := CreateInputOptionPage(wpWelcome, 'Чей это компьютер', 'От этого зависит, что будет установлено',
     'Выберите роль компьютера в кабинете:', True, False);
   RolePage.Add('Компьютер ученика — им управляет преподаватель');
-  RolePage.Add('Компьютер преподавателя или админа — вместе с Veyon Master');
+  RolePage.Add('Компьютер преподавателя или админа — вместе с Veyon CCU Master');
   RolePage.SelectedValueIndex := 0;
 
   WizardForm.Color := clWhite;
@@ -69,7 +69,7 @@ function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoType
 begin
   Result := 'Компьютер:' + NewLine + Space;
   if WithMaster then
-    Result := Result + 'преподавателя или админа (с Veyon Master)'
+    Result := Result + 'преподавателя или админа (с Veyon CCU Master)'
   else
     Result := Result + 'ученика';
   Result := Result + NewLine + NewLine + MemoDirInfo;
@@ -89,7 +89,7 @@ begin
   if WithMaster then
     Options := Options + ' -Master';
   Options := Options + ' -Dir "' + RemoveBackslashUnlessRoot(WizardDirValue) + '"';
-  WizardForm.StatusLabel.Caption := 'Устанавливаю Veyon — это займёт пару минут…';
+  WizardForm.StatusLabel.Caption := 'Устанавливаю Veyon CCU — это займёт пару минут…';
   // сколько осталось, setup.ps1 не сообщает: полоса просто бежит
   WizardForm.ProgressGauge.Style := npbstMarquee;
   if Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Options, Payload, SW_HIDE,
@@ -106,13 +106,13 @@ begin
   case SetupCode of
     0: Text := 'Всё готово.';
     3010: Text := 'Всё готово. Перезагрузите компьютер.';
-    4: Text := 'Veyon установлен, но удалённое управление не включилось. Подробности: C:\ProgramData\Veyon-lab-setup.log';
-    3: Text := 'Открыт Veyon Master. Закройте его и запустите установщик ещё раз.';
+    4: Text := 'Veyon CCU установлен, но удалённое управление не включилось. Подробности: C:\ProgramData\Veyon-lab-setup.log';
+    3: Text := 'Открыт Veyon CCU Master. Закройте его и запустите установщик ещё раз.';
   else
     Text := 'Установка не удалась. Подробности: C:\ProgramData\Veyon-lab-setup.log';
   end;
   if (SetupCode <> 0) and (SetupCode <> 3010) and (SetupCode <> 4) then
-    WizardForm.FinishedHeadingLabel.Caption := 'Veyon не установлен';
+    WizardForm.FinishedHeadingLabel.Caption := 'Veyon CCU не установлен';
   WizardForm.FinishedLabel.Caption := Text + #13#10#13#10 + 'Нажмите «Завершить», чтобы закрыть окно.';
 end;
 

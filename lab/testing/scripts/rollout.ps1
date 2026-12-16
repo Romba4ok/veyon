@@ -84,7 +84,7 @@ function Test-Uac([string]$Path) {
 	} finally { $bmp.Dispose() }
 	$hit
 }
-function Get-Menu { Get-Windows | Where-Object { $_.Title -ne 'Veyon Master' -and $_.Title -notmatch 'Удалённое управление' } | Select-Object -First 1 }
+function Get-Menu { Get-Windows | Where-Object { $_.Title -ne 'Veyon CCU' -and $_.Title -notmatch 'Удалённое управление' } | Select-Object -First 1 }
 
 function Find-Card([string]$Pc) {
 	$main = Get-Main; Set-Front $main
@@ -231,7 +231,7 @@ function Open-Panel([string]$Nav) {
 	$main = Get-Main; Set-Front $main
 	Invoke-Element -Id 'nav1' -Window $main; Start-Sleep 1
 	Invoke-Element -Id 'controlPanel' -Window $main; Start-Sleep 4
-	$w = Get-Windows | Where-Object Title -eq 'Панель управления' | Select-Object -First 1; Set-Front $w
+	$w = Get-Windows | Where-Object Title -like '*Панель управления' | Select-Object -First 1; Set-Front $w
 	if ($Nav -eq 'power') { Invoke-Click 478 351; Start-Sleep 3 }
 	foreach ($k in 1..60) { Start-Sleep 5; $sum = (Get-Elements $w | Where-Object { $_.Id -eq 'panelSummary' }).Name; if ($sum -notmatch 'собираются') { break } }
 	"сводка: $sum"
@@ -241,8 +241,8 @@ function Open-Panel([string]$Nav) {
 function Confirm-Apply {
 	foreach ($k in 1..10) {
 		Start-Sleep 2
-		$d = Get-Windows | Where-Object { $_.Title -eq 'Панель управления' -and $_.Width -lt 700 } | Select-Object -First 1
-		if (-not $d) { $d = @(Get-Windows | Where-Object { $_.Title -eq 'Панель управления' }) | Where-Object { (Texts $_) -match 'Применить изменения\?' } | Select-Object -First 1 }
+		$d = Get-Windows | Where-Object { $_.Title -like '*Панель управления' -and $_.Width -lt 700 } | Select-Object -First 1
+		if (-not $d) { $d = @(Get-Windows | Where-Object { $_.Title -like '*Панель управления' }) | Where-Object { (Texts $_) -match 'Применить изменения\?' } | Select-Object -First 1 }
 		if ($d) { break }
 	}
 	if (-not $d) { throw 'нет окна подтверждения' }
