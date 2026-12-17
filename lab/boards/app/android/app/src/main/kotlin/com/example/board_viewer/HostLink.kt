@@ -116,6 +116,9 @@ object HostLink {
         return n
     }
 
+    // имя доски, как её видит ПК при привязке: название устройства из настроек, иначе модель
+    private fun deviceName(): String = Settings.Global.getString(app.contentResolver, "device_name") ?: Build.MODEL
+
     private fun devId(): String = (Settings.Secure.getString(app.contentResolver, Settings.Secure.ANDROID_ID) ?: "").take(32)
 
     // a - адрес Host, на который уходит запрос (v1.1, H1): входит в подпись, и подпись нельзя переслать другому ПК
@@ -304,7 +307,7 @@ object HostLink {
             } catch (_: Exception) {
                 ""
             }
-            val begin = JSONObject().put("dev_id", devId()).put("name", Agent.name()).put("model", Build.MODEL)
+            val begin = JSONObject().put("dev_id", devId()).put("name", deviceName()).put("model", Build.MODEL)
                 .put("app", ver).put("A", ua)
             val (st, text) = http("POST", "http://$addr/pair/begin", begin.toString().toByteArray(), 10_000, track = true)
             if (cancelled) return fail("cancel")
@@ -408,7 +411,7 @@ object HostLink {
         try {
             val i = Intent(app, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-            (ControlService.instance ?: app).startActivity(i) // служба спец. возможностей может открывать окна из фона
+            app.startActivity(i)
         } catch (e: Exception) {
             Log.w(TAG, "приложение не открылось", e)
         }

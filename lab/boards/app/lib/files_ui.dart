@@ -91,7 +91,6 @@ class FilesView extends StatelessWidget {
     required this.onDelete,
     required this.onClear,
     required this.onAdd,
-    this.onSetup,
     this.now,
   });
   final Widget tabs;
@@ -100,7 +99,6 @@ class FilesView extends StatelessWidget {
   final List<Transfer> transfers;
   final ValueChanged<String> onTarget, onCancel, onRetry, onOpen, onDelete;
   final VoidCallback onPick, onClear, onAdd;
-  final VoidCallback? onSetup;
   final DateTime? now; // для снимков: фиксированное «сейчас»
 
   @override
@@ -119,10 +117,6 @@ class FilesView extends StatelessWidget {
             AppHeader(
               compact: compact,
               trailing: [
-                if (onSetup != null)
-                  compact
-                      ? SquareIconButton(icon: Icons.admin_panel_settings_outlined, tooltip: 'Удалённое управление', onPressed: onSetup!)
-                      : SecondaryButton(label: 'Удалённое управление', icon: Icons.admin_panel_settings_outlined, onPressed: onSetup),
               ],
             ),
             tabs,

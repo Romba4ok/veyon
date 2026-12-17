@@ -14,6 +14,8 @@
 //     с «check» вместо последнего прочерка окна не показываются, проверяется ответ панели, и программа выходит)
 //   mapcheck room    <пустая папка>   <схема.json>   <папка снимков>   (редактор расстановки и вид кабинета
 //     по копии настоящей схемы: кабинет берётся тот, где компьютеров больше всего)
+//   mapcheck boards  <пустая папка>   -              <папка снимков>   («Android-устройства»: две ненастоящие доски
+//     на 127.0.0.1 и 127.0.0.2, порт UDP 41235 должен быть свободен)
 //   mapcheck files   <пустая папка>   -              <папка снимков>   («Файлы ПК»: обмен через настоящие
 //     сообщения Veyon, но без сети: «ученик» — это папка на этом же компьютере)
 // Статусы и миниатюры подставные (DemoData); адреса 192.0.2.x никуда не ведут.
@@ -1679,6 +1681,7 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 #include "realcheck.h"
 #include <QWidgetAction>
 #include "collectcheck.h"
+#include "boardscheck.h"
 
 
 // режим style: состояния оформления для сравнения «до/после» и разных масштабов (QT_SCALE_FACTOR)
@@ -3165,6 +3168,32 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 
 int main(int argc, char** argv)
 {
+	// проверка «Android-устройств» подставляет этот exe вместо adb: пишет свои аргументы в журнал и отвечает как adb
+	if (const auto log = qgetenv("MAPCHECK_ADBFAKE"); log.isEmpty() == false)
+	{
+		if (auto file = std::fopen(log.constData(), "ab"))
+		{
+			for (int i = 1; i < argc; ++i)
+			{
+				std::fprintf(file, i > 1 ? " %s" : "%s", argv[i]);
+			}
+			std::fputc('\n', file);
+			std::fclose(file);
+		}
+		const auto first = argc > 1 ? QByteArray(argv[1]) : QByteArray();
+		if (first == "connect" && argc > 2)
+		{
+			std::printf(qgetenv("MAPCHECK_ADBFAKE_FAIL") == "connect" ? "failed to connect to %s\n" : "connected to %s\n", argv[2]);
+		}
+		for (int i = 1; i < argc; ++i)
+		{
+			if (qstrcmp(argv[i], "get") == 0)
+			{
+				std::printf("null\n");
+			}
+		}
+		return 0;
+	}
 	const auto demo = argc > 1 && qstrcmp(argv[1], "demo") == 0;
 	// настоящие ПК: ключ и экран, как у live
 	const auto real = argc > 1 && qstrcmp(argv[1], "real") == 0;
@@ -3210,6 +3239,10 @@ int main(int argc, char** argv)
 	if (args[1] == QStringLiteral("files"))
 	{
 		return checkFiles(settings, shots);
+	}
+	if (args[1] == QStringLiteral("boards"))
+	{
+		return checkBoards(settings, shots);
 	}
 	std::unique_ptr<FakeVnc> server;
 	if (viewer || demo || collect)
@@ -3330,6 +3363,11 @@ int main(int argc, char** argv)
 	{
 		master.userConfig().setFloorPlan(demoPlan());
 	}
+	if (demo)
+	{
+		// «Android-устройства»: ненастоящие доски, чтобы вкладка не была пустой
+		startDemoBoards(settings);
+	}
 	auto data = new DemoData(master);
 	// второй запуск идёт от имени преподавателя
 	data->teacher = restore;
@@ -3357,6 +3395,16 @@ int main(int argc, char** argv)
 			}
 		});
 		login.start(1000);
+		// для показа и снимков: MAPCHECK_DEMO_SECTION=boards открывает «Android-устройства», MAPCHECK_DEMO_SHOT=файл.png
+		// сохраняет вид окна через 9 секунд (доски к этому времени уже на связи)
+		if (qgetenv("MAPCHECK_DEMO_SECTION") == "boards")
+		{
+			window->shell()->showSection(MasterShell::BoardsSection);
+		}
+		if (const auto path = qEnvironmentVariable("MAPCHECK_DEMO_SHOT"); path.isEmpty() == false)
+		{
+			QTimer::singleShot(9000, window, [window, path]() { window->grab().save(path); });
+		}
 		return app.exec();
 	}
 
@@ -3636,6 +3684,20 @@ int main(int argc, char** argv)
 		checkOtherWindows(master, window, settings, shots);
 		checkSettingsPage(master, window, shot);
 		checkSettingsFeatures(master, window, settings);
+		// новая вкладка открывается настоящим пунктом боковой панели
+		{
+			auto item = find<QPushButton>(shell, "nav3");
+			check(item->accessibleName() == QStringLiteral("Android-устройства"), "в боковой панели есть «Android-устройства»");
+			item->click();
+			wait(500);
+			auto boards = shell->findChild<BoardsPage*>();
+			check(boards && boards->isVisible() && item->isChecked(), "пункт открывает страницу «Android-устройства»");
+			check(find<QLabel>(boards, "boardsEmpty")->isVisible() || boards->cardCount() > 0, "страница показывает список или пустое состояние");
+			shot("boards-tab");
+			find<QPushButton>(shell, "nav1")->click();
+			wait(300);
+			check(boards->isVisible() == false && find<QPushButton>(shell, "nav1")->isChecked(), "из «Android-устройств» можно уйти в «Компьютеры»");
+		}
 		shot("settings-all");
 		window->resize(1366, 728);
 		shot("small-settings");

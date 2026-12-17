@@ -1,109 +1,27 @@
 package com.example.board_viewer
 
 import android.content.Intent
-import android.media.projection.MediaProjectionManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
-import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import kotlin.concurrent.thread
 
 class MainActivity : FlutterActivity() {
-    companion object {
-        // Команда консоли админа «показать экран ПК» (ControlService.cast): ждёт, пока её заберёт Dart (takeCast).
-        // Так она не теряется, если приложение ещё только запускается.
-        @Volatile
-        var pendingCast: Map<String, String>? = null
-
-        @Volatile
-        var pendingMsg: Map<String, String>? = null // сообщение админа на весь экран (ControlService.message)
-    }
-
-    private var asked = false
     private var pickTo: String? = null // ПК, которому уйдут файлы из открытого сейчас системного окна выбора
-    private var channel: MethodChannel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Agent.start(this)
-        handle(intent)
+        HostAgent.start(this) // HostLink.init, привязка к Wi-Fi, приём запросов ПК (/h/*)
     }
 
-    // команды консоли админа: показать экран ПК (cast), сообщение на весь экран (msg)
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        handle(intent)
-    }
-
-    private fun handle(i: Intent) {
-        if (i.getBooleanExtra("cast", false)) channel?.invokeMethod("castChanged", null) // Dart сам спросит takeCast
-        if (i.getBooleanExtra("msg", false)) channel?.invokeMethod("msgChanged", null)
-        // ключ по ADB теперь приходит в SetupReceiver: окно открывает кто угодно, и ключ отсюда подменило бы любое приложение
-        // без ключа доску не подключали к админу: снимать экран некому, не дёргаем учителя запросом записи
-        if (Agent.key().isNotEmpty()) askCapture()
-    }
-
-    // Экран «Удалённое управление» (lib/main.dart): состояние шагов настройки и переходы в системные настройки.
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        HostAgent.start(this)
         hostChannel(engine)
-        val ch = MethodChannel(engine.dartExecutor.binaryMessenger, "caspian/setup")
-        channel = ch
-        ch.setMethodCallHandler { call, res ->
-            when (call.method) {
-                "takeCast" -> {
-                    res.success(pendingCast)
-                    pendingCast = null
-                }
-                "takeMsg" -> {
-                    res.success(pendingMsg)
-                    pendingMsg = null
-                }
-                "status" -> res.success(
-                    mapOf(
-                        "control" to (ControlService.instance != null),
-                        "capture" to CaptureService.running,
-                        "overlay" to (Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this)),
-                        "paired" to Agent.key().isNotEmpty(),
-                        "pairing" to Agent.pairing(),
-                        "pairOk" to Agent.pairOk,
-                        "name" to Agent.name(),
-                        "xiaomi" to Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true),
-                        "canBright" to (Build.VERSION.SDK_INT < 23 || Settings.System.canWrite(this)),
-                        "canInstall" to (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()),
-                    )
-                )
-                "openAccessibility" -> open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), res)
-                "openOverlay" -> open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")), res)
-                // MIUI: свои разрешения «окна из фона» и «экран блокировки» - на отдельном экране «Другие разрешения»
-                "openMiuiPerms" -> open(
-                    Intent("miui.intent.action.APP_PERM_EDITOR")
-                        .setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")
-                        .putExtra("extra_pkgname", packageName),
-                    res,
-                    fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
-                )
-                "openWriteSettings" -> open(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")), res)
-                "openInstallSources" -> open(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")), res)
-                "openAppInfo" -> open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")), res)
-                "startCapture" -> {
-                    askCapture()
-                    res.success(null)
-                }
-                "startPairing" -> res.success(Agent.startPairing())
-                "stopPairing" -> {
-                    Agent.stopPairing()
-                    res.success(null)
-                }
-                else -> res.notImplemented()
-            }
-        }
     }
 
     // Привязки к ПК (lib/host.dart): всё, что касается ключей, подписи и сопряжения, живёт в HostLink; Dart получает только результаты.
@@ -190,33 +108,10 @@ class MainActivity : FlutterActivity() {
         super.cleanUpFlutterEngine(engine)
     }
 
-    private fun open(i: Intent, res: MethodChannel.Result, fallback: Intent = Intent(Settings.ACTION_SETTINGS)) {
-        try {
-            startActivity(i)
-        } catch (_: Exception) {
-            try {
-                startActivity(fallback) // у прошивки нет этого экрана: ближайший подходящий
-            } catch (_: Exception) {
-                startActivity(Intent(Settings.ACTION_SETTINGS))
-            }
-        }
-        res.success(null)
-    }
-
-    private fun askCapture() {
-        if (CaptureService.running || asked) return
-        asked = true
-        // после appops PROJECT_MEDIA allow (настройка по ADB) система не спрашивает; иначе вопрос «Начать» подтверждает
-        // служба управления (ControlService), если она включена, а без неё - человек у доски
-        CaptureService.consentAsked = SystemClock.uptimeMillis()
-        @Suppress("DEPRECATION")
-        startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(), 1)
-    }
-
     @Deprecated("startActivityForResult")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 2) {
+        if (requestCode == 2) { // выбор файлов для «Файлы»
             val to = pickTo
             pickTo = null
             if (to != null && resultCode == RESULT_OK && data != null) {
@@ -225,13 +120,6 @@ class MainActivity : FlutterActivity() {
                 data.data?.let { if (uris.isEmpty()) uris.add(it) }
                 thread(isDaemon = true, name = "share-pick") { Share.enqueue(to, uris) }
             }
-            return
         }
-        if (requestCode != 1) return
-        asked = false
-        CaptureService.consentAsked = 0L
-        if (resultCode != RESULT_OK || data == null) return
-        val svc = Intent(this, CaptureService::class.java).putExtra("data", data)
-        if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc) else startService(svc)
     }
 }

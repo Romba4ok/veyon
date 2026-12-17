@@ -1085,6 +1085,7 @@ if __name__ == "__main__":
     threading.Thread(target=announce, args=(udp, port), daemon=True).start()
     threading.Thread(target=adapt, daemon=True).start()
     admin.stream = Stream(port)
+    admin.lan_ip = lan_ip
     admin.host = HOST  # окно программы: привязки, сопряжение, права (API в host.py)
     HOST.files_cb = admin.files_in  # файлы от досок - в историю окна «Файлы»
     admin.cast_boot()  # сохранённые параметры трансляции (если включено «Запоминать параметры»)

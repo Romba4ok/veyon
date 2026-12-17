@@ -736,7 +736,7 @@ class EmptyState extends StatelessWidget {
           Text('Нет привязанных компьютеров', style: compact ? T.h2 : T.h1, textAlign: TextAlign.center),
           const SizedBox(height: 8),
           Text(
-            'Компьютер привязывается к доске один раз: на компьютере в CaspianScreen нажмите «Добавить устройство», здесь введите код.',
+            'Компьютер привязывается к доске один раз: на компьютере в Veyon Master («Android-устройства» → «Добавить») появится код, здесь введите его.',
             style: compact ? T.small : T.lead.copyWith(fontSize: 16),
             textAlign: TextAlign.center,
           ),
@@ -762,7 +762,6 @@ class HostsView extends StatelessWidget {
     required this.onAdd,
     required this.onRemove,
     this.deviceIp,
-    this.onSetup,
     this.tabs,
   });
 
@@ -771,7 +770,6 @@ class HostsView extends StatelessWidget {
   final String? deviceIp;
   final HostTap onView, onControl, onRemove;
   final VoidCallback onAdd;
-  final VoidCallback? onSetup; // экран «Удалённое управление»
 
   @override
   Widget build(BuildContext context) {
@@ -790,10 +788,6 @@ class HostsView extends StatelessWidget {
               compact: compact,
               trailing: [
                 SearchIndicator(count: online, compact: compact),
-                if (onSetup != null)
-                  compact
-                      ? SquareIconButton(icon: Icons.admin_panel_settings_outlined, tooltip: 'Удалённое управление', onPressed: onSetup!)
-                      : SecondaryButton(label: 'Удалённое управление', icon: Icons.admin_panel_settings_outlined, onPressed: onSetup),
               ],
             ),
             ?tabs,
@@ -1040,9 +1034,9 @@ class _PairViewState extends State<PairView> {
         Text('Добавить компьютер', style: compact ? T.h1 : T.display),
         const SizedBox(height: 8),
         Text(
-          '1. На компьютере откройте CaspianScreen и нажмите «Добавить устройство».\n'
-          '2. Выберите компьютер ниже или введите его адрес.\n'
-          '3. Введите 6-значный код с экрана компьютера и нажмите «Привязать».',
+          '1. На компьютере в Veyon Master откройте «Android-устройства» и нажмите «Добавить» (в CaspianScreen — «Добавить устройство»). Там будут имя компьютера в сети, его IP-адрес и код.\n'
+          '2. Выберите компьютер ниже по имени или введите его IP-адрес.\n'
+          '3. Введите 6-значный код с экрана компьютера и нажмите «Привязать». Потом подтвердите привязку на компьютере.',
           style: compact ? T.small : T.lead.copyWith(fontSize: 16),
         ),
         const SizedBox(height: 20),
@@ -1462,328 +1456,6 @@ class SquareIconButton extends StatelessWidget {
           child: Icon(icon, size: 22),
         ),
       ),
-    ),
-  );
-}
-
-// ---------- удалённое управление: настройка без ADB ----------
-
-class SetupStatus {
-  const SetupStatus({
-    this.control = false,
-    this.capture = false,
-    this.overlay = false,
-    this.paired = false,
-    this.name = '',
-    this.xiaomi = false,
-    this.canBright = false,
-    this.canInstall = false,
-  });
-  final bool control, capture, overlay, paired;
-  final bool canBright, canInstall; // необязательные: яркость и обновление приложения с ПК
-  final bool xiaomi; // MIUI: свои разрешения на окна из фона и экран блокировки
-  final String name; // имя устройства, как его видит администратор
-}
-
-/// Один раз на доске: служба управления, показ экрана, автозапуск, сопряжение с ПК админа по коду.
-class SetupView extends StatelessWidget {
-  const SetupView({
-    super.key,
-    required this.status,
-    required this.onClose,
-    required this.onAccessibility,
-    required this.onAppInfo,
-    required this.onCapture,
-    required this.onOverlay,
-    required this.onShowCode,
-    this.onMiui,
-    this.onWriteSettings,
-    this.onInstallSources,
-    this.code,
-    this.note = '',
-    this.deviceIp,
-  });
-
-  final SetupStatus status;
-  final String? code; // код сопряжения на экране, null - не показан
-  final String note; // итог сопряжения: «Подключено» или «код больше не действует»
-  final String? deviceIp;
-  final VoidCallback onClose, onAccessibility, onAppInfo, onCapture, onOverlay, onShowCode;
-  final VoidCallback? onMiui, onWriteSettings, onInstallSources;
-
-  @override
-  Widget build(BuildContext context) {
-    final compact = layoutOf(MediaQuery.sizeOf(context)) != Layout.wide;
-    final st = status;
-    final steps = [
-      _Step(
-        n: 1,
-        done: st.control,
-        title: 'Служба управления',
-        text: 'Администратор сможет нажимать на экран, вводить текст, перезагружать и выключать устройство. '
-            'В настройках откройте «CaspianScreen: управление» и включите.',
-        hint: 'Переключатель серый? Откройте «О приложении» → ⋮ → «Разрешить ограниченные настройки» и вернитесь.',
-        action: SecondaryButton(label: 'Открыть настройки', icon: Icons.open_in_new_rounded, onPressed: onAccessibility),
-        extra: TextButton(
-          onPressed: onAppInfo,
-          style: TextButton.styleFrom(foregroundColor: C.orangeText, minimumSize: const Size(0, 48)),
-          child: const Text('О приложении', style: TextStyle(fontFamily: 'Inter', fontWeight: FontWeight.w600, fontSize: 15)),
-        ),
-        compact: compact,
-      ),
-      _Step(
-        n: 2,
-        done: st.capture,
-        title: 'Показ экрана администратору',
-        text: 'Android спрашивает разрешение при каждом запуске приложения. Когда служба управления включена, '
-            'приложение подтверждает его само, подходить к устройству не нужно.',
-        action: SecondaryButton(label: 'Разрешить', icon: Icons.screen_share_outlined, onPressed: onCapture),
-        compact: compact,
-      ),
-      _Step(
-        n: 3,
-        done: st.overlay,
-        title: 'Запуск вместе с устройством',
-        text: 'Разрешение «Поверх других окон»: без него Android не даёт приложению открыться после включения.',
-        action: SecondaryButton(label: 'Разрешить', icon: Icons.power_settings_new_rounded, onPressed: onOverlay),
-        compact: compact,
-      ),
-      if (st.xiaomi)
-        _Step(
-          n: 4,
-          done: false, // состояние этих разрешений MIUI не сообщает приложениям
-          title: 'Разрешения Xiaomi',
-          text: 'MIUI отдельно запрещает приложениям открываться из фона и поверх экрана блокировки. Без этого не работают '
-              'автозапуск, «Разбудить экран» и «Показать экран этого ПК». В «Другие разрешения» включите '
-              '«Отображать всплывающие окна, когда запущено в фоновом режиме» и «Экран блокировки».',
-          hint: 'Проверить эти разрешения приложение не может: включите их один раз вручную.',
-          action: SecondaryButton(label: 'Открыть разрешения', icon: Icons.open_in_new_rounded, onPressed: onMiui),
-          compact: compact,
-        ),
-      _Step(
-        n: st.xiaomi ? 5 : 4,
-        done: st.paired && code == null,
-        title: 'Подключение к ПК администратора',
-        text: st.paired
-            ? 'Устройство подключено. Чтобы подключить его к другому ПК, покажите новый код.'
-            : 'На устройстве появится код. Администратор вводит его у себя, и дальше всё работает по Wi-Fi.',
-        action: code == null
-            ? (st.paired
-                ? SecondaryButton(label: 'Новый код', icon: Icons.pin_outlined, onPressed: onShowCode)
-                : PrimaryButton(label: 'Показать код', icon: Icons.pin_outlined, onPressed: onShowCode))
-            : null,
-        doneAction: st.paired,
-        compact: compact,
-        below: code == null && note.isNotEmpty ? _Note(note, ok: st.paired) : null,
-      ),
-    ];
-    final extra = [
-      _Step(
-        n: steps.length + 1,
-        done: st.canBright,
-        title: 'Яркость с ПК (необязательно)',
-        text: 'Администратор сможет менять яркость и затемнять экран. В настройках включите «Изменение системных настроек».',
-        action: SecondaryButton(label: 'Разрешить', icon: Icons.brightness_6_outlined, onPressed: onWriteSettings),
-        compact: compact,
-      ),
-      _Step(
-        n: steps.length + 2,
-        done: st.canInstall,
-        title: 'Обновление с ПК (необязательно)',
-        text: 'Новые версии CaspianScreen администратор ставит со своего ПК, без кабеля. '
-            'В настройках включите «Разрешить установку из этого источника».',
-        action: SecondaryButton(label: 'Разрешить', icon: Icons.system_update_outlined, onPressed: onInstallSources),
-        compact: compact,
-      ),
-    ];
-    steps.addAll(extra);
-    return ColoredBox(
-      color: C.bg2,
-      child: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            AppHeader(
-              compact: compact,
-              trailing: [SecondaryButton(label: 'Готово', icon: compact ? null : Icons.check_rounded, onPressed: onClose, dense: compact)],
-            ),
-            Expanded(
-              child: SingleChildScrollView(
-                padding: EdgeInsets.fromLTRB(compact ? 20 : 40, compact ? 8 : 20, compact ? 20 : 40, 32),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 880),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text('Удалённое управление', style: compact ? T.h1 : T.display),
-                        const SizedBox(height: 8),
-                        Text(
-                          'Настраивается один раз на этом устройстве. После этого администратор видит его экран '
-                          'и управляет им со своего ПК по Wi-Fi, без кабеля.',
-                          style: compact ? T.small : T.lead,
-                        ),
-                        const SizedBox(height: 24),
-                        // код - сразу под заголовком: его читают издалека, прокручивать к нему не должно быть нужно
-                        if (code != null) ...[_CodePanel(code: code!, name: st.name, ip: deviceIp), const SizedBox(height: 16)],
-                        for (final (i, s) in steps.indexed) ...[if (i > 0) const SizedBox(height: 12), s],
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _Step extends StatelessWidget {
-  const _Step({
-    required this.n,
-    required this.done,
-    required this.title,
-    required this.text,
-    required this.compact,
-    this.action,
-    this.extra,
-    this.hint,
-    this.below,
-    this.doneAction = false,
-  });
-  final int n;
-  final bool done, compact;
-  final bool doneAction; // кнопку показываем и у выполненного шага (новый код)
-  final String title, text;
-  final String? hint;
-  final Widget? action, extra, below;
-
-  @override
-  Widget build(BuildContext context) {
-    final mark = AnimatedContainer(
-      duration: Motion.base,
-      width: 40,
-      height: 40,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(color: done ? C.successBg : C.primaryLight, shape: BoxShape.circle),
-      child: done
-          ? const Icon(Icons.check_rounded, color: C.successText, size: 24)
-          : Text('$n', style: T.h3.copyWith(color: C.orangeText)),
-    );
-    final showAction = action != null && (!done || doneAction);
-    final actions = [
-      if (done && !doneAction)
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          decoration: BoxDecoration(color: C.successBg, borderRadius: BorderRadius.circular(99)),
-          child: Text('Готово', style: T.meta.copyWith(color: C.successText)),
-        ),
-      if (showAction) action!,
-      if (!done && extra != null) extra!,
-    ];
-    final body = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(title, style: T.h3.copyWith(fontSize: compact ? 17 : 19)),
-        const SizedBox(height: 4),
-        Text(text, style: T.small.copyWith(fontSize: compact ? 14 : 15)),
-        if (hint != null && !done) ...[const SizedBox(height: 6), Text(hint!, style: T.small.copyWith(fontSize: 13))],
-        if (compact && actions.isNotEmpty) ...[const SizedBox(height: 12), Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: actions)],
-        if (below != null) ...[const SizedBox(height: 14), below!],
-      ],
-    );
-    return Container(
-      padding: EdgeInsets.all(compact ? 16 : 20),
-      decoration: BoxDecoration(
-        color: C.card,
-        borderRadius: BorderRadius.circular(Radii.lg + 2),
-        border: Border.all(color: C.border),
-        boxShadow: shadowCard,
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          mark,
-          SizedBox(width: compact ? 14 : 18),
-          Expanded(child: body),
-          if (!compact && actions.isNotEmpty) ...[
-            const SizedBox(width: 20),
-            Column(crossAxisAlignment: CrossAxisAlignment.end, children: [for (final a in actions) Padding(padding: const EdgeInsets.only(bottom: 4), child: a)]),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-/// Код сопряжения крупно: его читают с доски и вводят на ПК администратора.
-class _CodePanel extends StatelessWidget {
-  const _CodePanel({required this.code, required this.name, this.ip});
-  final String code, name;
-  final String? ip;
-  @override
-  Widget build(BuildContext context) => Container(
-    width: double.infinity,
-    padding: const EdgeInsets.all(20),
-    decoration: BoxDecoration(
-      color: C.primarySurface,
-      borderRadius: BorderRadius.circular(Radii.lg),
-      border: Border.all(color: C.primary, width: 1.5),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('Код для администратора', style: T.meta.copyWith(color: C.orangeText)),
-        const SizedBox(height: 6),
-        Semantics(
-          label: 'Код ${code.split('').join(' ')}',
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              '${code.substring(0, 3)} ${code.substring(3)}',
-              style: T.display.copyWith(fontSize: 56, letterSpacing: 6, fontFeatures: const [FontFeature.tabularFigures()]),
-            ),
-          ),
-        ),
-        const SizedBox(height: 10),
-        Text(
-          'На ПК администратора: CaspianScreen → «Устройства» → «Подключить устройство» → «По коду». '
-          'Выберите «$name»${ip == null ? '' : ' ($ip)'} и введите код.',
-          style: T.small.copyWith(color: C.text),
-        ),
-        const SizedBox(height: 4),
-        const Text('Код действует 10 минут. После 5 неверных попыток понадобится новый.', style: T.small),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2, color: C.primary)),
-            const SizedBox(width: 10),
-            Flexible(child: Text('Ждём подключения…', style: T.small.copyWith(color: C.text))),
-          ],
-        ),
-      ],
-    ),
-  );
-}
-
-class _Note extends StatelessWidget {
-  const _Note(this.text, {required this.ok});
-  final String text;
-  final bool ok;
-  @override
-  Widget build(BuildContext context) => Container(
-    width: double.infinity,
-    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-    decoration: BoxDecoration(color: ok ? C.successBg : C.bg2, borderRadius: BorderRadius.circular(Radii.md)),
-    child: Row(
-      children: [
-        Icon(ok ? Icons.check_circle_rounded : Icons.info_outline_rounded, size: 20, color: ok ? C.successText : C.text2),
-        const SizedBox(width: 10),
-        Expanded(child: Text(text, style: T.small.copyWith(color: ok ? C.successText : C.text))),
-      ],
     ),
   );
 }

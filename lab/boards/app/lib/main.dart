@@ -100,8 +100,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
     if (s == AppLifecycleState.resumed) {
-      _takeCast(); // команды админа, пришедшие, пока приложение было свёрнуто
-      _takeMsg();
       if (!away) return;
       away = false;
       if (!picking) {
@@ -202,22 +200,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           'пропущено ${await g('decoder-frame-drop-count')}/${await g('frame-drop-count')} · декодер ${await g('hwdec-current')}';
       if (mounted) setState(() => stats = s);
     });
-    // админ просит показать экран своего ПК или вернуть прежний (ControlService.cast -> MainActivity)
-    setupChannel.setMethodCallHandler((call) async {
-      if (call.method == 'castChanged') _takeCast();
-      if (call.method == 'msgChanged') _takeMsg();
-    });
     _start();
-    // первый запуск: сразу предлагаем настроить удалённое управление (можно закрыть кнопкой «Готово»)
-    if (widget.prefs.getBool('setup_seen') != true) WidgetsBinding.instance.addPostFrameCallback((_) => _openSetup());
   }
 
   Future<void> _start() async {
     await _loadHosts();
     await HostApi.listen(_onHostEvent); // события ПК: показ, остановка, отзыв
     ShareApi.list().then((l) => mounted ? setState(() => transfers = l) : null);
-    _takeCast(); // команды могли прийти, пока приложение запускалось
-    _takeMsg();
     // автоподключение к последнему ПК, если у него есть такое право; иначе главный экран
     final h = _byId(widget.prefs.getString('last_host'));
     if (!picking || notice != null) return; // команда или событие уже решили, что показывать
@@ -347,7 +336,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       notice = (
         'Компьютер отключил эту доску',
         '«${h.name}» больше не принимает эту доску: привязка удалена на компьютере. '
-            'Чтобы снова показывать его экран, добавьте компьютер заново: на нём «Добавить устройство», здесь - код.',
+            'Чтобы снова показывать его экран, добавьте компьютер заново: на нём «Добавить» (Veyon Master или CaspianScreen), здесь - код.',
       );
     });
   }
@@ -478,62 +467,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     barTimer = Timer(const Duration(seconds: 5), () => mounted ? setState(() => bar = false) : null);
   }
 
-  Future<void> _takeCast() async {
-    Map? m;
-    try {
-      m = await setupChannel.invokeMethod<Map>('takeCast');
-    } catch (_) {}
-    if (m == null || !mounted) return;
-    Navigator.of(context).popUntil((r) => r.isFirst); // экран настройки не должен закрывать трансляцию
-    await _loadHosts();
-    final a = '${m['addr'] ?? ''}', n = '${m['name'] ?? ''}';
-    if (a.isNotEmpty) {
-      // команда консоли знает только адрес и имя: показать можно лишь ПК, к которому доска привязана
-      final ip = a.split(':').first;
-      final h = hosts.where((h) => h.addr.startsWith('$ip:') || (n.isNotEmpty && h.name == n)).firstOrNull;
-      if (h == null) {
-        _leave(() => notice = (
-              'Нет привязки к этому компьютеру',
-              'Администратор просит показать экран${n.isEmpty ? '' : ' «$n»'}, но доска к нему не привязана. '
-                  'Добавьте компьютер: на нём «Добавить устройство», здесь - код.',
-            ));
-        return;
-      }
-      await player.stop();
-      _select(h, save: false);
-      return;
-    }
-    // «Вернуть прежний ПК»: тот, что выбран на устройстве; не выбран - главный экран
-    final last = _byId(widget.prefs.getString('last_host'));
-    if (last == null) {
-      if (!picking) _change();
-    } else {
-      await player.stop();
-      _select(last, save: false);
-      casting = false;
-    }
-  }
-
-  Future<void> _takeMsg() async {
-    Map? m;
-    try {
-      m = await setupChannel.invokeMethod<Map>('takeMsg');
-    } catch (_) {}
-    if (m == null || !mounted) return;
-    final t = '${m['t'] ?? ''}'.trim(), min = int.tryParse('${m['min'] ?? 0}') ?? 0;
-    msgTimer?.cancel();
-    setState(() => message = t.isEmpty ? null : t);
-    if (t.isNotEmpty && min > 0) {
-      msgTimer = Timer(Duration(minutes: min), () => mounted ? setState(() => message = null) : null);
-    }
-  }
-
-  Future<void> _openSetup() async {
-    await widget.prefs.setBool('setup_seen', true);
-    if (!mounted) return;
-    await Navigator.of(context).push(_fade(const SetupPage()));
-  }
-
   Future<void> _openPair() async {
     final id = await Navigator.of(context).push<String>(_fade(const PairPage()));
     await _loadHosts();
@@ -575,7 +508,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (e != null) _toast(openError(e));
   }
 
-  Widget _tabs() => MainTabs(files: filesTab, active: transfers.where((t) => t.active).length, onChanged: (f) => setState(() => filesTab = f));
+  // Отправка файлов на ПК пока выключена (по просьбе): вкладок «Компьютеры / Файлы» нет, экран «Файлы» недоступен.
+  // Чтобы вернуть: вернуть MainTabs(files: filesTab, active: ..., onChanged: ...) и filesTab = false -> по вкладке.
+  static const bool filesEnabled = false;
+  Widget? _tabs() => filesEnabled
+      ? MainTabs(files: filesTab, active: transfers.where((t) => t.active).length, onChanged: (f) => setState(() => filesTab = f))
+      : null;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -606,10 +544,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 button: 'К списку компьютеров',
                 onClose: () => setState(() => notice = null),
               )
-            : picking && filesTab
+            : picking && filesTab && filesEnabled
                 ? FilesView(
                     key: const ValueKey('files'),
-                    tabs: _tabs(),
+                    tabs: _tabs() ?? const SizedBox.shrink(),
                     targets: _targets(),
                     target: fileTarget ?? widget.prefs.getString('last_host') ?? hosts.firstOrNull?.id,
                     transfers: transfers,
@@ -627,7 +565,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       setState(() => transfers = transfers.where((t) => t.active).toList());
                     },
                     onAdd: _openPair,
-                    onSetup: _openSetup,
                   )
             : picking
                 ? HostsView(
@@ -639,7 +576,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     onControl: (it) => _select(_byId(it.id)!, control: true),
                     onAdd: _openPair,
                     onRemove: _remove,
-                    onSetup: _openSetup,
                   )
                 : _stream(),
       );
@@ -775,107 +711,4 @@ class _PairPageState extends State<PairPage> {
           ),
         ),
       );
-}
-
-// ---------- удалённое управление: настройка без ADB ----------
-
-const setupChannel = MethodChannel('caspian/setup'); // MainActivity.kt
-
-class SetupPage extends StatefulWidget {
-  const SetupPage({super.key});
-  @override
-  State<SetupPage> createState() => _SetupPageState();
-}
-
-class _SetupPageState extends State<SetupPage> {
-  SetupStatus st = const SetupStatus();
-  String? code, ip;
-  String note = '';
-  Timer? poll;
-
-  @override
-  void initState() {
-    super.initState();
-    _poll();
-    // раз в секунду: шаги выполняются в системных настройках, и после возврата галочки должны появиться сами
-    poll = Timer.periodic(const Duration(seconds: 1), (_) => _poll());
-  }
-
-  @override
-  void dispose() {
-    poll?.cancel();
-    if (code != null) setupChannel.invokeMethod('stopPairing');
-    super.dispose();
-  }
-
-  Future<void> _poll() async {
-    try {
-      final m = Map<String, dynamic>.from(await setupChannel.invokeMethod('status'));
-      final s = SetupStatus(
-        control: m['control'] == true,
-        capture: m['capture'] == true,
-        overlay: m['overlay'] == true,
-        paired: m['paired'] == true,
-        name: '${m['name'] ?? ''}',
-        xiaomi: m['xiaomi'] == true,
-        canBright: m['canBright'] == true,
-        canInstall: m['canInstall'] == true,
-      );
-      final myIp = await ownIp();
-      var c = code, n = note;
-      if (c != null && m['pairing'] != true) {
-        // код больше не ждёт: либо администратор подключился, либо код истёк или сгорел после неверных попыток
-        c = null;
-        if (m['pairOk'] == true) {
-          n = 'Подключено к ПК администратора';
-          if (!s.capture) setupChannel.invokeMethod('startCapture'); // сразу даём администратору экран
-        } else {
-          n = 'Код больше не действует. Покажите новый.';
-        }
-      }
-      if (mounted) {
-        setState(() {
-          st = s;
-          ip = myIp;
-          code = c;
-          note = n;
-        });
-      }
-    } catch (_) {}
-  }
-
-  Future<void> _call(String method) async {
-    try {
-      await setupChannel.invokeMethod(method);
-    } catch (_) {}
-  }
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    body: SetupView(
-      status: st,
-      code: code,
-      note: note,
-      deviceIp: ip,
-      onClose: () => Navigator.of(context).pop(),
-      onAccessibility: () => _call('openAccessibility'),
-      onAppInfo: () => _call('openAppInfo'),
-      onCapture: () => _call('startCapture'),
-      onOverlay: () => _call('openOverlay'),
-      onMiui: () => _call('openMiuiPerms'),
-      onWriteSettings: () => _call('openWriteSettings'),
-      onInstallSources: () => _call('openInstallSources'),
-      onShowCode: () async {
-        try {
-          final c = await setupChannel.invokeMethod<String>('startPairing');
-          if (mounted) {
-            setState(() {
-              code = c;
-              note = '';
-            });
-          }
-        } catch (_) {}
-      },
-    ),
-  );
 }

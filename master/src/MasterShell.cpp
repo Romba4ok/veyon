@@ -12,6 +12,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include "BoardsPage.h"
 #include "CommandBar.h"
 #include "ComputersPage.h"
 #include "MapData.h"
@@ -143,6 +144,7 @@ MasterShell::MasterShell(VeyonMaster& master, ComputerMonitoringWidget* view, QW
 	m_map(nullptr),
 	m_computers(nullptr),
 	m_settings(nullptr),
+	m_boards(nullptr),
 	m_pages(new QStackedWidget),
 	m_navigation(new QButtonGroup(this))
 {
@@ -162,6 +164,7 @@ MasterShell::MasterShell(VeyonMaster& master, ComputerMonitoringWidget* view, QW
 	auto sidebar = createSidebar();
 	m_sidebar = sidebar;
 	m_settings = new SettingsPage(*m_data, *m_map, controls);
+	m_boards = new BoardsPage;
 	layout->addWidget(sidebar);
 	auto viewport = new QScrollArea;
 	viewport->setFrameShape(QFrame::NoFrame);
@@ -173,8 +176,10 @@ MasterShell::MasterShell(VeyonMaster& master, ComputerMonitoringWidget* view, QW
 	m_pages->addWidget(m_map);
 	m_pages->addWidget(m_computers);
 	m_pages->addWidget(m_settings);
+	m_pages->addWidget(m_boards);
 
-	for (QWidget* widget : {static_cast<QWidget*>(m_map), static_cast<QWidget*>(m_computers), static_cast<QWidget*>(m_settings), sidebar})
+	for (QWidget* widget : {static_cast<QWidget*>(m_map), static_cast<QWidget*>(m_computers), static_cast<QWidget*>(m_settings),
+						   static_cast<QWidget*>(m_boards), sidebar})
 	{
 		widget->setFont(shellFont);
 		widget->setPalette(MapTheme::palette());
@@ -220,6 +225,7 @@ QWidget* MasterShell::createSidebar()
 	const std::tuple<Section, Icon, QString> items[] = {
 		{MapSection, Icon::Monitor, QStringLiteral("Карта кабинетов")},
 		{ComputersSection, Icon::Monitor, QStringLiteral("Компьютеры")},
+		{BoardsSection, Icon::Grid, QStringLiteral("Android-устройства")},
 		{SettingsSection, Icon::Gear, QStringLiteral("Настройки")}};
 
 	for (const auto& [section, icon, title] : items)
@@ -320,6 +326,10 @@ void MasterShell::showSection(Section section)
 	if (section == SettingsSection)
 	{
 		m_settings->refresh();
+	}
+	if (section == BoardsSection)
+	{
+		m_boards->refresh();
 	}
 }
 

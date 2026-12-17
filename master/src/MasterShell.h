@@ -8,6 +8,7 @@
 #include "ComputerControlInterface.h"
 
 class ComputerMonitoringWidget;
+class BoardsPage;
 class ComputersPage;
 class MapData;
 class SettingsPage;
@@ -20,7 +21,8 @@ class MasterShell : public QWidget
 {
 	Q_OBJECT
 public:
-	enum Section { MapSection, ComputersSection, SettingsSection };
+	// номер раздела — номер страницы в стопке, поэтому новые идут в конец; в боковой панели порядок свой
+	enum Section { MapSection, ComputersSection, SettingsSection, BoardsSection };
 
 	// view, content и controls — сетка, панели и скрытые элементы управления прежнего Veyon Master;
 	// data можно подменить в проверке
@@ -30,6 +32,11 @@ public:
 	ComputersPage* computers() const
 	{
 		return m_computers;
+	}
+
+	BoardsPage* boards() const
+	{
+		return m_boards;
 	}
 
 	SettingsPage* settings() const
@@ -64,6 +71,7 @@ private:
 	MapWidget* m_map;
 	ComputersPage* m_computers;
 	SettingsPage* m_settings;
+	BoardsPage* m_boards;
 	QStackedWidget* m_pages;
 	QButtonGroup* m_navigation;
 	QWidget* m_sidebar = nullptr;

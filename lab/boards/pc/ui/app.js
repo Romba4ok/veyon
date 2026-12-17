@@ -777,7 +777,16 @@ function render() {
      device: v => renderDevice(v, r.ip) }[r.name] || renderStream)(view);
 }
 
+// демонстрация: разделов управления досками нет ни в меню, ни по адресу
+const DEMO_HIDDEN = ["devices", "device", "journal", "schedule", "stats", "settings"];
+function applyDemo() {
+  if (!data?.demo) return;
+  document.querySelectorAll(".nav-item").forEach(a => { a.hidden = DEMO_HIDDEN.includes(a.dataset.view); });
+  if (DEMO_HIDDEN.includes(route().name)) location.hash = "#/stream";
+}
+
 function update() {
+  applyDemo();
   systemStatus();
   const r = route().name;
   if (r === "stream") updateStream();

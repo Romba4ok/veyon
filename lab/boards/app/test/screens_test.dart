@@ -108,7 +108,6 @@ FilesView filesView(List<Transfer> t, {String? target = 'a1', List<FileTarget>? 
       onDelete: noop,
       onClear: () {},
       onAdd: () {},
-      onSetup: () {},
       now: DateTime(2026, 12, 2, 15),
     );
 
@@ -135,9 +134,9 @@ Widget controlScene(CtlSection s, {bool touchpad = false, bool panel = true}) =>
     ]);
 
 final scenes = <String, Widget>{
-  'hosts': HostsView(items: hosts, deviceIp: '192.168.0.157', onView: noop, onControl: noop, onAdd: noop, onRemove: noop, onSetup: noop),
+  'hosts': HostsView(items: hosts, deviceIp: '192.168.0.157', onView: noop, onControl: noop, onAdd: noop, onRemove: noop),
   'hosts-many': HostsView(items: many, deviceIp: '192.168.0.157', onView: noop, onControl: noop, onAdd: noop, onRemove: noop),
-  'hosts-empty': HostsView(items: const [], deviceIp: null, onView: noop, onControl: noop, onAdd: noop, onRemove: noop, onSetup: noop),
+  'hosts-empty': HostsView(items: const [], deviceIp: null, onView: noop, onControl: noop, onAdd: noop, onRemove: noop),
   'pair': PairView(found: const [Candidate('teacher-605', '192.168.0.108:8765'), Candidate('library-pc', '192.168.0.77:8766')], deviceIp: '192.168.0.157', onSubmit: noop2, onClose: noop),
   'pair-none': PairView(found: const [], deviceIp: '192.168.0.157', onSubmit: noop2, onClose: noop),
   'pair-error': PairView(
@@ -162,18 +161,6 @@ final scenes = <String, Widget>{
       detail: 'Компьютер не ответил на поиск в сети, пробуем последний адрес',
       deviceIp: '192.168.0.157',
       onChange: noop),
-  'setup': SetupView(
-      status: const SetupStatus(control: true, name: 'POCO M4 Pro', xiaomi: true),
-      onClose: noop, onAccessibility: noop, onAppInfo: noop, onCapture: noop, onOverlay: noop, onShowCode: noop),
-  'setup-code': SetupView(
-      status: const SetupStatus(control: true, capture: true, overlay: true, name: 'Maxon AR-65 Кабинет 605'),
-      code: '482913',
-      deviceIp: '192.168.0.157',
-      onClose: noop, onAccessibility: noop, onAppInfo: noop, onCapture: noop, onOverlay: noop, onShowCode: noop),
-  'setup-done': SetupView(
-      status: const SetupStatus(control: true, capture: true, overlay: true, paired: true, name: 'Maxon AR-65'),
-      note: 'Подключено к ПК администратора',
-      onClose: noop, onAccessibility: noop, onAppInfo: noop, onCapture: noop, onOverlay: noop, onShowCode: noop),
   'message': MessageView(text: 'Урок окончен. Сдайте тетради на стол учителя.', onClose: noop),
   'message-long': MessageView(text: List.filled(12, 'Длинное объявление администратора о переносе занятий.').join(' '), onClose: noop),
   'overlay': Stack(children: [
@@ -205,7 +192,7 @@ final scenes = <String, Widget>{
     Positioned.fill(child: ToastPill(text: 'Компьютером уже управляет другая доска. Попробуйте позже.')),
   ]),
   'hosts-tabs': HostsView(
-      tabs: MainTabs(files: false, active: 2, onChanged: noop), items: hosts, deviceIp: '192.168.0.157', onView: noop, onControl: noop, onAdd: noop, onRemove: noop, onSetup: noop),
+      tabs: MainTabs(files: false, active: 2, onChanged: noop), items: hosts, deviceIp: '192.168.0.157', onView: noop, onControl: noop, onAdd: noop, onRemove: noop),
 };
 
 Future<void> save(WidgetTester t, String name, double dpr) async {

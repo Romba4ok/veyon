@@ -15,10 +15,12 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import capsource
 import cast
+import edition
 import fleet
 from host import PERMS
 
 VERSION = "1.1.0"
+DEMO = edition.DEMO  # демонстрация: без управления досками (см. edition.py)
 ANNOUNCE_PORT = 41235  # тот же номер в Agent.kt
 PKG = "com.example.board_viewer"
 DIR = os.path.join(os.environ.get("APPDATA", "."), "CaspianScreen")
@@ -56,7 +58,7 @@ def old_keys():
         return []
 
 
-KEY = admin_key()
+KEY = "" if DEMO else admin_key()  # в демонстрации ключ админа не создаётся
 
 
 def parse_announce(data):
@@ -558,12 +560,18 @@ def need_host():
     return host
 
 
+lan_ip = lambda: ""  # server.py подставляет свою (адрес выбранного интерфейса)
+
+
 def host_state():
     """Привязанные устройства (без ключей), сопряжение и активное управление - для раздела окна."""
     if not host:
         return {"available": False}
     return {"available": True, "perms": list(PERMS), "devices": host.devices(), "control": host.control_state(),
-            "pairing": host.pairing_state(), "now": host.now()}
+            "pairing": host.pairing_state(), "now": host.now(),
+            # как этот ПК виден доске: имя в сети, адрес и порт (окно «Добавить» в Master показывает их рядом с кодом)
+            "name": host.name() if callable(getattr(host, "name", None)) else "", "ip": lan_ip(),
+            "port": getattr(stream, "port", 0)}
 
 
 def host_dev(body):
@@ -677,10 +685,12 @@ def state():
     return {"boards": items, "listening": listening, "adb": bool(adb_path()), "version": VERSION,
             "groups": fleet.groups(), "alerts": fleet.journal(limit=20),
             "stream": stream.state() if stream else None,
-            "control": host.control_state() if host else None}
+            "control": host.control_state() if host else None, "demo": DEMO}
 
 
 def settings():
+    if DEMO:
+        return {"demo": True, "version": VERSION}
     return {"key": KEY, "key_file": KEY_FILE, "old_keys": len(old_keys()), "adb": adb_path() or "",
             "listening": listening, "port": ANNOUNCE_PORT, "version": VERSION}
 
@@ -770,6 +780,13 @@ GETS = {
     "/api/sources": lambda q: need_stream().sources(),
 }
 
+if DEMO:  # запросы управления досками в демонстрации не существуют
+    for _p in ("/api/cmd", "/api/power", "/api/setup", "/api/pair", "/api/group", "/api/meta", "/api/rotate-key",
+               "/api/nettest", "/api/schedule", "/api/schedule/delete"):
+        POSTS.pop(_p, None)
+    for _p in ("/api/journal", "/api/schedule", "/api/devstate", "/api/apps"):
+        GETS.pop(_p, None)
+
 
 class Api(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # keep-alive: окно грузит ~35 файлов, не открываем на каждый соединение
@@ -807,7 +824,7 @@ class Api(BaseHTTPRequestHandler):
             try:
                 if u.path == "/api/cast/thumb":
                     return self.reply(200, cast_thumb(q), "image/jpeg")
-                if u.path == "/api/shot":
+                if u.path == "/api/shot" and not DEMO:
                     return self.reply(200, shot(q.get("ip", ""), q.get("w", 320)), "image/jpeg")
                 if fn := GETS.get(u.path):
                     return self.reply(200, fn(q))
@@ -864,7 +881,8 @@ def open_window(url):
 
 def start(port=0):
     """Поиск досок, журнал, расписание и сервер окна в фоне. Возвращает адрес окна."""
-    for fn in (listen, watch, scheduler):
+    # демонстрация: доски не ищем и не опрашиваем, расписание не ведём; остаётся watch (запрос привязки - уведомлением)
+    for fn in ((watch,) if DEMO else (listen, watch, scheduler)):
         threading.Thread(target=fn, daemon=True).start()
     ThreadingHTTPServer.request_queue_size = 64  # по умолчанию 5: при открытии окна часть файлов не загружалась
     srv = ThreadingHTTPServer(("127.0.0.1", port), Api)

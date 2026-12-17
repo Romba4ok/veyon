@@ -43,6 +43,9 @@ foreach ($name in $masterPlugins) { Copy-Item "$dist\$name.dll" "$payload\master
 Copy-Item "$dist\veyon-master.exe" "$payload\master\"
 if (Test-Path "$dist\ffmpeg.exe") { Copy-Item "$dist\ffmpeg.exe" "$payload\master\" }
 else { Write-Warning 'нет dist\ffmpeg.exe: на новых ПК преподавателя не будет записи экранов' }
+# CaspianScreen.exe (демонстрация на доски): Master берёт из неё код и имя ПК в окне «Android-устройства → Добавить»
+if (Test-Path "$dist\CaspianScreen.exe") { Copy-Item "$dist\CaspianScreen.exe" "$payload\master\" }
+else { Write-Warning 'нет dist\CaspianScreen.exe: окно «Добавить» в Android-устройствах попросит выбрать программу вручную' }
 
 # мастер установки для ПК без Veyon: картинки в цветах Master рисуются здесь же
 $iscc = Join-Path $Toolchain 'inno\ISCC.exe'

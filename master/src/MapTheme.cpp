@@ -26,6 +26,8 @@
 #include <QStyle>
 #include <QStyleOptionButton>
 
+#include <cmath>
+
 #include "MapTheme.h"
 
 #ifdef Q_OS_WIN
@@ -427,6 +429,64 @@ void MapTheme::paintIcon(QPainter& p, Icon type, const QRectF& rect, const QColo
 	case Icon::Clock:
 		p.drawEllipse(QRectF(3, 3, 18, 18));
 		p.drawPolyline(QPolygonF{{12, 7}, {12, 12}, {15.5, 14}});
+		break;
+	case Icon::Home:
+		p.drawPolyline(QPolygonF{{3.5, 11}, {12, 3.5}, {20.5, 11}});
+		p.drawPolyline(QPolygonF{{6, 9.5}, {6, 20}, {18, 20}, {18, 9.5}});
+		p.drawPolyline(QPolygonF{{10, 20}, {10, 14}, {14, 14}, {14, 20}});
+		break;
+	case Icon::Sun:
+		p.drawEllipse(QPointF(12, 12), 4, 4);
+		for (int i = 0; i < 8; ++i)
+		{
+			const double angle = i * M_PI / 4;
+			line(12 + 6.8 * std::cos(angle), 12 + 6.8 * std::sin(angle), 12 + 9 * std::cos(angle), 12 + 9 * std::sin(angle));
+		}
+		break;
+	case Icon::Moon:
+	{
+		QPainterPath moon(QPointF(20, 14.5));
+		moon.cubicTo(13.5, 17.5, 6, 12, 9.5, 4);
+		moon.cubicTo(3, 5, 1.5, 14, 8, 19.5);
+		moon.cubicTo(13, 23, 19, 19, 20, 14.5);
+		p.drawPath(moon);
+		break;
+	}
+	case Icon::Send:
+		p.drawPolygon(QPolygonF{{21, 3}, {3, 10.5}, {10, 13.5}, {13, 21}});
+		line(10, 13.5, 21, 3);
+		break;
+	case Icon::Volume:
+		p.drawPolygon(QPolygonF{{3.5, 9.5}, {8, 9.5}, {13, 5}, {13, 19}, {8, 14.5}, {3.5, 14.5}});
+		p.drawArc(QRectF(11, 8, 8, 8), -50 * 16, 100 * 16);
+		p.drawArc(QRectF(10, 4.5, 14, 15), -50 * 16, 100 * 16);
+		break;
+	case Icon::Cast:
+		p.drawPolyline(QPolygonF{{3, 7}, {3, 5}, {21, 5}, {21, 19}, {14, 19}});
+		p.drawArc(QRectF(-4, 12, 16, 16), 0, 90 * 16);
+		p.drawArc(QRectF(-1, 15, 10, 10), 0, 90 * 16);
+		line(3, 20, 3.1, 20);
+		break;
+	case Icon::Undo:
+		p.drawPolyline(QPolygonF{{8, 5}, {3.5, 9.5}, {8, 14}});
+		{
+			QPainterPath arrow(QPointF(4, 9.5));
+			arrow.lineTo(14, 9.5);
+			arrow.cubicTo(19, 9.5, 20.5, 19, 13, 19);
+			arrow.lineTo(9, 19);
+			p.drawPath(arrow);
+		}
+		break;
+	case Icon::Device:
+		p.drawRoundedRect(QRectF(6.5, 2.5, 11, 19), 2, 2);
+		line(10.5, 18.3, 13.5, 18.3);
+		break;
+	case Icon::Pulse:
+		p.drawPolyline(QPolygonF{{2.5, 12}, {7, 12}, {9.5, 5}, {13.5, 19}, {16, 12}, {21.5, 12}});
+		break;
+	case Icon::Tag:
+		p.drawPolygon(QPolygonF{{3, 12.5}, {3, 4.5}, {11, 4.5}, {21, 14.5}, {13, 21.5}});
+		p.drawEllipse(QPointF(7.5, 9), 1.2, 1.2);
 		break;
 	case Icon::Usb:
 		line(12, 3, 12, 18);
@@ -1168,6 +1228,8 @@ QFrame[kind="divider"] { background: @Border; border: none; }
 QLabel[kind="title"] { font-family: Manrope; font-size: 30px; font-weight: 800; }
 QLabel[kind="heading"], QLabel[kind="large"] { font-family: Manrope; font-size: 19px; font-weight: 800; }
 QLabel[kind="subheading"] { font-weight: 600; }
+QLabel[kind="code"] { font-family: Manrope; font-size: 44px; font-weight: 800; color: @ActionFill; }
+QLabel[kind="codeSmall"] { font-family: Manrope; font-size: 30px; font-weight: 800; color: @ActionFill; }
 QLabel[kind="muted"] { color: @TextSecondary; }
 QLabel[kind="error"] { color: @ErrorText; }
 QLabel[kind="success"] { color: @SuccessText; }
@@ -1221,6 +1283,36 @@ QPushButton[kind="link"]:pressed { background: @Border; }
 QPushButton[kind="link"]:focus { border: none; padding: 4px 0; background: @SelectedBackground; color: @PrimaryText; }
 QPushButton[kind="link"]:disabled { background: transparent; color: @Disabled; }
 QPushButton::menu-indicator { image: none; width: 0; }
+
+QLabel[kind="pill"] { border-radius: 11px; padding: 3px 10px; font-size: 12px; font-weight: 600; background: @Neutral; color: @TextSecondary; }
+QLabel[kind="pill"][tone="online"] { background: @SuccessLight; color: @SuccessText; }
+QLabel[kind="pill"][tone="waiting"] { background: @WarningLight; color: @WarningText; }
+QLabel[kind="pill"][tone="failed"] { background: @ErrorLight; color: @ErrorText; }
+QLabel[kind="pill"][tone="group"] { background: @PrimaryLight; color: @PrimaryText; }
+QLabel[kind="stat"] { font-family: Manrope; font-size: 24px; font-weight: 800; }
+QPushButton[kind="chip"] { border-radius: 15px; padding: 3px 14px; min-height: 24px; font-size: 13px; font-weight: 600;
+	background: @Surface; border: 1px solid @Border; color: @TextSecondary; }
+QPushButton[kind="chip"]:hover { background: @Neutral; border-color: @BorderStrong; }
+QPushButton[kind="chip"]:checked { background: @SelectedBackground; border-color: @SelectedBorder; color: @PrimaryText; }
+QPushButton[kind="round"] { border-radius: 15px; padding: 0; min-height: 30px; min-width: 30px; max-width: 30px; max-height: 30px;
+	background: @Surface; border: 1px solid @Border; }
+QPushButton[kind="round"]:hover { background: @Primary; border-color: @Primary; }
+QToolButton[kind="tile"], QToolButton[kind="rail"] { background: @Surface; border: 1px solid @Border; border-radius: 12px;
+	color: @TextPrimary; font-size: 14px; font-weight: 600; padding: 10px 6px; }
+QToolButton[kind="rail"] { border: none; background: transparent; font-size: 12px; font-weight: 500; color: @TextSecondary; padding: 8px 4px; }
+QToolButton[kind="tile"]:hover, QToolButton[kind="rail"]:hover { background: @Neutral; }
+QToolButton[kind="tile"]:pressed, QToolButton[kind="rail"]:pressed { background: @Border; }
+QToolButton[kind="tile"]:checked, QToolButton[kind="rail"]:checked { background: @SelectedBackground; color: @PrimaryText; border-color: @SelectedBorder; }
+QToolButton[kind="tile"][tone="danger"] { color: @ErrorText; }
+QToolButton[kind="tile"]:disabled, QToolButton[kind="rail"]:disabled { color: @Disabled; background: @Surface; }
+QFrame[kind="card"][selected="true"] { border: 2px solid @Primary; }
+QFrame#boardGroupBar { background: @Surface; border: 1px solid @SelectedBorder; border-radius: 12px; }
+QFrame#boardSegments { background: @Neutral; border: none; border-radius: 12px; }
+QFrame#boardSegments QPushButton { background: transparent; border: none; border-radius: 9px; color: @TextSecondary; padding: 7px 12px; }
+QFrame#boardSegments QPushButton:checked { background: @Surface; color: @TextPrimary; border: 1px solid @Border; }
+QPushButton[kind="pick"] { text-align: left; border-radius: 10px; padding: 8px 12px; background: @Surface; border: 1px solid @Border; font-weight: 500; }
+QPushButton[kind="pick"]:hover { background: @Neutral; }
+QPushButton[kind="pick"]:checked { background: @PrimaryLight; border: 1px solid @SelectedBorder; color: @PrimaryText; }
 QDialogButtonBox QPushButton { min-width: 96px; }
 
 QLineEdit, QComboBox { background: @Surface; color: @TextPrimary; border: 1px solid @Border; border-radius: 10px;
@@ -1228,6 +1320,10 @@ QLineEdit, QComboBox { background: @Surface; color: @TextPrimary; border: 1px so
 QLineEdit:hover, QComboBox:hover { border-color: @BorderStrong; }
 QComboBox:focus, QComboBox:on { border: 2px solid @Primary; padding: 7px 13px; }
 QLineEdit:focus { border-color: @Primary; }
+QPlainTextEdit { background: @Surface; color: @TextPrimary; border: 1px solid @Border; border-radius: 10px;
+	padding: 8px 12px; font-size: 15px; selection-background-color: @SelectedBorder; selection-color: @TextPrimary; }
+QPlainTextEdit:hover { border-color: @BorderStrong; }
+QPlainTextEdit:focus { border-color: @Primary; }
 QDialog QLineEdit:focus { border-color: @Primary; }
 QLineEdit[invalid="true"] { border-bottom: 2px solid @Error; padding-bottom: 7px; }
 QLineEdit:disabled, QComboBox:disabled { background: @Neutral; color: @Disabled; border-color: @Border; }

@@ -204,6 +204,7 @@ try {
 			Copy-Item -Path "$payload\master\plugins\*.dll" -Destination "$veyon\plugins\" -Force
 			Copy-Item -LiteralPath "$payload\master\veyon-master.exe" -Destination "$veyon\" -Force
 			if (Test-Path -LiteralPath "$payload\master\ffmpeg.exe") { Copy-Item -LiteralPath "$payload\master\ffmpeg.exe" -Destination "$veyon\" -Force }
+			if (Test-Path -LiteralPath "$payload\master\CaspianScreen.exe") { Copy-Item -LiteralPath "$payload\master\CaspianScreen.exe" -Destination "$veyon\" -Force }
 		}
 		Copy-Item -LiteralPath "$payload\logo.ico" -Destination "$veyon\" -Force
 		try { Import-TeacherKey $veyon $payload } catch { Note "ключ преподавателя: $($_.Exception.Message)" }
