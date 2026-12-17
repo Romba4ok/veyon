@@ -2496,11 +2496,11 @@ static int showLive(VeyonMaster& master, MainWindow* window, const QString& work
 			}
 			QElapsedTimer limit;
 			limit.start();
-			while (panel->findChild<QComboBox*>(QStringLiteral("def.txt")) == nullptr && limit.elapsed() < 170000)
+			while (panel->findChild<QComboBox*>(QStringLiteral("def.browser")) == nullptr && limit.elapsed() < 170000)
 			{
 				wait(500);
 			}
-			check(panel->findChild<QComboBox*>(QStringLiteral("def.txt")) != nullptr,
+			check(panel->findChild<QComboBox*>(QStringLiteral("def.browser")) != nullptr,
 				  "настройки прочитаны службой и пришли в панель");
 			std::printf("      секунд: %d\n", int(limit.elapsed() / 1000));
 			// остальные разделы читаются в фоне, пока открыт этот
@@ -2679,6 +2679,12 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 			wait(300);
 		}
 		// выбранное другое значение: внизу появляется полоса с «Применить»
+		// «Типы файлов» — вторая вкладка раздела «По умолчанию»
+		if (const auto typesTab = dialog->findChild<QWidget*>(QStringLiteral("def.browser")) ? dialog->findChild<QPushButton*>(QStringLiteral("panelTab.1")) : nullptr)
+		{
+			typesTab->click();
+			wait(400);
+		}
 		if (const auto combo = dialog->findChild<QComboBox*>(QStringLiteral("def.txt")); combo && combo->count() > 1)
 		{
 			const auto bar = dialog->findChild<QFrame*>(QStringLiteral("panelBar"));

@@ -582,6 +582,12 @@ void MapTheme::ComboBox::paintEvent(QPaintEvent* event)
 		paintIcon(painter, Icon::ChevronDown, tile.adjusted(2, 2, -2, -2), isEnabled() ? Primary : Disabled);
 		return;
 	}
+	// строки «Панели управления»: простая стрелка без плашки, как на макетах
+	if (property("plainChevron").toBool())
+	{
+		paintIcon(painter, Icon::ChevronDown, tile.adjusted(2, 2, -2, -2), isEnabled() ? TextSecondary : Disabled);
+		return;
+	}
 	painter.setPen(Qt::NoPen);
 	painter.setBrush(isEnabled() ? (hasFocus() ? SelectedBackground : PrimaryLight) : Neutral);
 	painter.drawRoundedRect(tile, 5, 5);

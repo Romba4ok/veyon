@@ -140,6 +140,8 @@ struct Tab {
 const QList<Tab>& allTabs()
 {
 	static const QList<Tab> tabs{
+		{"defaults", "Приложения", {"Приложения по умолчанию", "Выбор приложений"}, {}},
+		{"defaults", "Типы файлов", {"Типы файлов"}, {}},
 		{"system", "О компьютере", {"Компьютер", "Оборудование"}, {}},
 		{"system", "Экран", {"Экран", "Мышь (вступит после следующего входа)"}, {}},
 		{"system", "Время и язык", {"Дата и язык"}, {}},
@@ -1607,6 +1609,7 @@ void RemoteSettingsDialog::addRow(QVBoxLayout* layout, const QString& id, const 
 	else if (type == QStringLiteral("choice"))
 	{
 		auto combo = new MapTheme::ComboBox;
+		combo->setProperty("plainChevron", true);
 		combo->setFixedWidth(240);
 		if (changed == false && mixed)
 		{
