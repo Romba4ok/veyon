@@ -1406,6 +1406,8 @@ Add-Setting security 'Контроль учётных записей (UAC)' 'sec
 	set = {
 		param($s, $v)
 		if ($v -eq 'custom') { throw 'выберите один из стандартных уровней' }
+		# прежние нестандартные значения вернуть будет нечем
+		if ((& $s.get) -eq 'custom') { Unsupported 'уровень UAC на этом компьютере настроен вручную: панель его не меняет' }
 		Set-Reg $SystemPolicy 'EnableLUA' 1 'DWord'
 		Set-Reg $SystemPolicy 'ConsentPromptBehaviorAdmin' $(if ($v -eq 'always') { 2 } else { 5 }) 'DWord'
 		Set-Reg $SystemPolicy 'PromptOnSecureDesktop' $(if ($v -eq 'nodim') { 0 } else { 1 }) 'DWord'
@@ -1461,7 +1463,7 @@ Add-Setting accounts 'Создать' 'acc.create' 'Создать учётну�
 		if (Get-LocalUser | Where-Object { $_.Name -eq $v }) { throw "запись «$v» уже есть" }
 		$user = New-LocalUser -Name $v -NoPassword -Description 'создана панелью Veyon'
 		Disable-LocalUser -SID $user.SID
-		Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user.SID
+		Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
 	}
 }
 
