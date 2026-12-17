@@ -9,6 +9,7 @@
 #include <QFrame>
 #include <QIcon>
 #include <QPainter>
+#include <QPointer>
 #include <QPalette>
 #include <QPushButton>
 
@@ -94,6 +95,21 @@ QString styleSheet();
 // подставляет цвета вместо @Имя в дополнительных стилях окна
 QString resolve(QString style);
 QPalette palette();
+
+// затемнение окна на время модального окна над ним (45 %, как на макете «Confirm» и «Recipients»);
+// живёт, пока жив объект; без движения появляется сразу
+class Scrim
+{
+public:
+	explicit Scrim(QWidget* parent);
+	~Scrim();
+	Scrim(const Scrim&) = delete;
+	Scrim& operator=(const Scrim&) = delete;
+
+private:
+	QPointer<QWidget> m_veil;
+};
+
 bool confirmDestructive(QWidget* parent, const QString& title, const QString& text, const QString& action);
 // светлая тема для всех окон программы: подтверждений, ввода, окон плагинов
 void apply();

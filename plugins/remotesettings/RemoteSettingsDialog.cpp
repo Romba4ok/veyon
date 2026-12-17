@@ -3068,6 +3068,7 @@ void RemoteSettingsDialog::chooseTargets()
 	connect(accept, &QPushButton::clicked, &dialog, &QDialog::accept);
 
 	fill();
+	MapTheme::Scrim scrim(this);
 	if (dialog.exec() == QDialog::Accepted)
 	{
 		setTargets(checked());
@@ -3232,6 +3233,7 @@ void RemoteSettingsDialog::changePassword()
 		error->show();
 	});
 
+	MapTheme::Scrim scrim(this);
 	if (box.exec() != QDialog::Accepted)
 	{
 		return;
@@ -3347,6 +3349,7 @@ bool RemoteSettingsDialog::send(const QHash<QString, QJsonArray>& changes, const
 		later->setChecked(false);
 		box.setCheckBox(later);
 	}
+	MapTheme::Scrim scrim(this);
 	box.exec();
 	if (box.clickedButton() != accept)
 	{
@@ -4154,6 +4157,7 @@ void RemoteSettingsDialog::editProfile(const QString& name)
 	layout->addLayout(buttons);
 	connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
 	connect(save, &QPushButton::clicked, &dialog, &QDialog::accept);
+	MapTheme::Scrim scrim(this);
 	if (dialog.exec() != QDialog::Accepted)
 	{
 		return;
@@ -4579,6 +4583,7 @@ void RemoteSettingsDialog::startShareInstall()
 	accept->setObjectName(QStringLiteral("shareConfirmApply"));
 	accept->setProperty("kind", QStringLiteral("primary"));
 	box.addButton(QStringLiteral("Отмена"), QMessageBox::RejectRole);
+	MapTheme::Scrim scrim(this);
 	box.exec();
 	if (box.clickedButton() != accept)
 	{

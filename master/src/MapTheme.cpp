@@ -705,9 +705,55 @@ QPixmap MapTheme::badge(Icon symbol, const QColor& ink, const QColor& fill)
 }
 
 
+namespace
+{
+
+class VeilWidget : public QWidget
+{
+public:
+	explicit VeilWidget(QWidget* parent) :
+		QWidget(parent)
+	{
+		setObjectName(QStringLiteral("scrim"));
+		setAttribute(Qt::WA_NoSystemBackground);
+		setGeometry(parent->rect());
+	}
+
+protected:
+	void paintEvent(QPaintEvent*) override
+	{
+		QPainter painter(this);
+		auto color = MapTheme::TextPrimary;
+		color.setAlphaF(0.45);
+		painter.fillRect(rect(), color);
+	}
+};
+
+}
+
+MapTheme::Scrim::Scrim(QWidget* parent)
+{
+	const auto top = parent ? parent->window() : nullptr;
+	// окно ещё не показано (проверка mapcheck, offscreen) — затемнять нечего
+	if (top == nullptr || top->isVisible() == false)
+	{
+		return;
+	}
+	m_veil = new VeilWidget(top);
+	m_veil->show();
+	m_veil->raise();
+	MapTheme::reveal(m_veil, false);
+}
+
+MapTheme::Scrim::~Scrim()
+{
+	delete m_veil;
+}
+
 bool MapTheme::confirmDestructive(QWidget* parent, const QString& title, const QString& text,
 								  const QString& action)
 {
+	Scrim scrim(parent);
 	QDialog dialog(parent);
 	dialog.setObjectName(QStringLiteral("confirmationDialog"));
 	dialog.setWindowTitle(title);

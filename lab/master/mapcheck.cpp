@@ -3133,6 +3133,26 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 		QMetaObject::invokeMethod(manager, "cached", Q_RETURN_ARG(QJsonObject, other), Q_ARG(QString, QStringLiteral("pc-y")), Q_ARG(QString, QStringLiteral("storage")));
 		check(other.isEmpty(), "память панели: у другого ПК ничего нет");
 	}
+
+	// затемнение под модальным окном (макеты Confirm и Recipients): 45 % тёмного поверх окна, и оно снимается
+	{
+		dialog->show();
+		wait(300);
+		const QPoint probe(dialog->width() / 2, dialog->height() / 2);
+		const auto before = dialog->grab().toImage().pixelColor(probe);
+		QImage dimmed;
+		{
+			MapTheme::Scrim scrim(dialog);
+			wait(500);
+			dimmed = dialog->grab().toImage();
+			dimmed.save(shots + QStringLiteral("/panel-scrim.png"));
+		}
+		wait(300);
+		const auto after = dialog->grab().toImage().pixelColor(probe);
+		const auto under = dimmed.pixelColor(probe);
+		check(under.lightness() < before.lightness() - 60, "затемнение: окно под модальным темнее");
+		check(qAbs(after.lightness() - before.lightness()) < 8, "затемнение: после закрытия окно как прежде");
+	}
 	return 0;
 }
 
