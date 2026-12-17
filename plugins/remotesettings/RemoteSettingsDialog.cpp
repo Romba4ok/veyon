@@ -490,6 +490,31 @@ QString shown(const QJsonObject& setting)
 }
 
 
+// долгое для ПК и сети читается по кнопке (agent.ps1: $Heavy)
+bool isHeavyRow(const QString& id)
+{
+	return id == QStringLiteral("pending") || id == QStringLiteral("rules") || id == QStringLiteral("disk.tempSize") ||
+		   id == QStringLiteral("disk.cacheSize") || id == QStringLiteral("net.diag");
+}
+
+
+QString heavyButton(const QString& id)
+{
+	return id == QStringLiteral("pending") ? QStringLiteral("Найти обновления") :
+		   id == QStringLiteral("rules")   ? QStringLiteral("Показать правила") :
+		   id == QStringLiteral("net.diag") ? QStringLiteral("Проверить связь") :
+											  QStringLiteral("Посчитать");
+}
+
+
+QString heavyNote(const QString& id)
+{
+	return id == QStringLiteral("pending") ? QStringLiteral("Каждый ПК ищет обновления в интернете, это занимает до минуты и нагружает канал. Поэтому поиск запускается кнопкой.") :
+		   id == QStringLiteral("rules")   ? QStringLiteral("Правил много, список читается дольше остального. Он показывается по кнопке.") :
+											 QStringLiteral("Считается по кнопке.");
+}
+
+
 QString stateText(const QString& status)
 {
 	return status == QStringLiteral("unsupported") ? QStringLiteral("не поддерживается") :
@@ -975,9 +1000,50 @@ void RemoteSettingsDialog::load(const QString& id, bool force)
 		{
 			continue;
 		}
-		answers.insert(host, {});
+		// прежние значения (с экрана или из памяти панели) видны, пока идёт новое чтение
+		Answer next;
+		const auto previous = answers.value(host);
+		if (previous.data.isEmpty() == false && previous.error.isEmpty())
+		{
+			next.data = previous.data;
+			next.at = previous.at;
+		}
+		else
+		{
+			next.data = m_manager.cached(host, id);
+			next.at = next.data.isEmpty() ? QDateTime{} : m_manager.cachedAt(host, id);
+		}
+		answers.insert(host, next);
 		m_manager.query(item, id);
 	}
+}
+
+
+
+void RemoteSettingsDialog::loadDeep(const QString& id, const QStringList& ids)
+{
+	for (const auto& item : std::as_const(m_targets))
+	{
+		if (RemoteSettingsManager::isOnline(item) == false)
+		{
+			continue;
+		}
+		auto& answer = m_answers[id][item->computer().hostName()];
+		answer.pending = true;
+		answer.error.clear();
+		m_manager.query(item, id, ids);
+	}
+	scheduleRender();
+}
+
+
+
+bool RemoteSettingsDialog::loading(const QString& id) const
+{
+	const auto answers = m_answers.value(id);
+	return std::any_of(m_targets.cbegin(), m_targets.cend(), [&answers](const ComputerControlInterface::Pointer& item) {
+		return answers.value(item->computer().hostName()).pending;
+	});
 }
 
 
@@ -1029,7 +1095,17 @@ void RemoteSettingsDialog::received(const QString& host, const QString& id, cons
 	{
 		return;
 	}
-	m_answers[id][host] = {false, error, answer};
+	auto& slot = m_answers[id][host];
+	if (error.isEmpty())
+	{
+		// ответ на «только это» дополняет прежний; отложенное не затирает уже прочитанное
+		slot = {false, {}, RemoteSettingsManager::mergeAnswer(slot.data, answer), QDateTime::currentDateTime()};
+	}
+	else
+	{
+		slot.pending = false;
+		slot.error = error;
+	}
 	finishCapture();
 	if (id == category() || category() == QStringLiteral("profiles") || category() == QStringLiteral("home"))
 	{
@@ -1113,6 +1189,11 @@ void RemoteSettingsDialog::updateFooter()
 	{
 		parts.append(QStringLiteral("отправляется: %1").arg(m_manager.pendingApply()));
 	}
+	if (m_manager.queuedHeavy() > 0)
+	{
+		parts.append(QStringLiteral("в очереди: %1 (тяжёлые операции идут по %2 ПК)")
+						 .arg(m_manager.queuedHeavy()).arg(RemoteSettingsManager::ParallelHeavy));
+	}
 	if (m_note.isEmpty() == false)
 	{
 		parts.append(m_note);
@@ -1183,6 +1264,7 @@ void RemoteSettingsDialog::render()
 	else
 	{
 		int pending = 0;
+		QDateTime stale;
 		QStringList failed;
 		const auto answers = m_answers.value(id);
 		for (const auto& item : std::as_const(m_targets))
@@ -1191,6 +1273,10 @@ void RemoteSettingsDialog::render()
 			if (answer.pending)
 			{
 				++pending;
+				if (answer.data.isEmpty() == false && answer.at.isValid() && (stale.isValid() == false || answer.at < stale))
+				{
+					stale = answer.at;
+				}
 			}
 			else if (answer.error.isEmpty() == false)
 			{
@@ -1199,7 +1285,11 @@ void RemoteSettingsDialog::render()
 		}
 		if (pending)
 		{
-			page->addWidget(label(QStringLiteral("Получение настроек… осталось компьютеров: %1").arg(pending), "muted"));
+			auto note = label(stale.isValid() ? QStringLiteral("Показаны прежние данные (%1), идёт обновление… осталось компьютеров: %2")
+													.arg(stale.toString(QStringLiteral("HH:mm"))).arg(pending)
+											  : QStringLiteral("Получение настроек… осталось компьютеров: %1").arg(pending), "muted");
+			note->setObjectName(QStringLiteral("staleNote"));
+			page->addWidget(note);
 		}
 		if (failed.isEmpty() == false)
 		{
@@ -1389,12 +1479,17 @@ void RemoteSettingsDialog::addRow(QVBoxLayout* layout, const QString& id, const 
 {
 	QList<Item> good;
 	QStringList problems;
+	int deferred = 0;
 	for (const auto& item : items)
 	{
 		const auto status = item.setting.value(QStringLiteral("status")).toString();
 		if (status == QStringLiteral("ok"))
 		{
 			good.append(item);
+		}
+		else if (status == QStringLiteral("deferred"))
+		{
+			++deferred;
 		}
 		else
 		{
@@ -1464,6 +1559,10 @@ void RemoteSettingsDialog::addRow(QVBoxLayout* layout, const QString& id, const 
 		notes.append(QStringLiteral("Разные значения: ") + parts.join(QStringLiteral("; ")));
 	}
 	notes.append(problems);
+	if (deferred > 0 && good.isEmpty())
+	{
+		notes.append(heavyNote(id));
+	}
 	if (setting.value(QStringLiteral("reboot")).toBool())
 	{
 		notes.append(QStringLiteral("Вступит в силу после перезагрузки"));
@@ -1707,6 +1806,22 @@ void RemoteSettingsDialog::addRow(QVBoxLayout* layout, const QString& id, const 
 		row->addWidget(editor, 0, Qt::AlignVCenter);
 	}
 
+	if (isHeavyRow(id))
+	{
+		// долгое читается по кнопке, а не при открытии раздела
+		auto holder = new QWidget;
+		holder->setMinimumWidth(240);
+		auto line = new QHBoxLayout(holder);
+		line->setContentsMargins(0, 0, 0, 0);
+		auto load = button(good.isEmpty() ? heavyButton(id) : QStringLiteral("Обновить"));
+		load->setObjectName(id + QStringLiteral(".load"));
+		load->setEnabled(loading(category()) == false);
+		connect(load, &QPushButton::clicked, this, [this, id]() { loadDeep(category(), {id}); });
+		line->addWidget(load);
+		line->addStretch();
+		row->addWidget(holder, 0, Qt::AlignVCenter);
+	}
+
 	if (type != QStringLiteral("action") && type != QStringLiteral("info"))
 	{
 		// плашка состояния: слово и значок, не только цвет; по щелчку — какие ПК чем отличаются
@@ -1898,6 +2013,7 @@ void RemoteSettingsDialog::renderTables(QVBoxLayout* page)
 		QHash<QString, int> index;
 		QStringList problems;
 		int answered = 0;
+		int deferred = 0;
 	};
 	QList<Table> tables;
 
@@ -1927,6 +2043,11 @@ void RemoteSettingsDialog::renderTables(QVBoxLayout* page)
 				}
 				tables.append(item);
 				found = tables.end() - 1;
+			}
+			if (object.value(QStringLiteral("status")).toString() == QStringLiteral("deferred"))
+			{
+				++found->deferred;
+				continue;
 			}
 			if (object.value(QStringLiteral("status")).toString() != QStringLiteral("ok"))
 			{
@@ -1992,6 +2113,24 @@ void RemoteSettingsDialog::renderTables(QVBoxLayout* page)
 		{
 			layout->addWidget(label(data.problems.join(QLatin1Char('\n')), "error"));
 		}
+		// долгое читается по кнопке: пока никто не прочитан, вместо таблицы — пояснение и кнопка
+		const auto heavy = isHeavyRow(data.id);
+		const auto addLoad = [this, &data, layout](const QString& text) {
+			auto load = button(text);
+			load->setObjectName(data.id + QStringLiteral(".load"));
+			load->setEnabled(loading(category()) == false);
+			connect(load, &QPushButton::clicked, this, [this, id = data.id]() { loadDeep(category(), {id}); });
+			auto line = new QHBoxLayout;
+			line->addWidget(load);
+			line->addStretch();
+			layout->addLayout(line);
+		};
+		if (data.answered == 0 && data.deferred > 0)
+		{
+			layout->addWidget(label(heavyNote(data.id), "muted"));
+			addLoad(heavyButton(data.id));
+			continue;
+		}
 
 		QList<int> visible;
 		for (int i = 0; i < data.rows.size(); ++i)
@@ -2030,6 +2169,10 @@ void RemoteSettingsDialog::renderTables(QVBoxLayout* page)
 		}
 		fitColumns(view, 340);
 		layout->addWidget(view);
+		if (heavy)
+		{
+			addLoad(data.deferred > 0 ? QStringLiteral("Загрузить для остальных ПК") : QStringLiteral("Обновить"));
+		}
 
 		if (data.actions.isEmpty() == false && m_isAdministrator)
 		{
@@ -3166,6 +3309,29 @@ bool RemoteSettingsDialog::send(const QHash<QString, QJsonArray>& changes, const
 	if (offline.isEmpty() == false)
 	{
 		details += QStringLiteral("\n\nНет связи, будут пропущены (%1): %2").arg(offline.size()).arg(offlineNames.join(QStringLiteral(", ")));
+	}
+	// тяжёлое для сети: предупреждение и порядок
+	bool heavy = false;
+	bool updates = false;
+	for (const auto& item : std::as_const(online))
+	{
+		const auto list = changes.value(item->computer().hostName());
+		for (const auto& change : list)
+		{
+			const auto id = change.toObject().value(QStringLiteral("id")).toString();
+			heavy = heavy || RemoteSettingsManager::isHeavyId(id);
+			updates = updates || id == QStringLiteral("upd.start");
+		}
+	}
+	if (heavy)
+	{
+		details += QStringLiteral("\n\n") + (updates ? QStringLiteral("Обновления Windows скачиваются из интернета на каждом ПК и займут канал. ")
+													   : QStringLiteral("Программы скачиваются из интернета на каждом ПК и займут канал. "));
+		details += online.size() > RemoteSettingsManager::ParallelHeavy
+					   ? QStringLiteral("Компьютеры пойдут по очереди: по %1 за раз%2.")
+							 .arg(RemoteSettingsManager::ParallelHeavy)
+							 .arg(updates ? QStringLiteral(", следующая группа через %1 мин").arg(RemoteSettingsManager::HeavyPauseMinutes) : QString{})
+					   : QStringLiteral("Начнётся на всех выбранных ПК сразу.");
 	}
 	box.setInformativeText(details);
 	auto accept = box.addButton(QStringLiteral("Применить"), destructive ? QMessageBox::DestructiveRole : QMessageBox::AcceptRole);
@@ -4402,6 +4568,9 @@ void RemoteSettingsDialog::startShareInstall()
 	{
 		details += QStringLiteral("\n\nНет связи, будут пропущены (%1): %2").arg(offline.size()).arg(offlineNames.join(QStringLiteral(", ")));
 	}
+	details += online.size() > RemoteSettingsManager::ParallelHeavy
+				   ? QStringLiteral("\n\nУстановщик копируется по локальной сети. ПК пойдут по очереди: по %1 за раз.").arg(RemoteSettingsManager::ParallelHeavy)
+				   : QStringLiteral("\n\nУстановщик копируется по локальной сети на все выбранные ПК сразу.");
 	details += QStringLiteral("\n\nНа этом ПК временно откроется папка «%1» только на чтение (порт 445 для сети кабинета) и временная учётная запись. "
 							  "После установки всё закроется автоматически. Понадобится подтверждение UAC. ПК перезагружаться сами не будут.")
 				   .arg(QDir::toNativeSeparators(m_shareFolder));

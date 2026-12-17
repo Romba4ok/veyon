@@ -252,6 +252,10 @@ void FileTransferDialog::start()
 		m_progress->setValue(progress);
 		showFiles();
 	});
+	connect(m_controller, &FileTransferController::groupChanged, this, [this](int group, int groups, int size) {
+		m_state->setText(QStringLiteral("Идёт передача по очереди: группа %1 из %2 (по %3 компьютера за раз, чтобы не забивать сеть)")
+							 .arg(group).arg(groups).arg(size));
+	});
 	connect(m_controller, &FileTransferController::errorOccurred, this, [this](const QString& message) {
 		m_failed.insert(m_controller->currentFileIndex());
 		showError(m_transferErrors, m_transferErrors->text().isEmpty() ? message

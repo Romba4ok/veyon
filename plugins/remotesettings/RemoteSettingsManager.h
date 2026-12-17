@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <QDateTime>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -32,8 +33,22 @@ public:
 	{
 		m_focus = category;
 	}
-	// чтение одной категории
-	void query(const ComputerControlInterface::Pointer& computer, const QString& category);
+	// чтение одной категории; only — только перечисленное (долгое читается по кнопке, а не при открытии раздела)
+	void query(const ComputerControlInterface::Pointer& computer, const QString& category, const QStringList& only = {});
+	// Долгие и тяжёлые для сети операции идут по очереди: не больше ParallelHeavy ПК разом (установка из папки,
+	// winget, обновления Windows). После запуска обновлений Windows место держится ещё HeavyPauseMinutes:
+	// ПК продолжает скачивать и после ответа
+	static constexpr int ParallelHeavy = 4;
+	static constexpr int HeavyPauseMinutes = 10;
+	static bool isHeavyId(const QString& id);
+	// сколько таких операций ждёт своей очереди
+	int queuedHeavy() const;
+	// последний ответ ПК по разделу: показывается сразу, пока идёт новое чтение
+	Q_INVOKABLE void remember(const QString& host, const QString& category, const QJsonObject& answer);
+	Q_INVOKABLE QJsonObject cached(const QString& host, const QString& category) const;
+	Q_INVOKABLE QDateTime cachedAt(const QString& host, const QString& category) const;
+	// ответ на запрос only дополняет прежний ответ; отложенное (status «deferred») не затирает уже прочитанное
+	static QJsonObject mergeAnswer(const QJsonObject& before, const QJsonObject& fresh);
 	// changes: [{id, value, key, title}]; batch объединяет одну операцию в журнале
 	void apply(const ComputerControlInterface::Pointer& computer, const QJsonArray& changes,
 			   const QString& scope, const QUuid& batch);
@@ -94,6 +109,9 @@ private:
 		QString secret;	// пароль, пока не получен ключ компьютера
 	};
 
+	static bool isHeavy(const Request& request);
+	int activeHolds() const;
+	void forgetHost(const QString& host);
 	void enqueue(Request request);
 	void sendNext();
 	void complete(const Request& request, const QString& error, const QJsonObject& answer);
@@ -109,4 +127,11 @@ private:
 	QHash<QUuid, Request> m_running;
 	QJsonArray m_history;
 	QJsonArray m_postponed;
+
+	struct Cached {
+		QJsonObject data;
+		QDateTime at;
+	};
+	QHash<QString, QHash<QString, Cached>> m_cache;
+	mutable QList<QDateTime> m_holds;
 };

@@ -22,6 +22,7 @@
 
 #include <QTemporaryDir>
 #include <QRandomGenerator>
+#include <QDateTime>
 #include <QTableWidget>
 #include <QStringConverter>
 #include "ProgramPicker.h"
@@ -3018,6 +3019,119 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 	if (password)
 	{
 		password->click();
+	}
+
+	// долгое (поиск обновлений, подсчёт файлов) читается по кнопке, ответ «только это» дополняет прежний
+	{
+		VeyonCore::featureManager().startFeature(master, panelFeature, computers);
+		wait(400);
+		const auto readAnswer = [&answers](const QString& category) {
+			QFile file(answers + QLatin1Char('/') + category + QStringLiteral(".json"));
+			file.open(QIODevice::ReadOnly);
+			return QJsonDocument::fromJson(file.readAll()).object();
+		};
+		// отложить: status deferred, без значения и строк
+		const auto deferred = [](QJsonObject answer, const QStringList& ids) {
+			for (const auto& key : {QStringLiteral("settings"), QStringLiteral("tables")})
+			{
+				auto list = answer.value(key).toArray();
+				for (int i = 0; i < list.size(); ++i)
+				{
+					auto item = list.at(i).toObject();
+					if (ids.contains(item.value(QStringLiteral("id")).toString()))
+					{
+						item.insert(QStringLiteral("status"), QStringLiteral("deferred"));
+						item.remove(QStringLiteral("value"));
+						item.insert(QStringLiteral("rows"), QJsonArray{});
+						list.replace(i, item);
+					}
+				}
+				answer.insert(key, list);
+			}
+			return answer;
+		};
+		// ответ «только это»: остальное в ответе не повторяется
+		const auto onlyThese = [](const QJsonObject& answer, const QStringList& ids) {
+			QJsonObject result{{QStringLiteral("partial"), true}};
+			for (const auto& key : {QStringLiteral("settings"), QStringLiteral("tables")})
+			{
+				QJsonArray list;
+				for (const auto& value : answer.value(key).toArray())
+				{
+					if (ids.contains(value.toObject().value(QStringLiteral("id")).toString()))
+					{
+						list.append(value);
+					}
+				}
+				result.insert(key, list);
+			}
+			return result;
+		};
+		const auto send = [&](const QString& category, const QJsonObject& answer) {
+			for (const auto& computer : computers)
+			{
+				QMetaObject::invokeMethod(manager, "queried", Q_ARG(QString, computer->computer().hostName()),
+										  Q_ARG(QString, category), Q_ARG(QString, QString()), Q_ARG(QJsonObject, answer));
+			}
+			wait(600);
+		};
+
+		// «Обновления»: поиск в интернете только по кнопке
+		const auto updates = readAnswer(QStringLiteral("updates"));
+		open("updates");
+		send(QStringLiteral("updates"), deferred(updates, {QStringLiteral("pending")}));
+		const auto find = dialog->findChild<QPushButton*>(QStringLiteral("pending.load"));
+		check(find && find->text() == QStringLiteral("Найти обновления") && find->isEnabled(), "обновления: вместо списка кнопка «Найти обновления»");
+		check(dialog->findChild<QTableWidget*>(QStringLiteral("pending")) == nullptr, "обновления: список не показан до нажатия");
+		check(dialog->findChild<QTableWidget*>(QStringLiteral("hotfixes")) != nullptr, "обновления: остальной раздел показан сразу");
+		dialog->grab().save(shots + QStringLiteral("/panel-updates-deferred.png"));
+		send(QStringLiteral("updates"), onlyThese(updates, {QStringLiteral("pending")}));
+		check(dialog->findChild<QTableWidget*>(QStringLiteral("pending")) != nullptr, "обновления: после ответа список показан");
+		check(dialog->findChild<QTableWidget*>(QStringLiteral("hotfixes")) != nullptr && dialog->findChild<QWidget*>(QStringLiteral("upd.mode")) != nullptr,
+			  "обновления: ответ «только это» не стёр остальное");
+		const auto again = dialog->findChild<QPushButton*>(QStringLiteral("pending.load"));
+		check(again && again->text() == QStringLiteral("Обновить"), "обновления: после поиска кнопка «Обновить»");
+		send(QStringLiteral("updates"), deferred(updates, {QStringLiteral("pending")}));
+		check(dialog->findChild<QTableWidget*>(QStringLiteral("pending")) != nullptr, "обновления: общий перечит не затирает найденное");
+
+		// «Хранилище»: подсчёт файлов только по кнопке
+		const auto storage = readAnswer(QStringLiteral("storage"));
+		open("storage");
+		send(QStringLiteral("storage"), deferred(storage, {QStringLiteral("disk.tempSize"), QStringLiteral("disk.cacheSize")}));
+		const auto count = dialog->findChild<QPushButton*>(QStringLiteral("disk.tempSize.load"));
+		check(count && count->text() == QStringLiteral("Посчитать"), "хранилище: у размера временных файлов кнопка «Посчитать»");
+		const auto tempNote = dialog->findChild<QLabel*>(QStringLiteral("disk.tempSize.note"));
+		check(tempNote && tempNote->text().contains(QStringLiteral("по кнопке")), "хранилище: пояснение, что считается по кнопке");
+		check(dialog->findChild<QWidget*>(QStringLiteral("disk.cleanTemp.run")) != nullptr || dialog->findChild<QWidget*>(QStringLiteral("disk.cleanTemp")) != nullptr,
+			  "хранилище: очистка доступна и без подсчёта");
+		dialog->grab().save(shots + QStringLiteral("/panel-storage-deferred.png"));
+		send(QStringLiteral("storage"), onlyThese(storage, {QStringLiteral("disk.tempSize")}));
+		const auto doneNote = dialog->findChild<QLabel*>(QStringLiteral("disk.tempSize.note"));
+		check(doneNote && doneNote->text().contains(QStringLiteral("МБ")), "хранилище: после подсчёта показан размер");
+		const auto stillWaiting = dialog->findChild<QPushButton*>(QStringLiteral("disk.cacheSize.load"));
+		check(stillWaiting && stillWaiting->text() == QStringLiteral("Посчитать"), "хранилище: кэш браузеров по-прежнему по кнопке");
+
+		// память прошлого ответа: отложенное не затирает прочитанное
+		QJsonObject got;
+		QMetaObject::invokeMethod(manager, "remember", Q_ARG(QString, QStringLiteral("pc-x")), Q_ARG(QString, QStringLiteral("storage")), Q_ARG(QJsonObject, storage));
+		QMetaObject::invokeMethod(manager, "remember", Q_ARG(QString, QStringLiteral("pc-x")), Q_ARG(QString, QStringLiteral("storage")),
+								  Q_ARG(QJsonObject, deferred(storage, {QStringLiteral("disk.tempSize")})));
+		QMetaObject::invokeMethod(manager, "cached", Q_RETURN_ARG(QJsonObject, got), Q_ARG(QString, QStringLiteral("pc-x")), Q_ARG(QString, QStringLiteral("storage")));
+		QString tempStatus;
+		for (const auto& value : got.value(QStringLiteral("settings")).toArray())
+		{
+			if (value.toObject().value(QStringLiteral("id")).toString() == QStringLiteral("disk.tempSize"))
+			{
+				tempStatus = value.toObject().value(QStringLiteral("status")).toString();
+			}
+		}
+		check(tempStatus == QStringLiteral("ok"), "память панели: отложенное не затирает прочитанное");
+		QDateTime at;
+		QMetaObject::invokeMethod(manager, "cachedAt", Q_RETURN_ARG(QDateTime, at), Q_ARG(QString, QStringLiteral("pc-x")), Q_ARG(QString, QStringLiteral("storage")));
+		check(at.isValid() && at.secsTo(QDateTime::currentDateTime()) < 60, "память панели: время чтения запомнено");
+		QJsonObject other;
+		QMetaObject::invokeMethod(manager, "cached", Q_RETURN_ARG(QJsonObject, other), Q_ARG(QString, QStringLiteral("pc-y")), Q_ARG(QString, QStringLiteral("storage")));
+		check(other.isEmpty(), "память панели: у другого ПК ничего нет");
 	}
 	return 0;
 }

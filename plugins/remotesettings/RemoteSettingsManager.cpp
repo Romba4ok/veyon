@@ -26,8 +26,9 @@ namespace
 // отправка настроек идёт не больше чем на столько ПК разом: картинки обоев большие. Чтение не ограничено,
 // но каждому ПК — по одному запросу: он всё равно выполняет их по очереди
 constexpr int Parallel = 6;
-constexpr int ParallelInstalls = 4;
 constexpr int HistoryLimit = 2000;
+// прежний ответ ПК не показывается, если он старше
+constexpr int CacheMinutes = 60;
 
 QJsonDocument readJson(const QString& path)
 {
@@ -122,18 +123,159 @@ int RemoteSettingsManager::pendingApply() const
 
 
 
-void RemoteSettingsManager::query(const ComputerControlInterface::Pointer& computer, const QString& category)
+void RemoteSettingsManager::query(const ComputerControlInterface::Pointer& computer, const QString& category,
+								  const QStringList& only)
 {
+	QJsonObject body{{QStringLiteral("op"), QStringLiteral("query")}, {QStringLiteral("category"), category}};
+	if (only.isEmpty() == false)
+	{
+		body.insert(QStringLiteral("only"), QJsonArray::fromStringList(only));
+	}
 	// тот же раздел того же компьютера уже ждёт отправки
 	for (const auto& request : std::as_const(m_waiting))
 	{
-		if (request.computer == computer && request.body.value(QStringLiteral("category")).toString() == category)
+		if (request.computer == computer && request.body == body)
 		{
 			return;
 		}
 	}
-	enqueue({QUuid::createUuid(), computer,
-			 {{QStringLiteral("op"), QStringLiteral("query")}, {QStringLiteral("category"), category}}, {}});
+	enqueue({QUuid::createUuid(), computer, body, {}});
+}
+
+
+
+bool RemoteSettingsManager::isHeavyId(const QString& id)
+{
+	return id == QStringLiteral("prog.install") || id == QStringLiteral("prog.upgrade") ||
+		   id == QStringLiteral("prog.upgradeAll") || id == QStringLiteral("upd.start");
+}
+
+
+
+bool RemoteSettingsManager::isHeavy(const Request& request)
+{
+	const auto op = request.body.value(QStringLiteral("op")).toString();
+	if (op == QStringLiteral("install") || request.body.value(QStringLiteral("then")).toString() == QStringLiteral("install"))
+	{
+		return true;
+	}
+	if (op != QStringLiteral("apply"))
+	{
+		return false;
+	}
+	const auto changes = request.body.value(QStringLiteral("changes")).toArray();
+	return std::any_of(changes.cbegin(), changes.cend(), [](const QJsonValue& change) {
+		return isHeavyId(change.toObject().value(QStringLiteral("id")).toString());
+	});
+}
+
+
+
+// место в очереди держат и запущенные обновления Windows: ПК скачивает их ещё долго после ответа
+int RemoteSettingsManager::activeHolds() const
+{
+	const auto now = QDateTime::currentDateTime();
+	m_holds.erase(std::remove_if(m_holds.begin(), m_holds.end(), [&now](const QDateTime& until) { return until <= now; }),
+				  m_holds.end());
+	return int(m_holds.size());
+}
+
+
+
+int RemoteSettingsManager::queuedHeavy() const
+{
+	return int(std::count_if(m_waiting.cbegin(), m_waiting.cend(), [](const Request& request) { return isHeavy(request); }));
+}
+
+
+
+QJsonObject RemoteSettingsManager::mergeAnswer(const QJsonObject& before, const QJsonObject& fresh)
+{
+	auto merged = fresh;
+	const auto partial = fresh.value(QStringLiteral("partial")).toBool();
+	for (const auto& key : {QStringLiteral("settings"), QStringLiteral("tables")})
+	{
+		const auto old = before.value(key).toArray();
+		const auto incoming = fresh.value(key).toArray();
+		const auto find = [](const QJsonArray& list, const QString& id) {
+			for (int i = 0; i < list.size(); ++i)
+			{
+				if (list.at(i).toObject().value(QStringLiteral("id")).toString() == id)
+				{
+					return i;
+				}
+			}
+			return -1;
+		};
+
+		QJsonArray result;
+		if (partial)
+		{
+			result = old;
+			for (const auto& value : incoming)
+			{
+				const auto position = find(result, value.toObject().value(QStringLiteral("id")).toString());
+				if (position >= 0)
+				{
+					result.replace(position, value);
+				}
+				else
+				{
+					result.append(value);
+				}
+			}
+		}
+		else
+		{
+			for (const auto& value : incoming)
+			{
+				const auto item = value.toObject();
+				const auto position = find(old, item.value(QStringLiteral("id")).toString());
+				const auto kept = item.value(QStringLiteral("status")).toString() == QStringLiteral("deferred") && position >= 0 &&
+								  old.at(position).toObject().value(QStringLiteral("status")).toString() == QStringLiteral("ok");
+				result.append(kept ? old.at(position) : value);
+			}
+		}
+		merged.insert(key, result);
+	}
+	merged.remove(QStringLiteral("partial"));
+	return merged;
+}
+
+
+
+void RemoteSettingsManager::remember(const QString& host, const QString& category, const QJsonObject& answer)
+{
+	auto& entry = m_cache[host][category];
+	const auto partial = answer.value(QStringLiteral("partial")).toBool();
+	entry.data = mergeAnswer(entry.data, answer);
+	if (partial == false || entry.at.isValid() == false)
+	{
+		entry.at = QDateTime::currentDateTime();
+	}
+}
+
+
+
+QJsonObject RemoteSettingsManager::cached(const QString& host, const QString& category) const
+{
+	const auto entry = m_cache.value(host).value(category);
+	return entry.at.isValid() && entry.at.secsTo(QDateTime::currentDateTime()) < CacheMinutes * 60 ? entry.data : QJsonObject{};
+}
+
+
+
+QDateTime RemoteSettingsManager::cachedAt(const QString& host, const QString& category) const
+{
+	return m_cache.value(host).value(category).at;
+}
+
+
+
+// после изменений на ПК прежние значения уже неверны
+void RemoteSettingsManager::forgetHost(const QString& host)
+{
+	m_cache.remove(host);
 }
 
 
@@ -141,6 +283,7 @@ void RemoteSettingsManager::query(const ComputerControlInterface::Pointer& compu
 void RemoteSettingsManager::apply(const ComputerControlInterface::Pointer& computer, const QJsonArray& changes,
 								  const QString& scope, const QUuid& batch)
 {
+	forgetHost(computer->computer().hostName());
 	enqueue({QUuid::createUuid(), computer,
 			 {{QStringLiteral("op"), QStringLiteral("apply")},
 			  {QStringLiteral("scope"), scope},
@@ -153,6 +296,7 @@ void RemoteSettingsManager::setPassword(const ComputerControlInterface::Pointer&
 										const QString& password, bool forbid, const QUuid& batch)
 {
 	// сначала спрашивается ключ компьютера, пароль отправляется вторым запросом
+	forgetHost(computer->computer().hostName());
 	Request request{QUuid::createUuid(), computer,
 					{{QStringLiteral("op"), QStringLiteral("key")},
 					 {QStringLiteral("account"), account},
@@ -296,19 +440,15 @@ int RemoteSettingsManager::nextRequest() const
 		return request.body.value(QStringLiteral("op")).toString() != QStringLiteral("query");
 	};
 
-	// установка идёт по сети с одного ПК: больших файлов за раз не больше нескольких
-	const auto isInstall = [](const Request& request) {
-		return request.body.value(QStringLiteral("then")).toString() == QStringLiteral("install") ||
-			   request.body.value(QStringLiteral("op")).toString() == QStringLiteral("install");
-	};
+	// тяжёлое для сети (установка, winget, обновления Windows) идёт по несколько ПК за раз, остальные ждут
 	QList<ComputerControlInterface::Pointer> busy;
 	int applying = 0;
-	int installing = 0;
+	int heavy = activeHolds();
 	for (const auto& request : m_running)
 	{
 		busy.append(request.computer);
 		applying += isApply(request) ? 1 : 0;
-		installing += isInstall(request) ? 1 : 0;
+		heavy += isHeavy(request) ? 1 : 0;
 	}
 
 	for (int i = 0; i < m_waiting.size(); ++i)
@@ -317,7 +457,7 @@ int RemoteSettingsManager::nextRequest() const
 		if (isApply(request))
 		{
 			if (applying < Parallel && busy.contains(request.computer) == false &&
-				(isInstall(request) == false || installing < ParallelInstalls))
+				(isHeavy(request) == false || heavy < ParallelHeavy))
 			{
 				return i;
 			}
@@ -461,10 +601,16 @@ void RemoteSettingsManager::complete(const Request& request, const QString& erro
 {
 	if (request.body.value(QStringLiteral("op")).toString() == QStringLiteral("query"))
 	{
-		Q_EMIT queried(request.computer->computer().hostName(),
-					   request.body.value(QStringLiteral("category")).toString(), error, answer);
+		const auto host = request.computer->computer().hostName();
+		const auto category = request.body.value(QStringLiteral("category")).toString();
+		if (error.isEmpty())
+		{
+			remember(host, category, answer);
+		}
+		Q_EMIT queried(host, category, error, answer);
 		return;
 	}
+	forgetHost(request.computer ? request.computer->computer().hostName() : QString{});
 
 	const auto op = request.body.value(QStringLiteral("op")).toString();
 	if (op == QStringLiteral("install") || request.body.value(QStringLiteral("then")).toString() == QStringLiteral("install"))
@@ -500,6 +646,16 @@ void RemoteSettingsManager::complete(const Request& request, const QString& erro
 	{
 		// ответ идёт в том же порядке, что и запрос
 		auto result = i < results.size() ? results.at(i).toObject() : QJsonObject{};
+		if (error.isEmpty() && result.value(QStringLiteral("ok")).toBool() &&
+			changes.at(i).toObject().value(QStringLiteral("id")).toString() == QStringLiteral("upd.start"))
+		{
+			// ПК скачивает обновления дальше сам: следующие ПК стартуют не сразу
+			m_holds.append(QDateTime::currentDateTime().addSecs(HeavyPauseMinutes * 60));
+			QTimer::singleShot(HeavyPauseMinutes * 60 * 1000 + 500, this, [this]() {
+				sendNext();
+				Q_EMIT progressChanged();
+			});
+		}
 		if (error.isEmpty() == false)
 		{
 			result = {{QStringLiteral("message"), error}};

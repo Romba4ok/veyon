@@ -47,6 +47,8 @@ Q_SIGNALS:
 	void progressChanged(int progress);
 	void started();
 	void finished();
+	// большая раздача идёт по очереди: по GroupSize компьютеров за раз
+	void groupChanged(int group, int groups, int size);
 
 private:
 	enum FileState {
@@ -65,6 +67,11 @@ private:
 
 	bool allQueuesEmpty();
 
+	// Файлы от 100 МБ на пять и больше компьютеров уходят группами: иначе канал кабинета забивается целиком.
+	// На ученических ПК протокол прежний, группа для них — обычная раздача
+	static constexpr int GroupSize = 4;
+	static constexpr qint64 QueueFromBytes = 100LL * 1024 * 1024;
+
 	static constexpr int ProcessInterval = 25;
 	static constexpr int ChunkSize = 256 * 1024;
 
@@ -75,6 +82,10 @@ private:
 	QStringList m_files;
 	Flags m_flags;
 	ComputerControlInterfaceList m_interfaces;
+	ComputerControlInterfaceList m_all;
+	int m_nextGroup = 0;
+	int m_groupIndex = 0;
+	int m_groupCount = 1;
 
 	FileReadThread* m_fileReadThread;
 

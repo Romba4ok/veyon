@@ -65,10 +65,27 @@ function Close-Hives {
 	$script:loaded = @()
 }
 
+# реестр читается через .NET: поставщик PowerShell на ключах HKLM:\SOFTWARE\Classes тратит больше секунды на одно значение.
+# Открытый ключ закрывать, иначе подключённый куст пользователя не отключится
+function Open-RegKey([string]$path) {
+	$hive, $sub = ($path -replace '^Registry::', '' -replace '^HKLM:', 'HKEY_LOCAL_MACHINE' -replace '^HKCU:', 'HKEY_CURRENT_USER') -split '\\', 2
+	$root = switch ($hive) {
+		'HKEY_LOCAL_MACHINE' { [Microsoft.Win32.Registry]::LocalMachine }
+		'HKEY_USERS' { [Microsoft.Win32.Registry]::Users }
+		'HKEY_CURRENT_USER' { [Microsoft.Win32.Registry]::CurrentUser }
+	}
+	if ($null -eq $root) { return $null }
+	try { $root.OpenSubKey($sub) } catch { $null }
+}
+
 function Get-Reg([string]$path, [string]$name, $default = $null) {
-	$item = Get-ItemProperty -LiteralPath $path -Name $name -ErrorAction SilentlyContinue
-	if ($null -eq $item) { return $default }
-	$item.$name
+	$key = Open-RegKey $path
+	if ($null -eq $key) { return $default }
+	try {
+		$value = $key.GetValue($(if ($name -eq '(default)') { '' } else { $name }), $null)
+		if ($null -eq $value) { return $default }
+		$value
+	} finally { $key.Close() }
 }
 
 function Set-Reg([string]$path, [string]$name, $value, [string]$type = 'String') {
@@ -481,14 +498,19 @@ function Get-RegisteredApps {
 	if ($null -eq $script:registered) {
 		$sid = (Get-ActiveUser).Sid
 		$script:registered = @(foreach ($source in @(@('HKLM:', 'Machine'), @("Registry::HKEY_USERS\$sid", 'User'))) {
-			$key = Get-Item -LiteralPath "$($source[0])\SOFTWARE\RegisteredApplications" -ErrorAction SilentlyContinue
+			$key = Open-RegKey "$($source[0])\SOFTWARE\RegisteredApplications"
 			if (-not $key) { continue }
-			foreach ($registered in $key.GetValueNames()) {
-				$path = "$($source[0])\$($key.GetValue($registered))"
+			$list = @($key.GetValueNames() | ForEach-Object { , @($_, "$($key.GetValue($_))") })
+			$key.Close()
+			foreach ($pair in $list) {
+				$registered = $pair[0]
+				$path = "$($source[0])\$($pair[1])"
 				$entry = @{ registered = $registered; scope = $source[1]; path = $path; name = $null; types = @{} }
 				foreach ($section in 'FileAssociations', 'URLAssociations') {
-					$values = Get-Item -LiteralPath "$path\$section" -ErrorAction SilentlyContinue
-					if ($values) { foreach ($type in $values.GetValueNames()) { $entry.types["$section $type"] = "$($values.GetValue($type))" } }
+					$values = Open-RegKey "$path\$section"
+					if ($values) {
+						try { foreach ($type in $values.GetValueNames()) { $entry.types["$section $type"] = "$($values.GetValue($type))" } } finally { $values.Close() }
+					}
 				}
 				$entry
 			}
@@ -517,9 +539,11 @@ function Find-Handlers([string]$type) {
 	if ($type.StartsWith('.')) {
 		foreach ($path in "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$type\OpenWithProgids",
 			"Registry::HKEY_USERS\$($sid)_Classes\$type\OpenWithProgids", "HKLM:\SOFTWARE\Classes\$type\OpenWithProgids") {
-			$key = Get-Item -LiteralPath $path -ErrorAction SilentlyContinue
+			$key = Open-RegKey $path
 			if (-not $key) { continue }
-			foreach ($progId in $key.GetValueNames()) {
+			$progIds = @($key.GetValueNames())
+			$key.Close()
+			foreach ($progId in $progIds) {
 				$name = if ($progId) { Get-ProgIdName $progId }
 				# та же программа под именем файла («Word» и «Microsoft Word») вторым пунктом не нужна
 				if ($name -and -not @($found.Keys | Where-Object { $_.Contains($name) -or $name.Contains($_) }).Count) {
@@ -1081,7 +1105,7 @@ Add-Setting updates 'Действия' 'upd.restart' 'Перезагрузить
 Add-Table updates 'hotfixes' 'Установленные обновления' @('Номер', 'Тип', 'Установлено') {
 	Get-HotFix | Sort-Object InstalledOn -Descending | ForEach-Object { @{ key = $_.HotFixID; cells = @($_.HotFixID, "$($_.Description)", "$(if ($_.InstalledOn) { '{0:dd.MM.yyyy}' -f $_.InstalledOn })") } }
 }
-Add-Table updates 'pending' 'Доступные обновления (поиск занимает до минуты)' @('Обновление', 'Размер') {
+Add-Table updates 'pending' 'Доступные обновления' @('Обновление', 'Размер') {
 	Test-UpdateService
 	$search = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher().Search('IsInstalled=0 and IsHidden=0')
 	foreach ($u in $search.Updates) { @{ key = $u.Identity.UpdateID; cells = @($u.Title, ('{0:N0} МБ' -f ($u.MaxDownloadSize / 1MB))) } }
@@ -1658,11 +1682,15 @@ function Get-Catalog {
 	@{ settings = @($settings); tables = @($tables) }
 }
 
-function Invoke-Query($category) {
+# долгое (поиск обновлений, подсчёт файлов, проверка связи) читается только по кнопке: запрос с only
+$Heavy = @('pending', 'rules', 'disk.tempSize', 'disk.cacheSize', 'net.diag')
+
+function Invoke-Query($category, $only) {
 	$settings = foreach ($s in $Settings.Values) {
-		if ($s.category -ne $category) { continue }
+		if ($s.category -ne $category -or ($only -and @($only) -notcontains $s.id)) { continue }
 		$item = @{ id = $s.id; group = $s.group; title = $s.title; type = $s.type; status = 'ok' }
 		foreach ($key in 'min', 'max', 'unit', 'input', 'danger', 'reboot', 'user') { if ($null -ne $s[$key]) { $item[$key] = $s[$key] } }
+		if (-not $only -and $Heavy -contains $s.id) { $item.status = 'deferred'; $item; continue }
 		try {
 			$item.value = Read-Setting $s
 			if ($s.options) { $item.options = @(& $s.options $s) }
@@ -1673,12 +1701,13 @@ function Invoke-Query($category) {
 		$item
 	}
 	$tables = foreach ($t in $Tables.Values) {
-		if ($t.category -ne $category) { continue }
+		if ($t.category -ne $category -or ($only -and @($only) -notcontains $t.id)) { continue }
 		$item = @{ id = $t.id; title = $t.title; columns = $t.columns; actions = @($t.actions.Keys | Sort-Object); status = 'ok' }
+		if (-not $only -and $Heavy -contains $t.id) { $item.status = 'deferred'; $item.rows = @(); $item; continue }
 		try { $item.rows = @(& $t.rows) } catch { $item.status = Get-Status $_; $item.message = "$($_.Exception.Message)"; $item.rows = @() }
 		$item
 	}
-	@{ settings = @($settings); tables = @($tables) }
+	@{ settings = @($settings); tables = @($tables); partial = [bool]$only }
 }
 
 function Invoke-Apply($changes) {
@@ -1749,7 +1778,7 @@ try {
 	} elseif ($Request.op -eq 'catalog') {
 		$answer = Get-Catalog
 	} else {
-		$answer = Invoke-Query "$($Request.category)"
+		$answer = Invoke-Query "$($Request.category)" $Request.only
 	}
 } finally {
 	Close-Hives

@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <QDateTime>
 #include <QDialog>
 #include <QHash>
 #include <QJsonArray>
@@ -49,6 +50,7 @@ private:
 		bool pending = true;
 		QString error;
 		QJsonObject data;
+		QDateTime at;	// когда прочитано: прежние данные видны, пока идёт новое чтение
 	};
 	// что ответил один компьютер об одной настройке
 	struct Item {
@@ -76,6 +78,9 @@ private:
 	QString category() const;
 	void showCategory(const QString& id);
 	void load(const QString& id, bool force);
+	// долгое читается только по кнопке: запрос по перечисленным настройкам и таблицам
+	void loadDeep(const QString& id, const QStringList& ids);
+	bool loading(const QString& id) const;
 	// все разделы сразу, чтобы данные были готовы к моменту, когда их откроют
 	void loadAll(bool force);
 	// хоть один компьютер уже прислал этот раздел
