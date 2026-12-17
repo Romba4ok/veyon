@@ -1,0 +1,11 @@
+# сборки и бинарники (ffmpeg.exe ~100 МБ скачивается отдельно, см. README)
+release/
+pc/ffmpeg.exe
+pc/build*/
+pc/dist*/
+pc/*.spec
+pc/*.log
+pc/__pycache__/
+app/build/
+*.apk
+*.exe

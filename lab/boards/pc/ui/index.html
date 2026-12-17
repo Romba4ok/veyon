@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CaspianScreen</title>
+  <meta name="theme-color" content="#F7F8FA">
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div class="app" id="app">
+    <aside class="sidebar" aria-label="Разделы">
+      <div class="brand">
+        <img class="brand-mark" src="logo.png" alt="">
+        <span class="brand-name">CaspianScreen</span>
+      </div>
+      <nav class="nav">
+        <a class="nav-item" href="#/stream" data-view="stream"><span class="i" style="--i:url(icons/monitor-smartphone.svg)"></span>Трансляция</a>
+        <a class="nav-item" href="#/cast" data-view="cast"><span class="i" style="--i:url(icons/cast.svg)"></span>Транслировать</a>
+        <a class="nav-item" href="#/files" data-view="files"><span class="i" style="--i:url(icons/send.svg)"></span>Файлы</a>
+        <a class="nav-item" href="#/devices" data-view="devices"><span class="i" style="--i:url(icons/tablet-smartphone.svg)"></span>Устройства</a>
+        <a class="nav-item" href="#/host" data-view="host"><span class="i" style="--i:url(icons/link.svg)"></span>Привязанные устройства</a>
+        <a class="nav-item" href="#/journal" data-view="journal"><span class="i" style="--i:url(icons/list.svg)"></span>Журнал</a>
+        <a class="nav-item" href="#/schedule" data-view="schedule"><span class="i" style="--i:url(icons/clock.svg)"></span>Расписание</a>
+        <a class="nav-item" href="#/stats" data-view="stats"><span class="i" style="--i:url(icons/chart-column.svg)"></span>Статистика</a>
+        <a class="nav-item" href="#/settings" data-view="settings"><span class="i" style="--i:url(icons/settings.svg)"></span>Настройки</a>
+        <a class="nav-item" href="#/about" data-view="about"><span class="i" style="--i:url(icons/info.svg)"></span>О программе</a>
+      </nav>
+      <div class="system" id="system">
+        <span class="system-dot"></span>
+        <div>
+          <div class="system-title" id="system-title">Запуск…</div>
+          <div class="system-version" id="system-version"></div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="ctl-bar" id="ctl-bar" role="alert" hidden>
+        <span class="i" style="--i:url(icons/keyboard.svg)" aria-hidden="true"></span>
+        <span class="ctl-text"><b id="ctl-name"></b> управляет этим компьютером</span>
+        <button class="btn btn-danger-solid" data-act="ctl-stop">Прекратить</button>
+      </div>
+      <header class="topbar" id="topbar">
+        <label class="search">
+          <span class="i" style="--i:url(icons/search.svg)"></span>
+          <input id="search" type="search" placeholder="Поиск устройств…" autocomplete="off" aria-label="Поиск устройств по названию или IP-адресу">
+        </label>
+      </header>
+      <section class="view" id="view" tabindex="-1"></section>
+    </main>
+  </div>
+
+  <div class="modal-root" id="modal-root"></div>
+  <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+  <script src="fleet.js"></script>
+  <script src="hostui.js"></script>
+  <script src="castui.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
