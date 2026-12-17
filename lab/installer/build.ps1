@@ -15,7 +15,7 @@ $gcc = Join-Path $Toolchain 'qt\Tools\mingw1310_64\bin'
 $env:PATH = "$gcc;$env:PATH"
 
 # свежие сборки -> dist
-$masterPlugins = 'remoteaccess', 'desktopservices', 'textmessage', 'filetransfer', 'powercontrol', 'usersessioncontrol', 'screenlock'
+$masterPlugins = 'remoteaccess', 'desktopservices', 'textmessage', 'filetransfer', 'powercontrol', 'usersessioncontrol', 'screenlock', 'demo'
 New-Item -ItemType Directory -Force $dist | Out-Null
 foreach ($name in 'lab', 'remotesettings', 'filebrowser') { Copy-Item "$Toolchain\build\$name.dll" $dist -Force }
 foreach ($name in $masterPlugins) { Copy-Item "$Toolchain\build-master\$name.dll" $dist -Force }

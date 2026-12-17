@@ -34,7 +34,9 @@
 #include "ExamGuard.h"
 #include "FeatureWorkerManager.h"
 #include "HostAddress.h"
+#include "BuiltinFeatures.h"
 #include "LabPlugin.h"
+#include "SystemTrayIcon.h"
 #include "LessonBlock.h"
 #include "ProgramPicker.h"
 #include "ManagementAccess.h"
@@ -117,6 +119,25 @@ LabPlugin::LabPlugin(QObject* parent) :
 		QTimer::singleShot(0, this, []() { ConfiguratorTheme::apply(); });
 	}
 	// после перезагрузки посреди экзамена политика не должна остаться; преподаватель повторит команду сам
+	// значок службы в трее живёт не в сервере, а в рабочем процессе сеанса (veyon-worker): подменяем его на значок колледжа
+	// и дописываем «CCU» в подсказку; сервер время от времени ставит подсказку заново — поэтому проверка повторяется
+	if (VeyonCore::component() == VeyonCore::Component::Worker)
+	{
+		auto tray = new QTimer(this);
+		connect(tray, &QTimer::timeout, this, []() {
+			static const QIcon logo(QStringLiteral(":/brand/logo.png"));
+			const auto icons = VeyonCore::builtinFeatures().systemTrayIcon().findChildren<QSystemTrayIcon*>();
+			for (auto icon : icons)
+			{
+				if (icon->toolTip().isEmpty() == false && icon->toolTip().contains(QStringLiteral("CCU")) == false)
+				{
+					icon->setIcon(logo);
+					icon->setToolTip(QString(icon->toolTip()).replace(QStringLiteral("Veyon"), QStringLiteral("Veyon CCU")));
+				}
+			}
+		});
+		tray->start(3000);
+	}
 	if (VeyonCore::component() == VeyonCore::Component::Server)
 	{
 		ExamGuard::clearPolicy();
@@ -127,28 +148,6 @@ LabPlugin::LabPlugin(QObject* parent) :
 		auto expiry = new QTimer(this);
 		connect(expiry, &QTimer::timeout, this, []() { ManagementAccess::expire(); });
 		expiry->start(60 * 60 * 1000);
-		// значок службы в трее — от официального Veyon: подменяем на значок колледжа и дописываем «CCU» в подсказку.
-		// Если сервер держит значок без родителя и найти его не удалось, остаётся как есть (запись в журнал сервера).
-		auto tray = new QTimer(this);
-		connect(tray, &QTimer::timeout, this, [tray, reported = false]() mutable {
-			const auto icons = QCoreApplication::instance()->findChildren<QSystemTrayIcon*>();
-			if (icons.isEmpty() && reported == false)
-			{
-				reported = true;
-				vInfo() << "lab: tray icon of the server not found, left as is";
-			}
-			static const QIcon logo(QStringLiteral(":/brand/logo.png"));
-			for (auto icon : icons)
-			{
-				if (icon->toolTip().contains(QStringLiteral("CCU")) == false)
-				{
-					icon->setIcon(logo);
-					icon->setToolTip(QString(icon->toolTip()).replace(QStringLiteral("Veyon"), QStringLiteral("Veyon CCU")));
-				}
-			}
-			Q_UNUSED(tray)
-		});
-		tray->start(5000);
 	}
 }
 

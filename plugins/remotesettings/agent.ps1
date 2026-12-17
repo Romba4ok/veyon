@@ -1576,7 +1576,9 @@ function Install-FromShare($request) {
 		}
 		if ($item.Extension -eq '.msi') { $exe = Join-Path $env:SystemRoot 'System32\msiexec.exe'; $list = @('/i', "`"$path`"") + $arguments }
 		else { $exe = $path; $list = $arguments }
-		$p = Start-Process -FilePath $exe -ArgumentList $list -WorkingDirectory $remote -WindowStyle Hidden -PassThru
+		# рабочая папка — сама папка установщика (рядом конфигурация Office); если Windows не принимает сетевой путь, запуск из системной папки
+		try { $p = Start-Process -FilePath $exe -ArgumentList $list -WorkingDirectory $remote -WindowStyle Hidden -PassThru }
+		catch { $p = Start-Process -FilePath $exe -ArgumentList $list -WorkingDirectory $env:SystemRoot -WindowStyle Hidden -PassThru }
 		if (-not $p.WaitForExit(55 * 60 * 1000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; throw 'установка не завершилась за 55 минут' }
 		# 3010 и 1641 — «установлено, нужна перезагрузка»; сама перезагрузка не запускается
 		if ($p.ExitCode -notin 0, 3010, 1641) { throw ('установщик завершился с кодом {0}' -f $p.ExitCode) }

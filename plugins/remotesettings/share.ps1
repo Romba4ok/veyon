@@ -9,6 +9,10 @@ $stopFile = Join-Path $P.stateDir 'stop'
 function Close-Everything {
 	if (-not (Test-Path $stateFile)) { return }
 	$state = Get-Content -Raw -LiteralPath $stateFile | ConvertFrom-Json
+	# файл состояния лежит в профиле обычного пользователя: перед удалением проверяются имена, которые создаёт только этот помощник
+	if ($state.user -and $state.user -notmatch '^veyonshare[0-9a-f]{4}$') { $state.user = $null }
+	if ($state.share -and $state.share -cne 'VeyonCCUInstall$') { $state.share = $null }
+	if ($state.rule -and $state.rule -cne 'Veyon CCU: установка по сети (временно)') { $state.rule = $null }
 	if ($state.share) { Remove-SmbShare -Name $state.share -Force -ErrorAction SilentlyContinue }
 	if ($state.rule) { Remove-NetFirewallRule -DisplayName $state.rule -ErrorAction SilentlyContinue }
 	if ($state.acl -and $state.folder -and $state.user) { & icacls.exe $state.folder /remove:g $state.user 2>&1 | Out-Null }

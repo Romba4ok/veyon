@@ -259,7 +259,7 @@ function Set-PowerNever($w) {
 	if ($edits.Count -lt 2) { return 'поля не найдены' }
 	Invoke-Click $edits[0].X $edits[0].Y; Send-Ctrl 0x41; Send-Text '0'; Send-Keys '{TAB}'; Start-Sleep 1
 	Send-Ctrl 0x41; Send-Text '0'; Send-Keys '{TAB}'; Start-Sleep 1
-	$ch = (Get-Elements $w | Where-Object { $_.Type -eq 'Text' -and $_.Name -match '^Изменений' } | Select-Object -First 1).Name
+	$ch = (Get-Elements $w | Where-Object { $_.Type -eq 'Text' -and $_.Name -match '^Изменения' } | Select-Object -First 1).Name
 	if (-not $ch) { return 'уже везде «никогда»: менять нечего' }
 	# галочка «Запомнить для новых ПК» не нужна
 	$box = Get-Elements $w | Where-Object { $_.Type -eq 'CheckBox' -and $_.Name -match 'Запомнить' } | Select-Object -First 1

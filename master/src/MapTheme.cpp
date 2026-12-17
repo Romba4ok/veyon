@@ -424,6 +424,85 @@ void MapTheme::paintIcon(QPainter& p, Icon type, const QRectF& rect, const QColo
 		line(12, 5, 12, 19);
 		line(5, 12, 19, 12);
 		break;
+	case Icon::Clock:
+		p.drawEllipse(QRectF(3, 3, 18, 18));
+		p.drawPolyline(QPolygonF{{12, 7}, {12, 12}, {15.5, 14}});
+		break;
+	case Icon::Usb:
+		line(12, 3, 12, 18);
+		p.drawEllipse(QPointF(12, 19.5), 1.8, 1.8);
+		p.drawPolyline(QPolygonF{{12, 12}, {7, 9}, {7, 7}});
+		p.drawRect(QRectF(5.5, 5, 3, 2));
+		p.drawPolyline(QPolygonF{{12, 9}, {17, 7}, {17, 6}});
+		p.drawEllipse(QPointF(17, 5), 1.2, 1.2);
+		break;
+	case Icon::Mic:
+		p.drawRoundedRect(QRectF(9, 3, 6, 11), 3, 3);
+		p.drawArc(QRectF(5.5, 8, 13, 10), 180 * 16, 180 * 16);
+		line(12, 18, 12, 21);
+		line(8.5, 21, 15.5, 21);
+		break;
+	case Icon::Printer:
+		p.drawPolyline(QPolygonF{{7, 8}, {7, 3.5}, {17, 3.5}, {17, 8}});
+		p.drawRoundedRect(QRectF(3, 8, 18, 8.5), 2, 2);
+		p.drawRect(QRectF(7, 13, 10, 7.5));
+		break;
+	case Icon::Bluetooth:
+		p.drawPolyline(QPolygonF{{7, 8}, {17, 16}, {12, 20.5}, {12, 3.5}, {17, 8}, {7, 16}});
+		break;
+	case Icon::Disc:
+		p.drawEllipse(QRectF(3, 3, 18, 18));
+		p.drawEllipse(QPointF(12, 12), 3, 3);
+		break;
+	case Icon::Users:
+		p.drawEllipse(QPointF(9, 8), 3.4, 3.4);
+		p.drawArc(QRectF(2.5, 13, 13, 12), 0, 180 * 16);
+		p.drawEllipse(QPointF(17, 9), 2.6, 2.6);
+		p.drawArc(QRectF(14.5, 14, 8, 8), 0, 130 * 16);
+		break;
+	case Icon::CheckCircle:
+		p.drawEllipse(QRectF(3, 3, 18, 18));
+		p.drawPolyline(QPolygonF{{8, 12.3}, {11, 15.3}, {16.2, 9.2}});
+		break;
+	case Icon::Card:
+		p.drawRoundedRect(QRectF(3, 5, 18, 14), 2, 2);
+		line(3, 10, 21, 10);
+		line(6.5, 15, 10, 15);
+		break;
+	case Icon::Doc:
+		p.drawPolyline(QPolygonF{{14, 3.5}, {6, 3.5}, {6, 20.5}, {18, 20.5}, {18, 8}, {14, 3.5}, {14, 8}, {18, 8}});
+		line(9, 13, 15, 13);
+		line(9, 16.5, 15, 16.5);
+		break;
+	case Icon::Wifi:
+		p.drawArc(QRectF(2.5, 7, 19, 19), 50 * 16, 80 * 16);
+		p.drawArc(QRectF(6, 11, 12, 12), 45 * 16, 90 * 16);
+		line(12, 19, 12, 19.1);
+		break;
+	case Icon::Trash:
+		line(4, 6.5, 20, 6.5);
+		p.drawPolyline(QPolygonF{{9, 6.5}, {9, 4}, {15, 4}, {15, 6.5}});
+		p.drawPolyline(QPolygonF{{6, 6.5}, {7, 20.5}, {17, 20.5}, {18, 6.5}});
+		line(10, 10.5, 10, 17);
+		line(14, 10.5, 14, 17);
+		break;
+	case Icon::Sliders:
+		line(4, 7, 20, 7);
+		line(4, 17, 20, 17);
+		p.drawEllipse(QPointF(9, 7), 2.4, 2.4);
+		p.drawEllipse(QPointF(15, 17), 2.4, 2.4);
+		break;
+	case Icon::Chip:
+		p.drawRoundedRect(QRectF(6, 6, 12, 12), 2, 2);
+		p.drawRect(QRectF(9.5, 9.5, 5, 5));
+		for (double v : {9.0, 15.0})
+		{
+			line(v, 3, v, 6);
+			line(v, 18, v, 21);
+			line(3, v, 6, v);
+			line(18, v, 21, v);
+		}
+		break;
 	}
 
 	p.restore();

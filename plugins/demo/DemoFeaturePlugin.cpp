@@ -14,6 +14,7 @@
 #include "DemoServer.h"
 #include "FeatureWorkerManager.h"
 #include "HostAddress.h"
+#include "OwnComputers.h"
 #include "Logger.h"
 #include "PlatformPluginInterface.h"
 #include "PlatformSessionFunctions.h"
@@ -232,7 +233,8 @@ bool DemoFeaturePlugin::startFeature(VeyonMasterInterface& master, const Feature
 		// computer itself: it is listed as a regular room computer but has to
 		// keep control over the running demonstration - it receives a dedicated
 		// window demo below instead
-		userDemoControlInterfaces.removeLocalHostInterfaces();
+		// без поиска имён в сети: штатный removeLocalHostInterfaces вешает Master на ПК с медленной сетью (lab: OwnComputers.h)
+		removeOwnComputers(userDemoControlInterfaces);
 
 		const QVariantMap demoClientArgs{
 			{argToString(Argument::DemoServerHost), HostAddress::parseHost(demoServerHost)},

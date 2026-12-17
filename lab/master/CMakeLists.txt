@@ -51,16 +51,24 @@ target_link_libraries(remoteaccess PRIVATE Qt6::Network Qt6::Widgets ${VEYON_DIR
 
 # плагины с окнами команд: те же исходники, что в их CMakeLists.txt, плюс общий вид окна
 set(DIALOG ${SOURCE}/master/src/CommandDialog.cpp ${SOURCE}/master/src/CommandDialog.h ${SOURCE}/master/src/MapTheme.cpp)
-foreach(PLUGIN desktopservices textmessage filetransfer powercontrol usersessioncontrol screenlock)
+foreach(PLUGIN desktopservices textmessage filetransfer powercontrol usersessioncontrol screenlock demo)
 	file(GLOB PLUGIN_SOURCES ${SOURCE}/plugins/${PLUGIN}/*.cpp ${SOURCE}/plugins/${PLUGIN}/*.h
 		${SOURCE}/plugins/${PLUGIN}/*.qrc)
 	add_library(${PLUGIN} MODULE ${PLUGIN_SOURCES} ${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp)
-	if(PLUGIN STREQUAL "screenlock")
-		# штатная блокировка экрана без поиска имён на главном потоке (master/src/OwnComputers.h)
+	if(PLUGIN STREQUAL "screenlock" OR PLUGIN STREQUAL "demo")
+		# штатные блокировка экрана и «Демонстрация» без поиска имён на главном потоке (master/src/OwnComputers.h)
 	elseif(PLUGIN MATCHES "^(powercontrol|usersessioncontrol)$")
 		target_sources(${PLUGIN} PRIVATE ${SOURCE}/master/src/MapTheme.cpp)
 	else()
 		target_sources(${PLUGIN} PRIVATE ${DIALOG})
+	endif()
+	# «Демонстрация» читает кадры по протоколу VNC
+	if(PLUGIN STREQUAL "demo")
+		# rfbproto.h нужен только для описаний типов: настройки сборки LibVNCServer достаточно минимальных
+		file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/rfbstub/rfb)
+		file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/rfbstub/rfb/rfbconfig.h
+			"#define LIBVNCSERVER_HAVE_WIN32THREADS 1\n#define LIBVNCSERVER_HAVE_LIBZ 1\n#define LIBVNCSERVER_VERSION \"0\"\n")
+		target_include_directories(demo PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/rfbstub ${SOURCE}/3rdparty/libvncserver/include ${SOURCE}/3rdparty/libvncserver/common)
 	endif()
 	# список программ компьютеров в окне «Запустить приложение»
 	if(PLUGIN STREQUAL "desktopservices")
@@ -73,6 +81,7 @@ foreach(PLUGIN desktopservices textmessage filetransfer powercontrol usersession
 endforeach()
 # окно входа пользователя хранит пароль в QCA::SecureArray
 target_link_libraries(usersessioncontrol PRIVATE ${VEYON_DIR}/libqca-qt6.dll)
+target_link_libraries(demo PRIVATE ${VEYON_DIR}/libqca-qt6.dll)
 # штатная сборка Veyon подключает эти заголовки общим precompiled header
 target_precompile_headers(filetransfer PRIVATE <QApplication> <QUuid>)
 

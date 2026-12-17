@@ -2878,7 +2878,7 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 			exam->click();
 			wait(600);
 			const auto status = dialog->findChild<QLabel*>(QStringLiteral("panelStatus"));
-			check(status && status->text().contains(QStringLiteral("Изменений: 9")), "режим «Экзамен» подставил 9 изменений");
+			check(status && status->text().contains(QStringLiteral("Изменения: 9")), "режим «Экзамен» подставил 9 изменений");
 			const auto panel = dialog->findChild<QAbstractButton*>(QStringLiteral("lim.panel"));
 			check(panel && panel->isChecked(), "в «Экзамене» закрыты «Параметры»");
 			dialog->grab().save(shots + QStringLiteral("/mode-exam.png"));
@@ -2907,11 +2907,14 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 						{QStringLiteral("category"), QStringLiteral("restrictions")}}}}}).toJson());
 		seed.close();
 		open("profiles");
-		const auto list = dialog->findChild<QListWidget*>(QStringLiteral("profileList"));
-		check(list && list->count() >= 1, "профиль виден в списке");
-		if (list && list->count())
+		const auto editButton = dialog->findChild<QPushButton*>(QStringLiteral("profileEdit"));
+		check(editButton && editButton->property("profile").toString() == QStringLiteral("Проба"), "профиль виден строкой с кнопкой «Изменить»");
+		check(dialog->findChild<QPushButton*>(QStringLiteral("profileApply")) &&
+				  dialog->findChild<QPushButton*>(QStringLiteral("profileApply"))->text() == QStringLiteral("Применить"),
+			  "у профиля есть кнопка «Применить»");
+		check(dialog->findChild<QWidget*>(QStringLiteral("profileCreate")) != nullptr, "есть кнопка «Создать профиль»");
+		if (editButton)
 		{
-			list->setCurrentRow(0);
 			QTimer::singleShot(700, dialog, [&]() {
 				const auto editor = qApp->activeModalWidget();
 				if (editor && editor->objectName() == QStringLiteral("profileEditor"))
@@ -2932,6 +2935,19 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 			check(QFile::exists(folder + QStringLiteral("/Проба.json")) == false, "старое название удалено");
 			dialog->grab().save(shots + QStringLiteral("/profiles2.png"));
 		}
+	}
+
+	// «Результаты и журнал»: операции строками (записи есть после проверки с недоступными ПК), подробности ниже
+	{
+		open("history");
+		wait(600);
+		check(dialog->findChild<QWidget*>(QStringLiteral("historyOperations")) != nullptr, "журнал: операции показаны строками");
+		check(dialog->findChild<QPushButton*>(QStringLiteral("historyOpen")) || dialog->findChild<QPushButton*>(QStringLiteral("historyRepeat")),
+			  "у операции есть кнопка «Открыть» или «Повторить»");
+		check(dialog->findChild<QTableWidget*>(QStringLiteral("historyTable")) != nullptr, "подробная таблица журнала осталась");
+		check(dialog->findChild<QPushButton*>(QStringLiteral("panelApply")) && dialog->findChild<QPushButton*>(QStringLiteral("panelApply"))->isHidden(),
+			  "в журнале нет кнопки «Применить»");
+		dialog->grab().save(shots + QStringLiteral("/history.png"));
 	}
 
 	// уборка после пары — отдельное окно с кнопки на панели команд; тестовые ПК не в сети

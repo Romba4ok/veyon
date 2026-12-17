@@ -82,7 +82,8 @@ enum class Icon {
 	Shield, External, Refresh, Info,
 	Eye, Fullscreen, Close, Keyboard, Question, Warning, Error,
 	Folder, Window, Power, Briefcase, Globe, Download, Filter, ChevronRight, Check,
-	MonitorCheck, MonitorUser, MonitorSlash, AutoSize, Align, Heart, Layers, Building, Key, Plus
+	MonitorCheck, MonitorUser, MonitorSlash, AutoSize, Align, Heart, Layers, Building, Key, Plus,
+	Clock, Usb, Mic, Printer, Bluetooth, Disc, Users, CheckCircle, Card, Doc, Wifi, Trash, Sliders, Chip
 };
 
 void paintIcon(QPainter& painter, Icon icon, const QRectF& rect, const QColor& color);
