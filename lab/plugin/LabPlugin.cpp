@@ -168,6 +168,10 @@ static void removeTeacherComputers(ComputerControlInterfaceList& computers)
 
 
 
+static bool openInstallPanel(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers, const QString& installer, bool update);
+
+
+
 bool LabPlugin::startFeature(VeyonMasterInterface& master, const Feature& feature,
 							 const ComputerControlInterfaceList& computerControlInterfaces)
 {
@@ -198,10 +202,52 @@ bool LabPlugin::startFeature(VeyonMasterInterface& master, const Feature& featur
 	}
 	else
 	{
-		install(master, computers, feature.uid() == m_updateFeature.uid());
+		// установка и обновление идут через временную общую папку в «Панели управления»: установщик на ПК не копируется.
+		// Прежний путь (копия по WinRM) остаётся только если панели нет
+		const auto update = feature.uid() == m_updateFeature.uid();
+		// LAB_UPDATE_WINRM=1: один раз поставить новый плагин на ПК, где его ещё нет (они не умеют брать установщик из папки)
+		if (qEnvironmentVariableIntValue("LAB_UPDATE_WINRM") == 1)
+		{
+			install(master, computers, update);
+			return true;
+		}
+		QString installer;
+		if (update)
+		{
+			installer = QFileDialog::getOpenFileName(master.mainWindow(), m_updateFeature.displayName(),
+													 QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),
+													 QStringLiteral("Установщик Veyon (veyon-*setup.exe)"));
+			if (installer.isEmpty())
+			{
+				return true;
+			}
+		}
+		if (openInstallPanel(master, computers, installer, update) == false)
+		{
+			install(master, computers, update);
+		}
 	}
 
 	return true;
+}
+
+
+
+// «Панель управления» на вкладке «Установить программу» (для обновления Veyon — с выбранным установщиком)
+static bool openInstallPanel(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers, const QString& installer, bool update)
+{
+	const auto features = VeyonCore::featureManager().features();
+	for (const auto& feature : features)
+	{
+		if (feature.name() == QStringLiteral("RemoteSettings"))
+		{
+			QCoreApplication::instance()->setProperty("labPanelStart", update ? QStringLiteral("update") : QStringLiteral("install"));
+			QCoreApplication::instance()->setProperty("labPanelInstaller", installer);
+			VeyonCore::featureManager().startFeature(master, feature, computers);
+			return true;
+		}
+	}
+	return false;
 }
 
 

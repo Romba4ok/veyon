@@ -64,7 +64,20 @@ try {
 	$deadline = (Get-Date).AddHours(6)
 	while (-not (Test-Path $stopFile) -and (Get-Date) -lt $deadline) {
 		if ($P.parentPid -and -not (Get-Process -Id $P.parentPid -ErrorAction SilentlyContinue)) { break }
-		Start-Sleep -Seconds 1
+		# Windows 10/11 принимает не больше 20 подключений, а закончившие ПК держат сеанс до закрытия папки: в кабинете из
+		# 24 ПК последние получали отказ. Когда сеансов много, закрываем простаивающие, у которых открыт только корень папки (идущие установки держат ещё и сам файл:
+		# не трогаем)
+		try {
+			$mine = @(Get-SmbSession -ErrorAction Stop | Where-Object { $_.ClientUserName -like "*\$user" })
+			if ($mine.Count -ge 14) {
+				foreach ($session in $mine) {
+					if ($session.SecondsIdle -ge 4 -and $session.NumOpens -le 1) {
+						Close-SmbSession -SessionId $session.SessionId -Force -ErrorAction SilentlyContinue
+					}
+				}
+			}
+		} catch {}
+		Start-Sleep -Seconds 2
 	}
 } catch {
 	@{ error = "$($_.Exception.Message)" } | ConvertTo-Json -Compress | Set-Content -LiteralPath $resultFile -Encoding UTF8

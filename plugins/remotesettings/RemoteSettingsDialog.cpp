@@ -39,6 +39,10 @@
 #include <QScrollBar>
 #include <QTableWidget>
 #include <QTimer>
+
+// способ запуска «Обновление Veyon» в списке способов установки из папки (см. shareModes())
+static constexpr int ShareInnoMode = 5;
+static constexpr int ShareUpdateMode = 6;
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -46,6 +50,7 @@
 
 #include "FeatureManager.h"
 #include "MapTheme.h"
+#include "UserRole.h"
 #include "PlatformCoreFunctions.h"
 #include "PlatformPluginInterface.h"
 #include "PlatformUserFunctions.h"
@@ -148,8 +153,9 @@ const QList<Tab>& allTabs()
 		{"system", "Буфер обмена", {"Буфер обмена"}, {}},
 		{"system", "Удалённый доступ", {"Удалённый рабочий стол"}, {}},
 		{"system", "Уведомления", {"Уведомления"}, {}},
+		{"programs", "Установить программу", {}, {}},
 		{"programs", "Установленные", {}, {"apps"}},
-		{"programs", "Установка и обновление", {"Установка и обновление"}, {}},
+		{"programs", "Из интернета", {"Установка и обновление"}, {}},
 		{"programs", "Автозагрузка", {}, {"startup"}},
 		{"programs", "Компоненты Windows", {}, {"features"}},
 	};
@@ -581,16 +587,8 @@ Icon rowIcon(const QString& id, Icon section)
 
 bool currentUserIsAdministrator()
 {
-	auto& users = VeyonCore::platform().userFunctions();
-	const auto groups = users.groupsOfUser(users.queryCurrentUserProperty(PlatformUserFunctions::UserProperty::LoginName), false);
-	for (const auto& group : groups)
-	{
-		if (users.userGroupSecurityIdentifier(group) == QStringLiteral("S-1-5-32-544"))
-		{
-			return true;
-		}
-	}
-	return VeyonCore::platform().coreFunctions().isRunningAsAdmin();
+	// у преподавателя те же права, что у администратора (UserRole.h)
+	return UserRole::hasAdministratorRights();
 }
 
 
@@ -870,6 +868,7 @@ RemoteSettingsDialog::RemoteSettingsDialog(RemoteSettingsManager& manager, Veyon
 	{
 		m_nav->setCurrentRow(0);
 	}
+	applyStartRequest();
 	// без явного выбора компьютеров панель сначала спрашивает, а не берёт все
 	if (m_targets.isEmpty())
 	{
@@ -883,6 +882,42 @@ QString RemoteSettingsDialog::category() const
 {
 	const auto item = m_nav->currentItem();
 	return item ? item->data(Qt::UserRole).toString() : QStringLiteral("home");
+}
+
+
+
+void RemoteSettingsDialog::applyStartRequest()
+{
+	// lab.dll передаёт заявку свойством приложения: он и панель работают в одном процессе
+	const auto start = QCoreApplication::instance()->property("labPanelStart").toString();
+	if (start == QStringLiteral("install") || start == QStringLiteral("update"))
+	{
+		const auto installer = QCoreApplication::instance()->property("labPanelInstaller").toString();
+		QCoreApplication::instance()->setProperty("labPanelStart", QVariant());
+		QCoreApplication::instance()->setProperty("labPanelInstaller", QVariant());
+		m_tabs.insert(QStringLiteral("programs"), 0);
+		if (installer.isEmpty() == false && QFileInfo(installer).isFile())
+		{
+			m_shareFolder = QFileInfo(installer).absolutePath();
+			m_shareFile = QFileInfo(installer).fileName();
+		}
+		if (start == QStringLiteral("update"))
+		{
+			m_shareUpdate = true;
+			m_shareMode = ShareUpdateMode;
+		}
+		else
+		{
+			m_shareUpdate = false;
+			if (m_shareMode == ShareUpdateMode)
+			{
+				m_shareMode = 1;
+			}
+		}
+		showCategory(QStringLiteral("programs"));
+		// панель уже стояла на этом разделе: перерисовать под новую заявку
+		scheduleRender();
+	}
 }
 
 
@@ -1317,7 +1352,7 @@ void RemoteSettingsDialog::render()
 			{
 				renderModes(page);
 			}
-			if (id == QStringLiteral("programs") && m_tabs.value(id) == 1 && m_search->text().trimmed().isEmpty())
+			if (id == QStringLiteral("programs") && m_tabs.value(id) == 0 && m_search->text().trimmed().isEmpty())
 			{
 				renderShareInstall(page);
 			}
@@ -4312,24 +4347,48 @@ struct ShareMode {
 static const QList<ShareMode>& shareModes()
 {
 	static const QList<ShareMode> modes{
-		{"MSI: тихо (/qn /norestart)", ".msi", {"/qn", "/norestart"}},
-		{"EXE: /S", ".exe", {"/S"}},
-		{"EXE: /quiet /norestart", ".exe", {"/quiet", "/norestart"}},
-		{"EXE: /silent /norestart", ".exe", {"/silent", "/norestart"}},
-		{"Office: /configure configuration.xml", ".exe", {"/configure", "configuration.xml"}},
-		{"Свои параметры", "", {}},
+		{"Установщик .msi — без окон", ".msi", {"/qn", "/norestart"}},
+		{"Программа .exe — без окон, вариант 1", ".exe", {"/S"}},
+		{"Программа .exe — без окон, вариант 2", ".exe", {"/quiet", "/norestart"}},
+		{"Программа .exe — без окон, вариант 3", ".exe", {"/silent", "/norestart"}},
+		{"Microsoft Office — по файлу настройки configuration.xml", ".exe", {"/configure", "configuration.xml"}},
+		{"Установщик Inno Setup — без окон", ".exe", {"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"}},
+		{"Обновление Veyon — без окон", ".exe", {"/S", "/UPDATEONLY"}},
+		{"Свои параметры запуска (для опытных)", "", {}},
 	};
 	return modes;
+}
+
+// номера способов, на которые опирается остальной код (ShareUpdateMode объявлен выше, у includes)
+static int shareCustomMode() { return shareModes().size() - 1; }
+
+
+
+// установщик, собранный Inno Setup: ключ /S он не понимает (окно открылось бы на ПК невидимым и ждало бы вечно), нужны свои
+static bool isInnoSetup(const QString& path)
+{
+	QFile file(path);
+	if (path.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive) == false || file.open(QIODevice::ReadOnly) == false)
+	{
+		return false;
+	}
+	const auto head = file.read(2 * 1024 * 1024);
+	return head.contains("JR.Inno.Setup") || head.contains("Inno Setup Setup Data");
 }
 
 
 
 void RemoteSettingsDialog::renderShareInstall(QVBoxLayout* page)
 {
-	auto layout = card(page, QStringLiteral("Установка из папки на этом ПК"));
+	auto layout = card(page, m_shareUpdate ? QStringLiteral("Обновить Veyon на выбранных ПК") : QStringLiteral("Установить программу на выбранные ПК"));
 	layout->addWidget(label(QStringLiteral("Установщик не копируется на ученические ПК: на время установки на этом ПК открывается папка "
 										   "только на чтение (под временной записью), ПК запускают установщик прямо из неё, а после "
 										   "окончания доступ закрывается. Нужен запрос UAC и включённый ПК преподавателя."), "muted"));
+	if (m_shareUpdate)
+	{
+		layout->addWidget(label(QStringLiteral("Обновление Veyon: ПК запустит установщик отдельной задачей и перезапустит службу Veyon, около минуты "
+											   "он не будет отвечать. Папка останется открытой ещё 3 минуты после отправки."), "muted"));
+	}
 
 	if (m_share->active() == false && ShareHost::hasLeftovers())
 	{
@@ -4376,13 +4435,19 @@ void RemoteSettingsDialog::renderShareInstall(QVBoxLayout* page)
 	}
 	auto mode = new MapTheme::ComboBox;
 	mode->setObjectName(QStringLiteral("shareMode"));
-	mode->setAccessibleName(QStringLiteral("Способ тихой установки"));
-	mode->setEnabled(busy == false);
-	for (const auto& item : shareModes())
+	mode->setAccessibleName(QStringLiteral("Как устанавливать"));
+	mode->setEnabled(busy == false && m_shareUpdate == false);
+	// при обновлении Veyon способ один, при обычной установке «Обновление Veyon» в списке не показывается;
+	// в данных пункта — его номер в shareModes()
+	for (int i = 0; i < shareModes().size(); ++i)
 	{
-		mode->addItem(QString::fromUtf8(item.title));
+		if (m_shareUpdate ? i == ShareUpdateMode : i != ShareUpdateMode)
+		{
+			mode->addItem(QString::fromUtf8(shareModes().at(i).title), i);
+		}
 	}
-	mode->setCurrentIndex(m_shareMode);
+	mode->setCurrentIndex(qMax(0, mode->findData(m_shareMode)));
+	m_shareMode = mode->currentData().toInt();
 	fileLine->addWidget(file, 1);
 	fileLine->addWidget(mode);
 	layout->addLayout(fileLine);
@@ -4391,9 +4456,14 @@ void RemoteSettingsDialog::renderShareInstall(QVBoxLayout* page)
 	args->setObjectName(QStringLiteral("shareArgs"));
 	args->setPlaceholderText(QStringLiteral("Параметры тихой установки (буквы, цифры, пробел и / - = . : , \\)"));
 	args->setAccessibleName(QStringLiteral("Свои параметры установки"));
-	args->setVisible(m_shareMode == shareModes().size() - 1);
+	args->setVisible(m_shareMode == shareCustomMode());
 	args->setEnabled(busy == false);
 	layout->addWidget(args);
+	if (m_shareUpdate == false)
+	{
+		layout->addWidget(label(QStringLiteral("Если программа не установилась без окон, выберите другой вариант «.exe»: у разных программ "
+											   "тихий запуск устроен по-разному."), "muted"));
+	}
 
 	connect(choose, &QPushButton::clicked, this, [this]() {
 		const auto path = QFileDialog::getExistingDirectory(this, QStringLiteral("Папка с установщиком"), m_shareFolder);
@@ -4406,19 +4476,30 @@ void RemoteSettingsDialog::renderShareInstall(QVBoxLayout* page)
 	});
 	connect(file, &QComboBox::currentTextChanged, this, [this, mode](const QString& name) {
 		m_shareFile = name;
-		// способ подбирается по расширению: MSI или EXE
+		// способ подбирается по файлу: MSI, Inno Setup или обычный EXE; выбранные вручную Office и «Свои параметры» не трогаются
 		const auto isMsi = name.endsWith(QStringLiteral(".msi"), Qt::CaseInsensitive);
-		if (shareModes().at(m_shareMode).extension != QByteArray() &&
-			QByteArray(shareModes().at(m_shareMode).extension) != (isMsi ? ".msi" : ".exe"))
+		const auto inno = isMsi == false && isInnoSetup(m_shareFolder + QLatin1Char('/') + name);
+		const auto wanted = isMsi ? 0 : inno ? ShareInnoMode : 1;
+		const auto current = m_shareMode;
+		const auto automatic = current == 0 || current == 1 || current == ShareInnoMode;
+		const auto wrongType = shareModes().at(current).extension != QByteArray() &&
+							   QByteArray(shareModes().at(current).extension) != (isMsi ? ".msi" : ".exe");
+		if (wrongType || (automatic && current != wanted))
 		{
-			mode->setCurrentIndex(isMsi ? 0 : 1);
+			mode->setCurrentIndex(qMax(0, mode->findData(wanted)));
 		}
 	});
-	connect(mode, &QComboBox::currentIndexChanged, this, [this, args](int index) {
-		m_shareMode = index;
-		args->setVisible(index == shareModes().size() - 1);
+	connect(mode, &QComboBox::currentIndexChanged, this, [this, args, mode](int index) {
+		m_shareMode = mode->itemData(index).toInt();
+		args->setVisible(m_shareMode == shareCustomMode());
 	});
 	connect(args, &QLineEdit::textChanged, this, [this](const QString& text) { m_shareArgs = text; });
+	// список заполнен до подключения сигнала: без этого единственный файл папки не запоминался
+	// (и способ тихой установки не подбирался по его расширению), пока его не переключат руками
+	if (file->count() > 0 && m_shareFile != file->currentText())
+	{
+		Q_EMIT file->currentTextChanged(file->currentText());
+	}
 
 	auto actions = new QHBoxLayout;
 	int online = 0;
@@ -4426,7 +4507,7 @@ void RemoteSettingsDialog::renderShareInstall(QVBoxLayout* page)
 	{
 		online += RemoteSettingsManager::isOnline(item) ? 1 : 0;
 	}
-	auto start = button(QStringLiteral("Установить на %1 ПК").arg(online), "primary");
+	auto start = button((m_shareUpdate ? QStringLiteral("Обновить на %1 ПК") : QStringLiteral("Установить на %1 ПК")).arg(online), "primary");
 	start->setObjectName(QStringLiteral("shareStart"));
 	start->setEnabled(m_isAdministrator && busy == false && online > 0 && m_shareFolder.isEmpty() == false && file->count() > 0);
 	connect(start, &QPushButton::clicked, this, &RemoteSettingsDialog::startShareInstall);
@@ -4475,8 +4556,27 @@ void RemoteSettingsDialog::shareProgress()
 		return;
 	}
 	const auto pending = m_manager.pendingInstalls();
+	// обновление Veyon на ПК запускается и сразу отвечает: когда ответили все, папку держим открытой ещё 3 минуты,
+	// пока установщики на ПК читают свой файл (отсчёт — от последнего ответа, а не от начала)
+	if (pending == 0 && m_shareUpdate && m_shareHoldUntil.isValid() == false && m_shareSent)
+	{
+		m_shareHoldUntil = QDateTime::currentDateTime().addSecs(3 * 60);
+	}
+	if (pending == 0 && m_shareHoldUntil.isValid() && QDateTime::currentDateTime() < m_shareHoldUntil)
+	{
+		// обновление Veyon уже запущено на ПК отдельной задачей, но установщик ещё читает файл из папки
+		const auto left = (QDateTime::currentDateTime().secsTo(m_shareHoldUntil) + 59) / 60;
+		m_shareStatus = QStringLiteral("Обновление запущено на ПК. Папка закроется через %1 мин. Не выключайте этот ПК.").arg(left);
+		QTimer::singleShot(15000, this, &RemoteSettingsDialog::shareProgress);
+		if (category() == QStringLiteral("programs"))
+		{
+			scheduleRender();
+		}
+		return;
+	}
 	if (pending == 0)
 	{
+		m_shareHoldUntil = QDateTime();
 		// все закончили или отменены: доступ закрывается сам
 		m_shareSent = false;
 		m_shareStatus = QStringLiteral("Установка закончилась, закрываю доступ…");
@@ -4513,7 +4613,7 @@ void RemoteSettingsDialog::startShareInstall()
 		return;
 	}
 	QStringList args = mode.args;
-	if (m_shareMode == shareModes().size() - 1)
+	if (m_shareMode == shareCustomMode())
 	{
 		static const QRegularExpression allowed(QStringLiteral("^[\\w .:/=,\\\\+@()-]{0,200}$"));
 		args = m_shareArgs.trimmed().isEmpty() ? QStringList{} : m_shareArgs.trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
@@ -4576,8 +4676,8 @@ void RemoteSettingsDialog::startShareInstall()
 		details += QStringLiteral("\n\nНет связи, будут пропущены (%1): %2").arg(offline.size()).arg(offlineNames.join(QStringLiteral(", ")));
 	}
 	details += online.size() > RemoteSettingsManager::ParallelHeavy
-				   ? QStringLiteral("\n\nУстановщик копируется по локальной сети. ПК пойдут по очереди: по %1 за раз.").arg(RemoteSettingsManager::ParallelHeavy)
-				   : QStringLiteral("\n\nУстановщик копируется по локальной сети на все выбранные ПК сразу.");
+				   ? QStringLiteral("\n\nУстановщик на диски ПК не копируется, он запускается с этого компьютера по локальной сети. ПК пойдут по очереди: по %1 за раз.").arg(RemoteSettingsManager::ParallelHeavy)
+				   : QStringLiteral("\n\nУстановщик на диски ПК не копируется, он запускается с этого компьютера по локальной сети на всех выбранных ПК сразу.");
 	details += QStringLiteral("\n\nНа этом ПК временно откроется папка «%1» только на чтение (порт 445 для сети кабинета) и временная учётная запись. "
 							  "После установки всё закроется автоматически. Понадобится подтверждение UAC. ПК перезагружаться сами не будут.")
 				   .arg(QDir::toNativeSeparators(m_shareFolder));
@@ -4600,14 +4700,16 @@ void RemoteSettingsDialog::startShareInstall()
 	*connection = connect(m_share, &ShareHost::ready, this, [this, connection, online, offline, args, hash](const ShareHost::Info& info) {
 		disconnect(*connection);
 		const auto batch = QUuid::createUuid();
+		// сначала имя ПК преподавателя (IP в сети кабинета меняются), адреса — запасные
 		QJsonArray servers;
-		for (const auto& address : info.addresses)
+		QStringList seen;
+		for (const auto& address : QStringList{info.computer} + info.addresses)
 		{
-			servers.append(address);
-		}
-		if (servers.isEmpty())
-		{
-			servers.append(info.computer);
+			if (address.isEmpty() == false && seen.contains(address, Qt::CaseInsensitive) == false)
+			{
+				seen.append(address);
+				servers.append(address);
+			}
 		}
 		QJsonArray list;
 		for (const auto& item : args)
@@ -4615,7 +4717,8 @@ void RemoteSettingsDialog::startShareInstall()
 			list.append(item);
 		}
 		const QJsonObject params{{QStringLiteral("servers"), servers}, {QStringLiteral("share"), info.share}, {QStringLiteral("user"), info.user},
-								 {QStringLiteral("file"), m_shareFile}, {QStringLiteral("args"), list}, {QStringLiteral("sha256"), hash}};
+								 {QStringLiteral("file"), m_shareFile}, {QStringLiteral("args"), list}, {QStringLiteral("sha256"), hash},
+								 {QStringLiteral("detach"), m_shareUpdate}};
 		for (const auto& item : online)
 		{
 			m_manager.installFromShare(item, params, info.password, batch);
@@ -4628,6 +4731,7 @@ void RemoteSettingsDialog::startShareInstall()
 									QStringLiteral("all"), batch);
 		}
 		m_shareSent = true;
+		m_shareHoldUntil = QDateTime();
 		m_shareStatus = QStringLiteral("Папка открыта, установка отправлена на ПК: %1.").arg(online.size());
 		scheduleRender();
 	});

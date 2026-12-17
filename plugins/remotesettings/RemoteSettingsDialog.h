@@ -41,6 +41,8 @@ public:
 						 const ComputerControlInterfaceList& computers);
 
 	void setTargets(const ComputerControlInterfaceList& computers);
+	// «Установить программу» / «Обновить Veyon» на панели команд: открыть вкладку установки из папки (заявку оставляет lab.dll)
+	void applyStartRequest();
 
 protected:
 	void closeEvent(QCloseEvent* event) override;
@@ -185,5 +187,8 @@ private:
 	QString m_shareArgs;
 	QString m_shareStatus;
 	bool m_shareSent = false;
+	// «Обновить Veyon»: установщик запускается отдельной задачей на ПК, папка держится открытой, пока он читает файл
+	bool m_shareUpdate = false;
+	QDateTime m_shareHoldUntil;
 	QTimer* m_render;
 };

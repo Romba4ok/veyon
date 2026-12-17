@@ -553,6 +553,12 @@ void RemoteSettingsManager::receive(const ComputerControlInterface::Pointer& com
 	{
 		error = QStringLiteral("непонятный ответ");
 	}
+	if (error.isEmpty() && request.body.value(QStringLiteral("op")).toString() == QStringLiteral("key") &&
+		request.body.value(QStringLiteral("then")).toString() == QStringLiteral("install") && request.body.value(QStringLiteral("detach")).toBool() &&
+		answer.value(QStringLiteral("caps")).toArray().contains(QStringLiteral("detach")) == false)
+	{
+		error = QStringLiteral("на ПК старая версия панели: обновление Veyon из папки он не умеет. Обновите его установщиком один раз");
+	}
 	if (error.isEmpty() && request.body.value(QStringLiteral("op")).toString() == QStringLiteral("key"))
 	{
 		const auto data = encryptFor(QByteArray::fromBase64(answer.value(QStringLiteral("key")).toString().toLatin1()),
@@ -620,6 +626,10 @@ void RemoteSettingsManager::complete(const Request& request, const QString& erro
 		if (error.isEmpty() && answer.value(QStringLiteral("reboot")).toBool())
 		{
 			message = QStringLiteral("установлено, нужна перезагрузка");
+		}
+		else if (error.isEmpty() && answer.value(QStringLiteral("started")).toBool())
+		{
+			message = QStringLiteral("обновление запущено на ПК; ПК ненадолго пропадёт из сети, итог не передаётся");
 		}
 		addHistory(request,
 				   {{QStringLiteral("id"), QStringLiteral("prog.fromShare")},

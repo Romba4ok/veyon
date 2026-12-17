@@ -36,9 +36,10 @@ function Enable-Firewall([string]$veyon) {
 			$null = New-NetFirewallRule -Name $name -DisplayName $name -Direction Inbound -Action Allow -Program "$veyon\$program.exe"
 		}
 	}
-	$off = @(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -ne 'True' })
+	# «Общедоступная сеть» остаётся выключенной намеренно (Disable-PublicFirewall), её не включаем
+	$off = @(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -ne 'True' -and $_.Name -ne 'Public' })
 	if (-not $off) { return }
-	Set-NetFirewallProfile -All -Enabled True
+	Set-NetFirewallProfile -Name $off.Name -Enabled True
 	Note "брандмауэр Windows включён: был выключен ($($off.Name -join ', '))"
 }
 
@@ -144,6 +145,15 @@ function Set-ShortcutIcons([string]$veyon) {
 	}
 }
 
+# Брандмауэр Windows для профиля «Общедоступная сеть» выключается: ПК колледжа часто получают этот профиль после
+# обновления или смены сети, и тогда Veyon (11100), показ экрана и установка из папки не доходят до ПК. Частная сеть и
+# домен не меняются; правила Veyon-lab-WinRM остаются, но на общедоступной сети их защита не действует.
+function Disable-PublicFirewall {
+	if ((Get-NetFirewallProfile -Name Public).Enabled -eq 'False') { Note 'Брандмауэр общедоступной сети уже выключен'; return }
+	Set-NetFirewallProfile -Name Public -Enabled False
+	Note 'Брандмауэр для общедоступной сети выключен'
+}
+
 # WinRM — для «Обновить Veyon», «Установить программу» и «Командной строки». Закрыт для всех: Veyon Master
 # открывает его для своего адреса по ключу (plugin\ManagementAccess.cpp), поэтому адреса здесь не нужны.
 function Enable-Management {
@@ -169,6 +179,44 @@ function Enable-Management {
 	}
 	Get-NetFirewallRule -Name 'WINRM-HTTP*' | Disable-NetFirewallRule
 	Note 'WinRM: включён, открывает только Veyon преподавателя'
+}
+
+# Android-доски: CaspianScreen.exe работает «службой» — без окна и значка в трее, стартует при входе любого пользователя.
+# Настоящей службой Windows она быть не может: захват экрана возможен только в сеансе вошедшего. Порты открыты только для
+# локальной сети. Окно трансляции открывает ярлык «Трансляция на доски» (второй запуск программы), значок второй раз не появляется.
+function Enable-BoardService([string]$veyon) {
+	$exe = "$veyon\CaspianScreen.exe"
+	if (-not (Test-Path -LiteralPath $exe)) { Note 'Android: CaspianScreen.exe в установщике нет, пропущено'; return }
+	# правила старых сборок и ручного allow-firewall.bat заменяются нашими
+	foreach ($old in 'ScreenCast TCP', 'ScreenCast UDP', 'CaspianScreen TCP', 'CaspianScreen UDP') { $null = netsh advfirewall firewall delete rule "name=$old" }
+	foreach ($rule in @(@('Veyon-lab-Android-TCP', 'TCP', '8765-8784'), @('Veyon-lab-Android-UDP', 'UDP', '41234'))) {
+		Remove-NetFirewallRule -Name $rule[0] -ErrorAction SilentlyContinue
+		$null = New-NetFirewallRule -Name $rule[0] -DisplayName $rule[0] -Direction Inbound -Action Allow -Protocol $rule[1] `
+			-LocalPort $rule[2] -RemoteAddress LocalSubnet -Profile Any
+	}
+	# автозапуск прежней программы из реестра дал бы второй значок
+	Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'CaspianScreen' -ErrorAction SilentlyContinue
+	$name = 'Veyon CCU Android'
+	$action = New-ScheduledTaskAction -Execute $exe -Argument '--service' -WorkingDirectory $veyon
+	# имя группы «Пользователи» зависит от языка Windows: берём по известному SID
+	$users = (New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-545').Translate([Security.Principal.NTAccount]).Value
+	$principal = New-ScheduledTaskPrincipal -GroupId $users -RunLevel Limited
+	$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
+		-RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+	$null = Register-ScheduledTask -TaskName $name -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn) `
+		-Principal $principal -Settings $settings -Description 'Veyon CCU: код сопряжения и показ экрана на Android-доски' -Force
+	$folder = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Veyon"
+	$null = New-Item -ItemType Directory -Force $folder
+	$link = (New-Object -ComObject WScript.Shell).CreateShortcut("$folder\Трансляция на доски.lnk")
+	$link.TargetPath = $exe
+	$link.WorkingDirectory = $veyon
+	$link.Description = 'Окно трансляции экрана на Android-доски'
+	$link.Save()
+	# копия из другой папки (старая сборка, ручной запуск) заняла бы порт, и служба молча не запустилась бы
+	Get-Process CaspianScreen -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+	Start-Sleep -Seconds 1
+	Start-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+	Note 'Android: служба «Veyon CCU Android» зарегистрирована и запущена, порты 8765-8784 и 41234 открыты для локальной сети'
 }
 
 try {
@@ -202,6 +250,10 @@ try {
 		Copy-Item -Path "$payload\student\*.dll" -Destination "$veyon\plugins\" -Force
 		if ($withMaster) {
 			Copy-Item -Path "$payload\master\plugins\*.dll" -Destination "$veyon\plugins\" -Force
+			# работающие CaspianScreen.exe и его ffmpeg держат файлы: копия поверх них не удалась бы (служба Android запускается заново ниже)
+			Get-Process CaspianScreen -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+			Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$veyon\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+			Start-Sleep -Seconds 1
 			Copy-Item -LiteralPath "$payload\master\veyon-master.exe" -Destination "$veyon\" -Force
 			if (Test-Path -LiteralPath "$payload\master\ffmpeg.exe") { Copy-Item -LiteralPath "$payload\master\ffmpeg.exe" -Destination "$veyon\" -Force }
 			if (Test-Path -LiteralPath "$payload\master\CaspianScreen.exe") { Copy-Item -LiteralPath "$payload\master\CaspianScreen.exe" -Destination "$veyon\" -Force }
@@ -215,7 +267,9 @@ try {
 	try { Protect-PrivateKey $withMaster } catch { Note "права на закрытый ключ: $($_.Exception.Message)" }
 	if ($withMaster) { try { Set-ShortcutIcons $veyon } catch { Note "значки ярлыков: $($_.Exception.Message)" } }
 	if ($withMaster) { try { Set-MasterElevation } catch { Note "ярлыки Master: $($_.Exception.Message)" } }
+	if ($withMaster) { try { Enable-BoardService $veyon } catch { Note "Android-служба: $($_.Exception.Message)" } }
 	try { Enable-WakeOnLan } catch { Note "Wake-on-LAN: $($_.Exception.Message)" }
+	try { Disable-PublicFirewall } catch { Note "брандмауэр общедоступной сети: $($_.Exception.Message)" }
 	$server = foreach ($i in 1..30) {
 		if (Get-Process veyon-server -ErrorAction SilentlyContinue) { $true; break }
 		Start-Sleep 1

@@ -98,6 +98,7 @@ bool RemoteSettingsPlugin::startFeature(VeyonMasterInterface& master, const Feat
 		{
 			m_dialog->setTargets(computerControlInterfaces);
 		}
+		m_dialog->applyStartRequest();
 	}
 	else
 	{

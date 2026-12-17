@@ -177,7 +177,7 @@ void BoardHost::connectNow()
 				self->fail(QStringLiteral("Не найдена программа CaspianScreen.exe. Положите её рядом с veyon-master.exe или выберите файл."));
 				return;
 			}
-			self->m_launched = QProcess::startDetached(exe, {QStringLiteral("--hidden")}, QFileInfo(exe).absolutePath());
+			self->m_launched = QProcess::startDetached(exe, {QStringLiteral("--service")}, QFileInfo(exe).absolutePath());
 			if (self->m_launched == false)
 			{
 				self->fail(QStringLiteral("Не удалось запустить %1.").arg(QDir::toNativeSeparators(exe)));

@@ -64,10 +64,16 @@ public:
 	Feature remoteFeature(bool control) const;
 	bool startRemoteAccess(QUuid computer, bool control);
 
-	// от этого зависит только показ редакторов, это не защита файла настроек
+	// от этого зависит только показ редакторов, это не защита файла настроек; у преподавателя те же права (UserRole.h)
 	virtual bool isAdministrator() const
 	{
 		return m_isAdministrator;
+	}
+
+	// кто вошёл на самом деле: для подписи в боковой панели
+	bool isWindowsAdministrator() const
+	{
+		return m_isWindowsAdministrator;
 	}
 
 	VeyonMaster& master() const
@@ -83,4 +89,5 @@ private:
 	QHash<QUuid, ComputerControlInterface::Pointer> m_kept;
 	bool m_thumbnails = false;
 	const bool m_isAdministrator;
+	const bool m_isWindowsAdministrator;
 };

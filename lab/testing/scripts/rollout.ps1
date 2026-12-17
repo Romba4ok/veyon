@@ -284,12 +284,17 @@ function Install-One([string]$Pc) {
 	$w = Get-Windows | Where-Object Title -match '^Отправить' | Select-Object -First 1; Set-Front $w
 	$dest = Get-Elements $w | Where-Object { $_.Type -eq 'Edit' } | Select-Object -First 1
 	Invoke-Click $dest.X $dest.Y; Send-Ctrl 0x41; Send-Text 'VeyonUpdate'; Start-Sleep 1
+	# старый установщик на ПК не должен остаться: без этой галочки «существует» принималось за успех и запускалась прежняя версия
+	Invoke-Element -Id 'transferOptions' -Window $w; Start-Sleep 1
+	$over = Get-Elements $w | Where-Object Id -eq 'overwrite' | Select-Object -First 1
+	if (-not $over) { Close-Window $w; return 'нет галочки «Заменять существующие файлы»' }
+	Invoke-Click $over.X $over.Y; Start-Sleep 1
 	if ((Target $w) -notmatch "^$Pc ") { Close-Window $w; return 'получатель не тот' }
 	$go = Get-Elements $w | Where-Object Id -eq 'runCommand' | Select-Object -First 1
 	Invoke-Click $go.X $go.Y
 	$ok = $false
 	$t = ''
-	foreach ($k in 1..40) { Start-Sleep 5; try { $t = (Get-Elements $w | Where-Object { $_.Type -eq 'Text' } | ForEach-Object { $_.Name }) -join ' | ' } catch { continue }; if ($t -match 'Отправка завершена') { $ok = $true; break }; if ($t -match 'существует') { $ok = $true; break }; if ($t -match 'ошибк|Не удалось') { break } }
+	foreach ($k in 1..150) { Start-Sleep 5; try { $t = (Get-Elements $w | Where-Object { $_.Type -eq 'Text' } | ForEach-Object { $_.Name }) -join ' | ' } catch { continue }; if ($t -match 'Отправка завершена') { $ok = $true; break }; if ($t -match 'существует') { $ok = $true; break }; if ($t -match 'ошибк|Не удалось') { break } }
 	try { Close-Window $w } catch {}; Start-Sleep 1
 	if (-not $ok) { return "файл не передан: $($t.Substring(0,[Math]::Min(150,$t.Length)))" }
 	Set-Front $main

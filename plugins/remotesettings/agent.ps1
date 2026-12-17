@@ -1600,6 +1600,24 @@ function Install-FromShare($request) {
 			$signature = Get-AuthenticodeSignature -LiteralPath $path
 			if ($signature.Status -ne 'Valid') { throw "у установщика нет действительной цифровой подписи ($($signature.Status)), а хеш для файла такого размера не проверяется" }
 		}
+		# «Обновить Veyon»: установщик сам останавливает службу Veyon, в которой выполняется эта операция, поэтому ждать его здесь
+		# нельзя. Он запускается отдельной задачей от SYSTEM, не зависящей от службы; подключение к папке остаётся до конца
+		# задачи (его убирает сама задача), ответ уходит сразу.
+		if ($request.detach -eq $true) {
+			if ($item.Extension -ne '.exe') { throw 'обновление запускается только из файла .exe' }
+			$quoted = ($arguments | ForEach-Object { "'$_'" }) -join ' '
+			$name = 'VeyonCCU-update-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+			$script = "& '$path' $quoted; Remove-SmbMapping -RemotePath '$remote' -Force -UpdateProfile -ErrorAction SilentlyContinue; " +
+				"Unregister-ScheduledTask -TaskName '$name' -Confirm:`$false -ErrorAction SilentlyContinue"
+			$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+			$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $encoded"
+			$principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+			$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 60) -AllowStartIfOnBatteries
+			Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+			Start-ScheduledTask -TaskName $name
+			$connected = $false
+			return @{ ok = $true; started = $true; reboot = $false }
+		}
 		if ($item.Extension -eq '.msi') { $exe = Join-Path $env:SystemRoot 'System32\msiexec.exe'; $list = @('/i', "`"$path`"") + $arguments }
 		else { $exe = $path; $list = $arguments }
 		# рабочая папка — сама папка установщика (рядом конфигурация Office); если Windows не принимает сетевой путь, запуск из системной папки
@@ -1769,7 +1787,8 @@ try {
 		$answer = Invoke-Apply $Request.changes
 		if ($script:desktopChanged) { try { Update-Desktop } catch { $answer.warning = "рабочий стол обновится после входа: $($_.Exception.Message)" } }
 	} elseif ($Request.op -eq 'key') {
-		$answer = @{ key = [Convert]::ToBase64String((Open-PasswordKey).ExportCspBlob($false)) }
+		# caps: что умеет этот ПК; Master не отправляет обновление Veyon («detach») тому, кто не умеет, иначе он повесил бы очередь
+		$answer = @{ key = [Convert]::ToBase64String((Open-PasswordKey).ExportCspBlob($false)); caps = @('detach') }
 	} elseif ($Request.op -eq 'password') {
 		Set-AccountPassword $Request
 		$answer = @{ ok = $true }

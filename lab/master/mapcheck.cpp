@@ -1191,10 +1191,30 @@ static void checkOtherWindows(VeyonMaster& master, MainWindow* window, const QSt
 	QFile file(installer);
 	check(file.open(QFile::WriteOnly), "файл установщика создан");
 	file.close();
-	capture("w-install", "окно установки программы", [page, &installer]() {
-		answerDialog(installer);
-		command(page, QStringLiteral("LabInstall"))->trigger();
-	});
+	// «Установить программу» открывает «Панель управления» на вкладке установки из папки, а не копирует установщик
+	command(page, QStringLiteral("LabInstall"))->trigger();
+	wait(2000);
+	if (const auto chooser = QApplication::activeModalWidget())
+	{
+		chooser->close();
+		wait(300);
+	}
+	QWidget* installPanel = nullptr;
+	for (auto widget : qApp->topLevelWidgets())
+	{
+		if (widget->objectName() == QStringLiteral("remoteSettings") && widget->isVisible())
+		{
+			installPanel = widget;
+		}
+	}
+	check(installPanel != nullptr, "«Установить программу» открывает панель управления");
+	if (installPanel)
+	{
+		check(installPanel->findChild<QPushButton*>(QStringLiteral("shareStart")) != nullptr,
+			  "панель открыта на вкладке установки из папки");
+		installPanel->close();
+		wait(300);
+	}
 
 	// экзамен целиком; без ffmpeg в PATH запись не начнётся и в «Видео» ничего не появится
 	const auto path = qgetenv("PATH");
@@ -2810,20 +2830,21 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 			wait(300);
 		}
 		open("programs");
-		check(tab(3) != nullptr && tab(4) == nullptr, "в «Программах» четыре вкладки");
-		tab(1)->click();
-		wait(500);
-		check(dialog->findChild<QWidget*>(QStringLiteral("prog.install.run")) != nullptr, "вкладка «Установка и обновление» с установкой");
-		// установка из временной папки: без папки начать нельзя, способов шесть, лишних кнопок нет
+		check(tab(4) != nullptr && tab(5) == nullptr, "в «Программах» пять вкладок");
+		// первая вкладка раздела — установка из временной папки: без папки начать нельзя, способов шесть, лишних кнопок нет
 		const auto shareStart = dialog->findChild<QPushButton*>(QStringLiteral("shareStart"));
 		check(shareStart != nullptr && shareStart->isEnabled() == false, "установка из папки: без папки «Установить» недоступно");
 		const auto shareMode = dialog->findChild<QComboBox*>(QStringLiteral("shareMode"));
-		check(shareMode && shareMode->count() == 6, "установка из папки: шесть способов тихой установки");
+		check(shareMode && shareMode->count() == 7, "установка из папки: семь способов, включая Inno Setup (без «Обновления Veyon»)");
 		check(dialog->findChild<QPushButton*>(QStringLiteral("shareStop")) && dialog->findChild<QPushButton*>(QStringLiteral("shareStop"))->isHidden(),
 			  "кнопка «Закрыть доступ» видна только когда папка открыта");
 		check(dialog->findChild<QWidget*>(QStringLiteral("shareFolder")) != nullptr, "установка из папки: есть выбор папки");
+		check(dialog->findChild<QWidget*>(QStringLiteral("prog.install.run")) == nullptr, "установка из интернета вынесена на свою вкладку");
 		dialog->grab().save(shots + QStringLiteral("/tab-install.png"));
 		tab(2)->click();
+		wait(500);
+		check(dialog->findChild<QWidget*>(QStringLiteral("prog.install.run")) != nullptr, "вкладка «Из интернета» с установкой");
+		tab(3)->click();
 		wait(500);
 		dialog->grab().save(shots + QStringLiteral("/tab-startup.png"));
 		open("devices");

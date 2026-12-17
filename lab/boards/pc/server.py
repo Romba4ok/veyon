@@ -33,7 +33,9 @@ except Exception:
 PORT = 8765
 DISCOVERY_PORT = 41234  # тот же номер в app/lib/main.dart
 BASE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-FFMPEG = os.path.join(BASE, "ffmpeg.exe")
+# ffmpeg: внутри exe (отдельная сборка) или рядом с ним (установщик Veyon кладёт ffmpeg.exe Master в ту же папку)
+FFMPEG = next((p for p in (os.path.join(BASE, "ffmpeg.exe"), os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "ffmpeg.exe"))
+               if os.path.exists(p)), os.path.join(BASE, "ffmpeg.exe"))
 # уровни качества: (ширина, к/с, crf, макс. битрейт кбит/с). Сеть слабая - спускаемся вниз, наладилась - поднимаемся
 LEVELS = [(1920, 25, 23, 6000), (1280, 25, 24, 3000), (960, 20, 26, 1500), (640, 15, 28, 700)]
 LEVEL_NAMES = ["максимальное", "высокое", "среднее", "низкое"]
@@ -47,13 +49,32 @@ source = capsource.load()  # что транслировать (окно про�
 mons = capsource.monitors()
 
 
+_tqs = None
+
+
+def accepts_thread_queue_size():
+    """В ffmpeg 9.1 -thread_queue_size перед входом стал параметром выхода: со звуком из канала кодер не стартует
+    («cannot be applied to input url») и доска получает пустой поток. В 9.0 он работает. Проверяем один раз на своём ffmpeg."""
+    global _tqs
+    if _tqs is None:
+        try:
+            r = subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc", "-thread_queue_size", "8",
+                                "-f", "lavfi", "-i", "anullsrc", "-t", "0.01", "-f", "null", "-"],
+                               capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
+            _tqs = r.returncode == 0
+        except Exception:
+            _tqs = False
+        log("ffmpeg: -thread_queue_size " + ("принимается" if _tqs else "не принимается, кодер запускается без него"))
+    return _tqs
+
+
 def build_cmd(audio, level=0):
     """audio = (частота, каналы) звука с stdin или None, если звук недоступен."""
     w, fps, crf, kbps = LEVELS[level]
     cmd = [FFMPEG, "-hide_banner", "-loglevel", "error"]
     cmd += capsource.grab_args(source, mons, grab, fps)
     if audio:
-        cmd += ["-thread_queue_size", "512", "-f", "s16le", "-ar", str(audio[0]), "-ac", str(audio[1]), "-i", "-",
+        cmd += (["-thread_queue_size", "512"] if accepts_thread_queue_size() else []) + ["-f", "s16le", "-ar", str(audio[0]), "-ac", str(audio[1]), "-i", "-",
                 "-map", "0:v", "-map", "1:a"]
     # ключевой кадр раз в секунду; буфер в секунду потока, иначе при движении картинка рассыпается на квадраты
     cmd += ["-vf", f"scale='min({w},iw)':-2", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
@@ -1060,6 +1081,8 @@ if __name__ == "__main__":
         udp.bind(("", DISCOVERY_PORT))
     except OSError as e:
         log(f"порт поиска UDP {DISCOVERY_PORT} занят (копия уже запущена или другая программа): {e}")
+        if "--service" in sys.argv:  # запуск службой (установщик, Veyon Master): копия уже есть, второй значок и окно не нужны
+            sys.exit(0)
         try:  # программа уже работает в трее: показываем её окно
             with open(WINDOW_URL, encoding="utf-8") as f:
                 admin.open_window(f.read().strip())
@@ -1093,6 +1116,8 @@ if __name__ == "__main__":
     url = admin.start()
     with open(WINDOW_URL, "w", encoding="utf-8") as f:
         f.write(url)
+    if "--service" in sys.argv:  # служба: без значка в трее и без окна; окно открывает второй запуск программы (ярлык «Трансляция»)
+        threading.Event().wait()
     if "--hidden" not in sys.argv:
         admin.open_window(url)
     try:

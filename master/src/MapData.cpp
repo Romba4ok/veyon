@@ -11,31 +11,15 @@
 #include "PlatformCoreFunctions.h"
 #include "PlatformPluginInterface.h"
 #include "PlatformUserFunctions.h"
+#include "UserRole.h"
 #include "VeyonMaster.h"
-
-
-static bool currentUserIsAdministrator()
-{
-	auto& users = VeyonCore::platform().userFunctions();
-	const auto groups = users.groupsOfUser(users.queryCurrentUserProperty(PlatformUserFunctions::UserProperty::LoginName), false);
-	for (const auto& group : groups)
-	{
-		// SID группы «Администраторы», не зависит от языка Windows
-		if (users.userGroupSecurityIdentifier(group) == QStringLiteral("S-1-5-32-544"))
-		{
-			return true;
-		}
-	}
-
-	return VeyonCore::platform().coreFunctions().isRunningAsAdmin();
-}
-
 
 
 MapData::MapData(VeyonMaster& master, QObject* parent) :
 	QObject(parent),
 	m_master(master),
-	m_isAdministrator(currentUserIsAdministrator())
+	m_isAdministrator(UserRole::hasAdministratorRights()),
+	m_isWindowsAdministrator(UserRole::isWindowsAdministrator())
 {
 }
 

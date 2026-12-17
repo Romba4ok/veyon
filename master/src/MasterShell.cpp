@@ -249,15 +249,15 @@ QWidget* MasterShell::createSidebar()
 
 	auto role = new QFrame;
 	role->setObjectName(QStringLiteral("roleCard"));
-	role->setToolTip(m_data->isAdministrator() ? QStringLiteral("Администратор") : QStringLiteral("Преподаватель"));
+	role->setToolTip(m_data->isWindowsAdministrator() ? QStringLiteral("Администратор") : QStringLiteral("Преподаватель"));
 	auto roleLayout = new QHBoxLayout(role);
 	roleLayout->setContentsMargins(16, 14, 16, 14);
 	roleLayout->setSpacing(12);
 	auto person = new QLabel;
 	person->setPixmap(MapTheme::icon(Icon::Person).pixmap(26, 26));
 	roleLayout->addWidget(person);
-	roleLayout->addWidget(new QLabel(m_data->isAdministrator() ? QStringLiteral("Администратор")
-															   : QStringLiteral("Преподаватель")), 1);
+	roleLayout->addWidget(new QLabel(m_data->isWindowsAdministrator() ? QStringLiteral("Администратор")
+																	: QStringLiteral("Преподаватель")), 1);
 	layout->addWidget(role);
 
 	return sidebar;
