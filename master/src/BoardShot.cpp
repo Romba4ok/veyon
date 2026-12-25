@@ -2,6 +2,7 @@
 
 #include <QDateTime>
 #include <QKeyEvent>
+#include <QWheelEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -165,7 +166,36 @@ void BoardShot::mousePressEvent(QMouseEvent* event)
 		m_startTime = QDateTime::currentMSecsSinceEpoch();
 		setFocus();
 		update();
+		const auto area = pictureRect();
+		if (m_picture.isNull() == false && area.contains(m_start))
+		{
+			emit pressed((m_start.x() - area.left()) / area.width(), (m_start.y() - area.top()) / area.height());
+		}
 	}
+}
+
+
+void BoardShot::mouseDoubleClickEvent(QMouseEvent* event)
+{
+	if (m_compact && event->button() == Qt::LeftButton)
+	{
+		emit activated();
+		return;
+	}
+	QWidget::mouseDoubleClickEvent(event);
+}
+
+
+void BoardShot::mouseMoveEvent(QMouseEvent* event)
+{
+	if (m_compact || m_startTime == 0 || (event->buttons() & Qt::LeftButton) == 0 || m_picture.isNull())
+	{
+		QWidget::mouseMoveEvent(event);
+		return;
+	}
+	const auto area = pictureRect();
+	emit dragged(qBound(0.0, (event->position().x() - area.left()) / area.width(), 1.0),
+				 qBound(0.0, (event->position().y() - area.top()) / area.height(), 1.0));
 }
 
 
@@ -174,6 +204,11 @@ void BoardShot::mouseReleaseEvent(QMouseEvent* event)
 	if (m_compact)
 	{
 		QWidget::mouseReleaseEvent(event);
+		return;
+	}
+	if ((event->button() == Qt::RightButton || event->button() == Qt::MiddleButton) && pictureRect().contains(event->position()))
+	{
+		emit otherButton(event->button());
 		return;
 	}
 	if (event->button() != Qt::LeftButton || m_picture.isNull() || m_startTime == 0)
@@ -199,6 +234,22 @@ void BoardShot::mouseReleaseEvent(QMouseEvent* event)
 }
 
 
+void BoardShot::wheelEvent(QWheelEvent* event)
+{
+	const auto area = pictureRect();
+	if (m_compact || m_picture.isNull() || area.contains(event->position()) == false)
+	{
+		QWidget::wheelEvent(event);
+		return;
+	}
+	const auto delta = event->angleDelta();
+	const bool horizontal = delta.x() != 0 || event->modifiers().testFlag(Qt::ShiftModifier);
+	const double steps = (delta.x() != 0 ? delta.x() : delta.y()) / 120.0;
+	emit wheeled((event->position().x() - area.left()) / area.width(), (event->position().y() - area.top()) / area.height(), steps, horizontal);
+	event->accept();
+}
+
+
 void BoardShot::keyPressEvent(QKeyEvent* event)
 {
 	if (m_compact)
@@ -211,7 +262,9 @@ void BoardShot::keyPressEvent(QKeyEvent* event)
 		{Qt::Key_Backspace, QStringLiteral("Backspace")}, {Qt::Key_Delete, QStringLiteral("Delete")},
 		{Qt::Key_Return, QStringLiteral("Enter")}, {Qt::Key_Enter, QStringLiteral("Enter")}, {Qt::Key_Tab, QStringLiteral("Tab")},
 		{Qt::Key_Escape, QStringLiteral("Escape")}, {Qt::Key_Left, QStringLiteral("ArrowLeft")}, {Qt::Key_Right, QStringLiteral("ArrowRight")},
-		{Qt::Key_Home, QStringLiteral("Home")}, {Qt::Key_End, QStringLiteral("End")}};
+		{Qt::Key_Home, QStringLiteral("Home")}, {Qt::Key_End, QStringLiteral("End")},
+		{Qt::Key_Up, QStringLiteral("ArrowUp")}, {Qt::Key_Down, QStringLiteral("ArrowDown")},
+		{Qt::Key_PageUp, QStringLiteral("PageUp")}, {Qt::Key_PageDown, QStringLiteral("PageDown")}};
 
 	if (event->matches(QKeySequence::Paste))
 	{

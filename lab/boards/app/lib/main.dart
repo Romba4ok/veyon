@@ -5,14 +5,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+
+import 'native_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'control.dart';
 import 'control_layer.dart';
 import 'control_ui.dart';
-import 'files_ui.dart';
 import 'host.dart';
-import 'share.dart';
+import 'setup.dart';
 import 'ui.dart';
 
 /// IP этого устройства в локальной сети: его вводит админ в окне программы на ПК.
@@ -57,6 +58,12 @@ class Home extends StatefulWidget {
 
 class _HomeState extends State<Home> with WidgetsBindingObserver {
   final player = Player();
+  late final nv = NativeVideo(onEvent: _onNative);
+  bool native = false; // играет NativeVideo (поток /stream2), а не mpv
+  int nw = 0, nh = 0; // размер картинки у NativeVideo
+  Map<String, dynamic> nstats = const {};
+  String quality = ''; // «1280×720 · 30 к/с» для панели управления
+  int nativeFails = 0; // NativeVideo оборвался, не показав ни кадра: после двух раз этот ПК играет через mpv
   late final controller = VideoController(player);
   List<HostBinding> hosts = []; // привязанные ПК (хранит Kotlin, HostLink)
   Map<String, SeenHost> seen = {}; // из них ответившие на поиск прямо сейчас
@@ -68,15 +75,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool starting = false; // сеанс управления открывается
   ControlSession? ctl;
   final layerKey = GlobalKey<ControlLayerState>();
-  String? toast; // короткое сообщение внизу экрана (причина отказа управления, ошибка открытия файла)
+  String? toast; // короткое сообщение вверху экрана (причина отказа управления)
   Timer? toastTimer;
-  bool filesTab = false; // на главном экране открыта вкладка «Файлы»
-  List<Transfer> transfers = [];
-  String? fileTarget; // ПК, на который отправляем файлы
-  bool throttled = false; // передачам файлов сообщено, что идёт показ экрана
   bool picking = true; // показан главный экран со списком ПК
   (String, String)? notice; // пояснение на весь экран: отзыв привязки, отказ ПК
   bool hasVideo = false;
+  double speed = 1; // чуть больше 1, пока догоняем эфир
+  double? buffered; // секунд видео в запасе у плеера
   bool busy = false;
   bool scanning = false;
   bool bar = false; // верхняя панель с кнопкой "Сменить ПК"
@@ -111,14 +116,25 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       away = true;
       retry?.cancel();
       _stopControl(why: 'Управление остановлено: приложение было свёрнуто');
-      if (!picking) player.stop(); // ПК перестаёт кодировать, пока приложение не на экране
+      if (!picking) _stopVideo(); // ПК перестаёт кодировать, пока приложение не на экране
     }
+  }
+
+  // «Настройка доски» (lib/setup.dart): при запуске, пока не включены разрешения; «Позже» - до следующего запуска
+  bool setupOpen = false, setupLater = false;
+  Future<void> _setup() async {
+    if (setupOpen || setupLater || !mounted) return;
+    setupOpen = true;
+    final shown = await showSetupIfNeeded(context);
+    setupOpen = false;
+    if (shown) setupLater = true;
   }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) => Future.delayed(const Duration(seconds: 2), _setup));
     widget.prefs.remove('pc_name'); // прежний выбор ПК по имени и адресу: теперь только привязанные
     widget.prefs.remove('pc_addr');
     final p = player.platform as NativePlayer;
@@ -134,8 +150,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     p.setProperty('vd-lavc-threads', '4');
     p.setProperty('cache', 'no');
     p.setProperty('network-timeout', '5'); // оборванный поток -> завершение -> переподключение
-    player.stream.position.listen((_) => lastPos = DateTime.now());
+    player.stream.position.listen((_) {
+      if (!native) lastPos = DateTime.now();
+    });
     player.stream.width.listen((w) => setState(() {
+          if (native) return;
           hasVideo = (w ?? 0) > 0;
           if (hasVideo) {
             lost = false;
@@ -147,7 +166,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           }
         }));
     player.stream.completed.listen((c) {
-      if (!c) return;
+      if (!c || native) return;
       setState(() {
         lost = true;
         status = 'Восстанавливаем соединение';
@@ -171,11 +190,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     Timer.periodic(const Duration(seconds: 15), (_) => _heartbeat());
     // нет картинки 8 с после открытия (ПК выключен, ошибка загрузки) - пробуем заново
     Timer.periodic(const Duration(seconds: 2), (_) {
-      final on = !picking && hasVideo && !away; // идёт показ: файлы отправляются медленнее, чтобы не рвать картинку
-      if (on != throttled) {
-        throttled = on;
-        ShareApi.throttle(on);
-      }
       if (picking || busy || away) return;
       final now = DateTime.now();
       final frozen = hasVideo && lastPos != null && now.difference(lastPos!) > const Duration(seconds: 6);
@@ -191,14 +205,47 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
     ip();
     Timer.periodic(const Duration(seconds: 3), (_) => ip()); // список интерфейсов - дешёвый вызов, а новый IP нужен сразу
+    // задержка копится запасом плеера (при подключении он набирает около 1,5 с и дальше так и отстаёт): догоняем эфир
+    Timer.periodic(const Duration(milliseconds: 500), (_) async {
+      if (picking || !hasVideo || away || native) return;
+      final b = double.tryParse(await p.getProperty('demuxer-cache-duration').catchError((_) => ''));
+      buffered = b;
+      final want = catchUpSpeed(b, speed);
+      if (want != speed) {
+        speed = want;
+        await p.setProperty('speed', '$want');
+      }
+    });
     // для разбора рывков: декодер (hwdec), реальная частота кадров и сколько кадров отброшено
     Timer.periodic(const Duration(seconds: 1), (_) async {
-      if (!bar || !hasVideo) return;
+      if (!(bar || control) || !hasVideo) return;
+      if (native) {
+        final f = (nstats['fps'] as num?)?.toDouble();
+        // на неподвижном экране ПК шлёт 2-3 кадра в секунду (неизменные пропускает): частоту показываем, только пока идёт движение
+        final q = '$nw×$nh${f != null && f >= 10 ? ' · ${f.round()} к/с' : ''}';
+        final s = '$nw×$nh · ${f?.toStringAsFixed(1) ?? '?'} к/с · декодер ${nstats['lag'] ?? '?'} мс · отставание приёма ${nstats['behind'] ?? '?'} мс · '
+            'пропущено ${nstats['dropped'] ?? 0} · декодер ${nstats['hw'] == true ? 'аппаратный' : 'программный'} (${nstats['decoder'] ?? '?'}) · напрямую';
+        if (mounted) {
+          setState(() {
+            stats = s;
+            quality = q;
+          });
+        }
+        return;
+      }
       Future<String> g(String k) => p.getProperty(k).catchError((_) => '?');
+      final fps = double.tryParse(await g('estimated-vf-fps'));
+      final q = '${await g('width')}×${await g('height')}${fps != null && fps >= 10 ? ' · ${fps.round()} к/с' : ''}';
       final s = '${await g('width')}×${await g('height')} · '
-          '${double.tryParse(await g('estimated-vf-fps'))?.toStringAsFixed(1) ?? '?'} к/с · '
+          '${fps?.toStringAsFixed(1) ?? '?'} к/с · '
+          '${buffered == null ? '' : 'запас ${buffered!.toStringAsFixed(1)} с · '}'
           'пропущено ${await g('decoder-frame-drop-count')}/${await g('frame-drop-count')} · декодер ${await g('hwdec-current')}';
-      if (mounted) setState(() => stats = s);
+      if (mounted) {
+        setState(() {
+          stats = s;
+          quality = q;
+        });
+      }
     });
     _start();
   }
@@ -206,7 +253,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> _start() async {
     await _loadHosts();
     await HostApi.listen(_onHostEvent); // события ПК: показ, остановка, отзыв
-    ShareApi.list().then((l) => mounted ? setState(() => transfers = l) : null);
     // автоподключение к последнему ПК, если у него есть такое право; иначе главный экран
     final h = _byId(widget.prefs.getString('last_host'));
     if (!picking || notice != null) return; // команда или событие уже решили, что показывать
@@ -231,17 +277,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         pairSas.value = '${args['sas']}';
       case 'revoked':
         _revoked(id);
+      case 'adopted': // ПК администратора привязал доску по ключу Veyon (без кода)
+        await _loadHosts();
       case 'castRequested': // ПК просит показать его экран на доске (/h/cast)
         await _loadHosts();
         final h = _byId(id);
         if (h == null || !mounted) return;
         Navigator.of(context).popUntil((r) => r.isFirst);
-        await player.stop();
+        await _stopVideo();
         _select(h, save: false);
       case 'stopRequested': // ПК просит остановить показ (/h/stop)
         if (hostId == id && !picking) _change();
-      case 'shareChanged': // передача файла: новая, продвинулась или закончилась
-        if (mounted) setState(() => transfers = mergeTransfer(transfers, Transfer.fromMap(args)));
     }
   }
 
@@ -306,17 +352,33 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (e != null) return _denied('$e');
       if (!List.from(inf['perms'] ?? const []).contains('view')) return _denied('no permission: view');
       _loadHosts(); // свежие права на карточку
-      String? url;
+      ({String url, bool raw})? target;
       try {
-        url = await HostApi.streamUrl(id); // свежий номер запроса на каждое подключение; ПК перед этим подтверждает подлинность
+        target = await HostApi.streamTarget(id); // свежий номер запроса на каждое подключение; ПК перед этим подтверждает подлинность
       } on HostError catch (e) {
         if (picking || hostId != id) return;
         if (e.code == 'net') return _retrySoon();
         if (e.code == 'none' || e.code == 'revoked') return _revoked(id);
         return _denied(e.code);
       }
-      if (url == null) return _revoked(id);
-      await player.open(Media(url));
+      if (target == null) return _revoked(id);
+      speed = 1;
+      buffered = null;
+      if (target.raw && nativeFails < 2 && await nv.ensure()) {
+        // ПК умеет /stream2: кадры прямо в аппаратный декодер, без буферов плеера
+        await player.stop();
+        setState(() {
+          native = true;
+          nw = nh = 0;
+          hasVideo = false;
+        });
+        await nv.open(target.url);
+      } else {
+        await nv.stop();
+        if (native) setState(() => native = false);
+        await (player.platform as NativePlayer).setProperty('speed', '1');
+        await player.open(Media(target.url));
+      }
     } finally {
       busy = false;
     }
@@ -336,7 +398,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       notice = (
         'Компьютер отключил эту доску',
         '«${h.name}» больше не принимает эту доску: привязка удалена на компьютере. '
-            'Чтобы снова показывать его экран, добавьте компьютер заново: на нём «Добавить» (Veyon Master или CaspianScreen), здесь - код.',
+            'Чтобы снова показывать его экран, добавьте компьютер заново: на нём откройте код («Подключить доску» или «Добавить»), здесь - код.',
       );
     });
   }
@@ -352,7 +414,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     wantControl = false;
     retry?.cancel();
     barTimer?.cancel();
-    player.stop();
+    _stopVideo();
     if (!mounted) return;
     setState(() {
       f();
@@ -374,16 +436,21 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (e != null) return _denied('$e');
     final perms = List.from(r['perms'] ?? const []);
     if (!perms.contains('view')) return _denied('no permission: view');
-    if (control && !perms.contains('control')) _stopControl(why: 'Компьютер отозвал право управления у этой доски');
+    final can = perms.contains('control');
+    if (control && !can) _stopControl(why: 'Компьютер отозвал право управления у этой доски');
+    // управление всегда, если ПК разрешил: право выдали во время показа или сеанс оборвался (сеть) - включаем снова; занято другой доской - ждём
+    if (can && !control && !starting && hasVideo && r['control_free'] != false) _startControl();
     _loadHosts();
   }
 
   /// [save] = false - показ по команде (админа или самого ПК): ПК, выбранный на устройстве, остаётся прежним.
-  Future<void> _select(HostBinding h, {bool control = false, bool save = true}) async {
+  /// [control]: true - «Управление», false - «Просмотр», null - как разрешено ПК: управление включается само, как только пойдёт картинка.
+  Future<void> _select(HostBinding h, {bool? control, bool save = true}) async {
     _stopControl();
     hostId = h.id;
     addr = h.addr.isEmpty ? null : h.addr;
-    wantControl = control;
+    wantControl = control ?? h.canControl;
+    nativeFails = 0;
     casting = !save;
     if (save) await widget.prefs.setString('last_host', h.id);
     setState(() {
@@ -401,12 +468,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     wantControl = false;
     barTimer?.cancel();
     retry?.cancel();
-    await player.stop(); // закрывает поток, ПК перестаёт кодировать
+    await _stopVideo(); // закрывает поток, ПК перестаёт кодировать
     setState(() {
       picking = true;
       hasVideo = false;
       bar = false;
       seen = {};
+      quality = '';
     });
     _scan();
   }
@@ -417,12 +485,63 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     toastTimer = Timer(const Duration(seconds: 6), () => mounted ? setState(() => toast = null) : null);
   }
 
+  Future<void> _stopVideo() async {
+    await player.stop();
+    await nv.stop();
+  }
+
+  /// События NativeVideo: размер картинки, первый кадр, статистика, обрыв потока.
+  void _onNative(Map<String, dynamic> e) {
+    if (!mounted || !native) return;
+    switch (e['t']) {
+      case 'size':
+        setState(() {
+          nw = (e['w'] as num).toInt();
+          nh = (e['h'] as num).toInt();
+        });
+      case 'playing':
+        nativeFails = 0;
+        setState(() {
+          hasVideo = true;
+          lost = false;
+          detail = '';
+          if (wantControl) {
+            wantControl = false;
+            _startControl();
+          }
+        });
+      case 'stats':
+        lastPos = DateTime.now();
+        nstats = e;
+      case 'ended':
+        if (picking || away) return;
+        final st = (e['status'] as num?)?.toInt() ?? 0;
+        final body = '${e['body'] ?? ''}'.trim();
+        if (st == 403 && (body.startsWith('revoked') || body.startsWith('unknown device'))) {
+          final id = hostId;
+          if (id != null) _revoked(id);
+          return;
+        }
+        if (st == 403) return _denied(body);
+        // декодер или поверхность не поднялись (не сеть): дважды подряд - запасной путь через mpv
+        final err = '${e['error'] ?? ''}';
+        if (!hasVideo && (err.contains('Codec') || err.contains('Illegal'))) nativeFails++;
+        setState(() {
+          hasVideo = false;
+          lost = true;
+          status = 'Восстанавливаем соединение';
+          detail = 'Компьютер прервал трансляцию';
+        });
+        _retrySoon();
+    }
+  }
+
   /// Включает управление при том же плеере: поток не прерывается, открывается только сеанс /ctl.
   Future<void> _startControl() async {
     final id = hostId;
     if (id == null || control || starting || picking) return;
     if (!(_byId(id)?.canControl ?? false)) {
-      _toast('Компьютер не разрешает этой доске управление. Включите право «Управление» в окне CaspianScreen на компьютере.');
+      _toast('Компьютер не разрешает этой доске управление. Включите право «Управление ПК» у этой доски в Veyon Master на компьютере.');
       return;
     }
     starting = true;
@@ -467,15 +586,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     barTimer = Timer(const Duration(seconds: 5), () => mounted ? setState(() => bar = false) : null);
   }
 
-  Future<void> _openPair() async {
-    final id = await Navigator.of(context).push<String>(_fade(const PairPage()));
-    await _loadHosts();
-    if (id != null) {
-      await widget.prefs.setString('last_host', id);
-      if (mounted) setState(() => notice = null);
-    }
-  }
-
   Future<void> _remove(HostItem it) async {
     if (!await confirmRemove(context, it.name)) return;
     await HostApi.remove(it.id);
@@ -490,30 +600,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         HostItem(id: h.id, name: h.name, addr: seen[h.id]?.addr ?? h.addr, online: seen.containsKey(h.id), canControl: h.canControl, last: h.id == last),
     ]..sort((a, b) => a.last == b.last ? a.name.compareTo(b.name) : (a.last ? -1 : 1));
   }
-
-  // ---------- файлы ----------
-
-  List<FileTarget> _targets() => [
-        for (final h in hosts) FileTarget(id: h.id, name: h.name, canSend: canSendFiles(h), online: seen.containsKey(h.id)),
-      ];
-
-  Future<void> _pickFiles() async {
-    final id = fileTarget ?? widget.prefs.getString('last_host') ?? hosts.firstOrNull?.id;
-    if (id == null) return;
-    if (!await ShareApi.pick(id)) _toast('На этой доске нет системного окна выбора файлов.');
-  }
-
-  Future<void> _openFile(String id) async {
-    final e = await ShareApi.open(id);
-    if (e != null) _toast(openError(e));
-  }
-
-  // Отправка файлов на ПК пока выключена (по просьбе): вкладок «Компьютеры / Файлы» нет, экран «Файлы» недоступен.
-  // Чтобы вернуть: вернуть MainTabs(files: filesTab, active: ..., onChanged: ...) и filesTab = false -> по вкладке.
-  static const bool filesEnabled = false;
-  Widget? _tabs() => filesEnabled
-      ? MainTabs(files: filesTab, active: transfers.where((t) => t.active).length, onChanged: (f) => setState(() => filesTab = f))
-      : null;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -544,37 +630,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 button: 'К списку компьютеров',
                 onClose: () => setState(() => notice = null),
               )
-            : picking && filesTab && filesEnabled
-                ? FilesView(
-                    key: const ValueKey('files'),
-                    tabs: _tabs() ?? const SizedBox.shrink(),
-                    targets: _targets(),
-                    target: fileTarget ?? widget.prefs.getString('last_host') ?? hosts.firstOrNull?.id,
-                    transfers: transfers,
-                    onTarget: (id) => setState(() => fileTarget = id),
-                    onPick: _pickFiles,
-                    onCancel: ShareApi.cancel,
-                    onRetry: ShareApi.retry,
-                    onOpen: _openFile,
-                    onDelete: (id) {
-                      ShareApi.delete(id);
-                      setState(() => transfers = transfers.where((t) => t.id != id).toList());
-                    },
-                    onClear: () {
-                      ShareApi.clear();
-                      setState(() => transfers = transfers.where((t) => t.active).toList());
-                    },
-                    onAdd: _openPair,
-                  )
             : picking
                 ? HostsView(
                     key: const ValueKey('hosts'),
-                    tabs: _tabs(),
                     items: _items(),
                     deviceIp: myIp,
-                    onView: (it) => _select(_byId(it.id)!),
+                    onView: (it) => _select(_byId(it.id)!), // управление включится само, если ПК разрешил
                     onControl: (it) => _select(_byId(it.id)!, control: true),
-                    onAdd: _openPair,
+                    onAdd: () => showKeyDialog(context), // привязка только по ключу Veyon (Configurator), без кода
                     onRemove: _remove,
                   )
                 : _stream(),
@@ -584,15 +647,25 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Widget _stream() {
     return Stack(key: const ValueKey('stream'), children: [
-      Positioned.fill(child: Video(controller: controller, controls: NoVideoControls, fill: Colors.black)),
+      Positioned.fill(
+        child: native && nv.textureId != null
+            ? NativeSurface(textureId: nv.textureId!, width: nw, height: nh)
+            : Video(controller: controller, controls: NoVideoControls, fill: Colors.black),
+      ),
       Positioned.fill(
         child: control && ctl != null
             ? ControlLayer(
                 key: layerKey,
                 session: ctl!,
                 title: name != null ? roomTitle(name!) : (addr ?? ''),
-                videoSize: () => (player.state.width ?? 0, player.state.height ?? 0),
+                videoSize: () {
+                  if (native) return (nw, nh);
+                  final w = player.state.width ?? 0, h = player.state.height ?? 0;
+                  return w > 0 && h > 0 ? (w, h) : (ctl?.source ?? (0, 0)); // плеер размер не отдал - берём размер области с ПК
+                },
                 onExit: _stopControl,
+                quality: quality,
+                onChangeHost: _change,
               )
             : GestureDetector(behavior: HitTestBehavior.translucent, onTap: _showBar),
       ),
@@ -631,14 +704,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
 }
 
-Route<R> _fade<R>(Widget page) => PageRouteBuilder<R>(
-      transitionDuration: Motion.slow,
-      reverseTransitionDuration: Motion.base,
-      pageBuilder: (_, _, _) => page,
-      transitionsBuilder: (_, a, _, child) => FadeTransition(opacity: CurvedAnimation(parent: a, curve: Motion.curve), child: child),
-    );
-
-// ---------- сопряжение с ПК ----------
+// ---------- сопряжение с ПК по коду (с 1.6.1 не открывается: привязка только по ключу Veyon) ----------
 
 /// Закрывается результатом - host_id привязанного ПК (или null, если вышли назад).
 class PairPage extends StatefulWidget {

@@ -184,9 +184,19 @@ function Enable-Management {
 # Android-доски: CaspianScreen.exe работает «службой» — без окна и значка в трее, стартует при входе любого пользователя.
 # Настоящей службой Windows она быть не может: захват экрана возможен только в сеансе вошедшего. Порты открыты только для
 # локальной сети. Окно трансляции открывает ярлык «Трансляция на доски» (второй запуск программы), значок второй раз не появляется.
+# Схема кабинетов в Master общая для всех учётных записей ПК (master/src/SharedPlan.*): %ProgramData%\Veyon CCU.
+# «Пользователи» могут менять файлы в ней: схему, нарисованную под одной записью, правят и под другой.
+function Enable-SharedPlan {
+	$dir = Join-Path $env:ProgramData 'Veyon CCU'
+	New-Item -ItemType Directory -Force -Path $dir | Out-Null
+	& icacls.exe $dir /grant '*S-1-5-32-545:(OI)(CI)M' /T /C /Q | Out-Null
+}
+
 function Enable-BoardService([string]$veyon) {
-	$exe = "$veyon\CaspianScreen.exe"
-	if (-not (Test-Path -LiteralPath $exe)) { Note 'Android: CaspianScreen.exe в установщике нет, пропущено'; return }
+	# caspian-host.exe (C++) есть только в установщике, собранном с -CppHost; у него нет своего окна
+	$native = Test-Path -LiteralPath "$veyon\caspian-host.exe"
+	$exe = if ($native) { "$veyon\caspian-host.exe" } else { "$veyon\CaspianScreen.exe" }
+	if (-not (Test-Path -LiteralPath $exe)) { Note 'Android: программы трансляции в установщике нет, пропущено'; return }
 	# правила старых сборок и ручного allow-firewall.bat заменяются нашими
 	foreach ($old in 'ScreenCast TCP', 'ScreenCast UDP', 'CaspianScreen TCP', 'CaspianScreen UDP') { $null = netsh advfirewall firewall delete rule "name=$old" }
 	foreach ($rule in @(@('Veyon-lab-Android-TCP', 'TCP', '8765-8784'), @('Veyon-lab-Android-UDP', 'UDP', '41234'))) {
@@ -196,24 +206,33 @@ function Enable-BoardService([string]$veyon) {
 	}
 	# автозапуск прежней программы из реестра дал бы второй значок
 	Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'CaspianScreen' -ErrorAction SilentlyContinue
+	# привязки досок одни на все учётные записи этого ПК: у каждой записи своя копия программы, показ держит та, что на экране
+	$shared = "$env:ProgramData\CaspianScreen"
+	$null = New-Item -ItemType Directory -Force $shared
+	$null = icacls $shared /grant '*S-1-5-32-545:(OI)(CI)M'
 	$name = 'Veyon CCU Android'
 	$action = New-ScheduledTaskAction -Execute $exe -Argument '--service' -WorkingDirectory $veyon
 	# имя группы «Пользователи» зависит от языка Windows: берём по известному SID
 	$users = (New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-545').Translate([Security.Principal.NTAccount]).Value
 	$principal = New-ScheduledTaskPrincipal -GroupId $users -RunLevel Limited
 	$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
-		-RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+		-RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel # по копии на учётную запись; вторая копия в той же записи сама выходит
 	$null = Register-ScheduledTask -TaskName $name -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn) `
 		-Principal $principal -Settings $settings -Description 'Veyon CCU: код сопряжения и показ экрана на Android-доски' -Force
 	$folder = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Veyon"
-	$null = New-Item -ItemType Directory -Force $folder
-	$link = (New-Object -ComObject WScript.Shell).CreateShortcut("$folder\Трансляция на доски.lnk")
-	$link.TargetPath = $exe
-	$link.WorkingDirectory = $veyon
-	$link.Description = 'Окно трансляции экрана на Android-доски'
-	$link.Save()
+	if ($native) {
+		# показ включается из Master: «Android-устройства → Показать мой экран»
+		Remove-Item -LiteralPath "$folder\Трансляция на доски.lnk" -ErrorAction SilentlyContinue
+	} else {
+		$null = New-Item -ItemType Directory -Force $folder
+		$link = (New-Object -ComObject WScript.Shell).CreateShortcut("$folder\Трансляция на доски.lnk")
+		$link.TargetPath = $exe
+		$link.WorkingDirectory = $veyon
+		$link.Description = 'Окно трансляции экрана на Android-доски'
+		$link.Save()
+	}
 	# копия из другой папки (старая сборка, ручной запуск) заняла бы порт, и служба молча не запустилась бы
-	Get-Process CaspianScreen -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+	Get-Process CaspianScreen, caspian-host -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 	Start-Sleep -Seconds 1
 	Start-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
 	Note 'Android: служба «Veyon CCU Android» зарегистрирована и запущена, порты 8765-8784 и 41234 открыты для локальной сети'
@@ -251,12 +270,23 @@ try {
 		if ($withMaster) {
 			Copy-Item -Path "$payload\master\plugins\*.dll" -Destination "$veyon\plugins\" -Force
 			# работающие CaspianScreen.exe и его ffmpeg держат файлы: копия поверх них не удалась бы (служба Android запускается заново ниже)
-			Get-Process CaspianScreen -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+			Get-Process CaspianScreen, caspian-host -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 			Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$veyon\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
 			Start-Sleep -Seconds 1
 			Copy-Item -LiteralPath "$payload\master\veyon-master.exe" -Destination "$veyon\" -Force
 			if (Test-Path -LiteralPath "$payload\master\ffmpeg.exe") { Copy-Item -LiteralPath "$payload\master\ffmpeg.exe" -Destination "$veyon\" -Force }
 			if (Test-Path -LiteralPath "$payload\master\CaspianScreen.exe") { Copy-Item -LiteralPath "$payload\master\CaspianScreen.exe" -Destination "$veyon\" -Force }
+			# Master берёт caspian-host.exe в первую очередь: обычный установщик должен его убрать
+			if (Test-Path -LiteralPath "$payload\master\caspian-host.exe") {
+				Copy-Item -LiteralPath "$payload\master\caspian-host.exe" -Destination "$veyon\" -Force
+				# приложение для досок: раздаётся им по «Обновить приложение» в Master
+				foreach ($f in 'CaspianScreen.apk', 'CaspianScreen-arm64.apk', 'CaspianScreen.version') {
+					if (Test-Path -LiteralPath "$payload\master\$f") { Copy-Item -LiteralPath "$payload\master\$f" -Destination "$veyon\" -Force }
+				}
+				# версия только для показа: прежняя программа с лишними функциями не остаётся
+				Remove-Item -LiteralPath "$veyon\CaspianScreen.exe" -Force -ErrorAction SilentlyContinue
+			}
+			else { Remove-Item -LiteralPath "$veyon\caspian-host.exe" -Force -ErrorAction SilentlyContinue }
 		}
 		Copy-Item -LiteralPath "$payload\logo.ico" -Destination "$veyon\" -Force
 		try { Import-TeacherKey $veyon $payload } catch { Note "ключ преподавателя: $($_.Exception.Message)" }
@@ -268,6 +298,7 @@ try {
 	if ($withMaster) { try { Set-ShortcutIcons $veyon } catch { Note "значки ярлыков: $($_.Exception.Message)" } }
 	if ($withMaster) { try { Set-MasterElevation } catch { Note "ярлыки Master: $($_.Exception.Message)" } }
 	if ($withMaster) { try { Enable-BoardService $veyon } catch { Note "Android-служба: $($_.Exception.Message)" } }
+	if ($withMaster) { try { Enable-SharedPlan } catch { Note "общая схема кабинетов: $($_.Exception.Message)" } }
 	try { Enable-WakeOnLan } catch { Note "Wake-on-LAN: $($_.Exception.Message)" }
 	try { Disable-PublicFirewall } catch { Note "брандмауэр общедоступной сети: $($_.Exception.Message)" }
 	$server = foreach ($i in 1..30) {

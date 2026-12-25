@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <QPixmap>
+#include <QSet>
 #include <QWidget>
 
 #include "FloorPlan.h"
@@ -21,6 +23,31 @@ public:
 	// layout принадлежит вызывающему и должен жить, пока не передан другой
 	void setRoom(RoomLayout* layout, const ComputerList& computers);
 
+	// интерактивные доски кабинета (их кабинет выбирают в «Трансляции»): рисуются у стены, в редакторе их двигают,
+	// в кабинете щелчок открывает «Экран доски»
+	struct BoardMark
+	{
+		QString id, name;
+		bool live = false;		// показывает экран этого ПК
+		bool online = false;	// приложение на доске отвечает
+		QPixmap screen;			// снимок экрана доски (пусто - не получен или доска показывает этот ПК)
+		bool teacher = false;	// не доска, а компьютер преподавателя: только место на плане, без действий
+	};
+	// ключ места компьютера преподавателя в RoomLayout::boards
+	static QString teacherId()
+	{
+		return QStringLiteral("teacher");
+	}
+	// стол преподавателя: сохранённый или у стены с доской (напротив двери), лицом к ученикам; нужен и схеме этажа
+	static Seat teacherSeat(const RoomLayout* layout);
+	void setBoards(const QList<BoardMark>& boards);
+	QString selectedBoard() const
+	{
+		return m_board;
+	}
+	// место выбранной доски в координатах виджета (для подсказки с действиями)
+	QRectF selectedBoardRect() const;
+
 	void setTool(Tool tool)
 	{
 		m_tool = tool;
@@ -38,13 +65,17 @@ public:
 		return m_computer;
 	}
 	void selectComputer(QUuid computer);
+	// все компьютеры кабинета сразу (кнопка «выбрать все» на панели команд)
+	void selectAllComputers();
+	// выбранные: все, если выбраны все, иначе один
+	QList<QUuid> selectedComputers() const;
 
 	// карточка выбранного компьютера вместе с подписью, в координатах виджета
 	QRectF selectedRect() const;
 
 	bool hasSelection() const
 	{
-		return m_computer.isNull() == false || m_desk >= 0;
+		return m_computer.isNull() == false || m_desk >= 0 || (m_editable && m_board.isEmpty() == false);
 	}
 	void rotateSelected();
 	void removeSelected();
@@ -56,6 +87,7 @@ public:
 Q_SIGNALS:
 	void selectionChanged();
 	void computerActivated();
+	void boardActivated(const QString& id);
 	void changed();
 	void viewChanged();
 
@@ -89,10 +121,17 @@ private:
 	int deskAt(QPointF widgetPoint) const;
 	bool isOccupied(const Seat& desk) const;
 	void moveDoor(QPointF roomPoint);
+	Seat boardSeat(const QString& id) const;	// место доски: сохранённое или у стены напротив двери
+	QRectF boardRect(const Seat& seat, bool teacher = false) const;	// в редакторе
+	QRectF boardBox(const QString& id) const;	// место карточки доски на экране (в кабинете - из cards())
+	bool isTeacher(const QString& id) const;
+	QString boardAt(QPointF widgetPoint) const;
+	void paintBoards(QPainter& painter);
 
 	void paintWalls(QPainter& painter);
 	void paintThumbnail(QPainter& painter, const Computer& computer, const QRectF& card, bool selected);
-	void paintSeat(QPainter& painter, const QString& name, bool online, const Seat& seat, bool selected);
+	void paintSeat(QPainter& painter, const QString& name, bool online, const Seat& seat, bool selected, bool teacher = false);
+	void paintTeacher(QPainter& painter, const QString& name, const QRectF& card);	// в кабинете: карточка как у ПК, без экрана
 
 	MapData& m_data;
 	const bool m_editable;
@@ -102,6 +141,7 @@ private:
 	bool m_snap = true;
 	double m_zoom = 1;
 	QUuid m_computer;
+	QSet<QUuid> m_multi; // выбор сразу всех компьютеров; щелчок по одному возвращает одиночный выбор
 	int m_desk = -1;
 	bool m_dragging = false;
 	QPointF m_dragOffset;
@@ -109,4 +149,9 @@ private:
 	QHash<QUuid, double> m_lift;
 	mutable QHash<QUuid, QRectF> m_cards;
 	mutable QString m_cardsKey;
+	mutable QHash<QString, QRectF> m_boardCards;	// доски и компьютер преподавателя в кабинете: ПК их обходят
+	QList<BoardMark> m_boards;
+	QString m_board;		// выбранная (в редакторе - перетаскиваемая) доска
+	bool m_boardDrag = false;
+	QString m_boardHover;
 };

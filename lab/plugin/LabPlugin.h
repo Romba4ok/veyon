@@ -3,6 +3,7 @@
 
 #include <QPointer>
 
+#include "ConfigurationPagePluginInterface.h"
 #include "Feature.h"
 #include "FeatureProviderInterface.h"
 
@@ -12,12 +13,15 @@ class LessonBlock;
 class QDialog;
 class Recorder;
 
-class LabPlugin : public QObject, FeatureProviderInterface, PluginInterface
+class LabPlugin : public QObject, FeatureProviderInterface, PluginInterface, ConfigurationPagePluginInterface
 {
 	Q_OBJECT
 	Q_PLUGIN_METADATA(IID "io.veyon.Veyon.Plugins.Lab")
-	Q_INTERFACES(PluginInterface FeatureProviderInterface)
+	Q_INTERFACES(PluginInterface FeatureProviderInterface ConfigurationPagePluginInterface)
 public:
+	// вкладка Configurator «Android-устройства» (доски отдельно от ПК): AndroidDevicesPage
+	ConfigurationPage* createConfigurationPage() override;
+
 	explicit LabPlugin(QObject* parent = nullptr);
 	~LabPlugin() override;
 

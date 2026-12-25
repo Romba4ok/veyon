@@ -75,6 +75,8 @@ private:
 	QPushButton* m_block = nullptr;
 	QPushButton* m_cleanup = nullptr;
 	QPushButton* m_panel;
+	QPushButton* m_update = nullptr;
+	QPushButton* m_console = nullptr;
 	ComputerControlInterface::Pointer m_single;
 	QString m_singleCaption;
 };

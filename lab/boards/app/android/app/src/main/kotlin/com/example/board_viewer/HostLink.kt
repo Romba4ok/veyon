@@ -3,10 +3,8 @@ package com.example.board_viewer
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.os.Environment
 import android.provider.Settings
 import android.util.Log
-import java.io.File
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -21,14 +19,12 @@ import org.json.JSONObject
 object HostLink {
     private const val TAG = "HostLink"
     private const val PROTO = 1
-    private const val MAX_FILE = 2L shl 30 // 2 ГБ: больше доска не принимает (413)
     private val ADDR = Regex("""\d{1,3}(\.\d{1,3}){3}:\d{1,5}""")
     private val rnd = SecureRandom()
     private lateinit var app: Context
 
     fun init(ctx: Context) {
         if (!::app.isInitialized) app = ctx.applicationContext
-        Share.init(ctx)
     }
 
     // Приватное хранилище: h:<host_id> - привязка (JSON), n:<host_id> - последний наш номер запроса,
@@ -102,7 +98,7 @@ object HostLink {
     fun fire(method: String, args: Map<String, Any?>) {
         val e = emit
         if (e != null) return e(method, args)
-        pending.removeAll { it.first == method && method != "fileReceived" } // показ: важна только последняя команда; список передач Dart читает сам (shareList)
+        pending.removeAll { it.first == method } // важна только последняя команда
         if (pending.size < 20) pending.add(method to args)
     }
 
@@ -126,7 +122,7 @@ object HostLink {
         HostCrypto.sign(b.key, path, params + mapOf("d" to devId(), "n" to nextN(b.id).toString(), "a" to b.addr))
 
     // ---------- проверка подлинности Host (§2а) ----------
-    // До того как доска отдаёт данные или открывает поток, ПК обязан доказать, что знает K: /host/info?c=<случайное> -> x.
+    // До того как доска открывает поток, ПК обязан доказать, что знает K: /host/info?c=<случайное> -> x.
     // Успех помнится 60 с на пару (host_id, адрес); опрос info (heartbeat) проверяет x каждый раз.
     private const val AUTH_MS = 60_000L
     private val authed = HashMap<String, Long>() // "id|addr" -> до какого момента (elapsedRealtime) проверка действует
@@ -143,6 +139,11 @@ object HostLink {
         synchronized(authed) {
             if (ok) authed["${b.id}|${b.addr}"] = android.os.SystemClock.elapsedRealtime() + AUTH_MS else authed.remove("${b.id}|${b.addr}")
         }
+        if (ok) try {
+            // что умеет ПК: stream2 - кадры без MPEG-TS (приёмник NativeVideo), иначе плеер
+            stream2["${b.id}|${b.addr}"] = strings(JSONObject(text).optJSONArray("features")).contains("stream2")
+        } catch (_: Exception) {
+        }
         return Triple(st, text, ok)
     }
 
@@ -158,19 +159,23 @@ object HostLink {
         return if (ok) null else "unverified"
     }
 
-    /** Подписанный адрес потока: http://ip:порт/stream?d&n&s. На каждое (пере)подключение плеера - новый вызов, новый n. Не из главного потока. Ошибка - {error: код verifyHost}. */
+    private val stream2 = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    /** Подписанный адрес потока: http://ip:порт/stream?d&n&s (или /stream2, если ПК умеет: тогда raw = true). На каждое (пере)подключение плеера - новый вызов, новый n. Не из главного потока. Ошибка - {error: код verifyHost}. */
     fun streamUrl(id: String): Map<String, Any?> {
         verifyHost(id)?.let { return mapOf("error" to it) }
         val b = get(id) ?: return mapOf("error" to "none")
-        return mapOf("url" to "http://${b.addr}/stream?" + HostCrypto.query(signed(b, "/stream", emptyMap())))
+        val raw = stream2["${b.id}|${b.addr}"] == true
+        val path = if (raw) "/stream2" else "/stream"
+        return mapOf("url" to "http://${b.addr}$path?" + HostCrypto.query(signed(b, path, emptyMap())), "raw" to raw)
     }
 
-    /** Подписанный запрос к Host. Тело (JSON) входит в подпись через bh. Возвращает {status, body[, revoked | unverified]}. */
+    /** Подписанный запрос к Host для управления (пути /ctl/...). Тело (JSON) входит в подпись через bh. Возвращает {status, body[, revoked | unverified]}. */
     fun request(id: String, method: String, path: String, params: Map<String, String>, body: String?): Map<String, Any?> {
         val b = get(id) ?: return mapOf("status" to 0, "body" to "unknown host", "revoked" to true)
-        if (!(path.startsWith("/ctl/") || path.startsWith("/files/"))) return mapOf("status" to 0, "body" to "bad path")
+        if (!path.startsWith("/ctl/")) return mapOf("status" to 0, "body" to "bad path")
         if (b.addr.isEmpty()) return mapOf("status" to 0, "body" to "no addr")
-        // сеанс /ctl и файлы - только к подтверждённому ПК; подмена не получит ни одного события
+        // сеанс /ctl - только к подтверждённому ПК; подмена не получит ни одного события
         when (val v = verifyHost(id)) {
             null -> {}
             "unverified" -> return mapOf("status" to 0, "body" to "unverified", "unverified" to true)
@@ -193,12 +198,6 @@ object HostLink {
         remove(id)
         fire("revoked", mapOf("host_id" to id))
         return true
-    }
-
-    /** Подписанный адрес POST /files/put (§6): sha256 всего файла входит в подпись, bh не используется. Перед вызовом - verifyHost. */
-    fun filesUrl(id: String, name: String, size: Long, sha: String): String? {
-        val b = get(id)?.takeIf { it.addr.isNotEmpty() } ?: return null
-        return "http://${b.addr}/files/put?" + HostCrypto.query(signed(b, "/files/put", mapOf("name" to name, "size" to "$size", "sha" to sha)))
     }
 
     private fun isRevoked(t: String) = t.trim().let { it.startsWith("revoked") || it.startsWith("unknown device") }
@@ -355,6 +354,34 @@ object HostLink {
         }
     }
 
+    // ---------- привязка по ключу Veyon (§5а, Adopt.kt) ----------
+
+    private fun appVersion(): String = try {
+        @Suppress("DEPRECATION")
+        app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: ""
+    } catch (_: Exception) {
+        ""
+    }
+
+    fun adoptBegin(): Pair<Int, String> {
+        Adopt.init(app)
+        return Adopt.begin(devId(), deviceName(), appVersion())
+    }
+
+    fun adoptFinish(body: String, ip: String, local: String): Pair<Int, String> {
+        Adopt.init(app)
+        return Adopt.finish(body, ip, local) { hostId, name, key, addr ->
+            synchronized(this) {
+                // права - как у привязки по коду; точные придут с первым /host/info
+                write(Binding(hostId, name, key, addr, listOf("view", "audio", "control"), System.currentTimeMillis()))
+                prefs().edit().remove("m:$hostId").apply() // новый ключ - номера прежнего ПК не в счёт
+                guards.remove(hostId)
+                authed.keys.removeAll { it.startsWith("$hostId|") }
+            }
+            fire("adopted", mapOf("host_id" to hostId, "name" to name))
+        }
+    }
+
     // ---------- запросы Host -> доска, /h/* (§8) ----------
 
     private val guards = HashMap<String, Sign.Guard>()
@@ -373,8 +400,8 @@ object HostLink {
         return b
     }
 
-    /** Обрабатывает запросы пространства /h/ (без звёздочки: она открыла бы вложенный комментарий). [ins] стоит сразу после заголовков, [len] - Content-Length (-1, если нет), [ip] - адрес Host. Код и текст ответа. */
-    fun inbound(method: String, path: String, params: Map<String, String>, ins: InputStream, len: Long, ip: String, local: String): Pair<Int, String> {
+    /** Обрабатывает запросы пространства /h/ (без звёздочки: она открыла бы вложенный комментарий). [ip] - адрес Host. Код и текст ответа. */
+    fun inbound(path: String, params: Map<String, String>, ip: String, local: String): Pair<Int, Any> {
         // §2а: запрос предназначен именно этому сокету; проверка ДО траты номера n, чтобы чужой запрос не сжёг его
         if (params["a"] != local) {
             Log.w(TAG, "/h/ отвергнут: чужой адрес ($ip)")
@@ -396,14 +423,77 @@ object HostLink {
             }
             "/h/hello" -> {
                 val c = params["c"] ?: ""
-                if (!Regex("[0-9a-f]{32}").matches(c)) 400 to "bad c" else 200 to """{"x":"${HostCrypto.proveX(b.key, "board", c, local)}"}""" // JSON, как ждёт pc/host.py: verify_board
+                // JSON, как ждёт pc/host.py: verify_board; v - код версии приложения (по нему ПК решает, нужно ли обновление)
+                if (!Regex("[0-9a-f]{32}").matches(c)) 400 to "bad c"
+                else 200 to """{"x":"${HostCrypto.proveX(b.key, "board", c, local)}","v":${AppUpdate.build(app)},"vn":${JSONObject.quote(AppUpdate.versionName(app))}}"""
+            }
+            "/h/update" -> {
+                // ПК предлагает свою версию приложения: скачиваем её с того же ПК (ip источника запроса, порт из запроса)
+                val port = params["p"]?.toIntOrNull()?.takeIf { it in 1..65535 } ?: return 400 to "bad port"
+                val v = params["v"]?.toLongOrNull() ?: 0L
+                AppUpdate.start(app, ip, port, v)
+            }
+            // экран доски на ПК (окно «Экран доски» в Master): снимок и команды управления
+            "/h/shot" -> {
+                val w = params["w"]?.toIntOrNull()?.coerceIn(64, 1920) ?: 960
+                // окно «Экран доски» (крупный снимок) - включаем запись экрана: кадры идут чаще и свежее, чем снимки
+                // спец. возможностей; пока она не началась, отдаём снимок. Миниатюры (480) записи не включают
+                if (!CaptureService.running && w >= 800 && ControlService.instance != null) CaptureConsentActivity.request(app)
+                val jpeg = (if (CaptureService.running) CaptureService.jpeg(w) else null) ?: ControlService.screenshot(w)
+                when {
+                    jpeg != null -> 200 to jpeg
+                    ControlService.instance == null -> {
+                        openAccessibility()
+                        409 to "control off"
+                    }
+                    else -> { // Android до 11: снимает только запись экрана, а её разрешает вопрос на доске (подтверждает служба)
+                        CaptureConsentActivity.request(app)
+                        409 to "capture starting"
+                    }
+                }
+            }
+            // поля команды приходят с приставкой «q» (qc=tap, qx=0.5...): так они не пересекаются со служебными a, n, s
+            "/h/cmd" -> when (val e = ControlService.run(params.filterKeys { it.startsWith("q") }.mapKeys { it.key.substring(1) })) {
+                null -> 200 to "ok"
+                ControlService.OFF -> {
+                    openAccessibility()
+                    409 to "control off"
+                }
+                else -> 409 to e
+            }
+            "/h/state" -> 200 to JSONObject()
+                .put("control", ControlService.instance != null)
+                .put("capture", CaptureService.running)
+                .put("sdk", android.os.Build.VERSION.SDK_INT)
+                .put("model", android.os.Build.MODEL)
+                .put("gestures", ControlService.notes())
+                .toString()
+            // открытый ключ Veyon от уже привязанного ПК (подпись K): дальше доску привязывают по ключу, без кода
+            "/h/trust" -> {
+                Adopt.init(app)
+                when (val e = Adopt.addKey(params["qpem"] ?: "", (params["qname"] ?: "Veyon").take(40))) {
+                    null -> 200 to "ok"
+                    else -> 400 to e
+                }
             }
             "/h/stop" -> {
                 fire("stopRequested", mapOf("host_id" to b.id))
                 200 to "ok"
             }
-            "/h/files/put" -> if (method == "POST") receive(b, params, ins, len) else 405 to "POST only"
             else -> 404 to "not found"
+        }
+    }
+
+    // служба управления выключена: открываем на доске её настройку - включают один раз руками
+    private var accAsked = 0L
+    private fun openAccessibility() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - accAsked < 30_000) return // окно не дёргаем на каждый кадр
+        accAsked = now
+        try {
+            app.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Exception) {
+            Log.w(TAG, "настройки спец. возможностей не открылись", e)
         }
     }
 
@@ -415,51 +505,5 @@ object HostLink {
         } catch (e: Exception) {
             Log.w(TAG, "приложение не открылось", e)
         }
-    }
-
-    // Файл Host -> доска: в папку приложения (широкие права не нужны), .part -> rename после сверки sha256
-    private fun receive(b: Binding, params: Map<String, String>, ins: InputStream, len: Long): Pair<Int, String> {
-        val size = params["size"]?.toLongOrNull()?.takeIf { it >= 0 } ?: return 400 to "bad size"
-        val sha = (params["sha"] ?: "").lowercase()
-        if (!Regex("[0-9a-f]{64}").matches(sha) || len != size) return 400 to "bad request"
-        if (size > MAX_FILE) return 413 to "too large"
-        val dir = File(app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "CaspianShare")
-        if (!(dir.isDirectory || dir.mkdirs()) || dir.usableSpace < size + (50L shl 20)) return 507 to "no space"
-        val clean = HostCrypto.safeName(params["name"] ?: "")
-        val ext = clean.substringAfterLast('.', "").let { if (it.isEmpty() || it == clean) "" else ".$it" }
-        val stem = clean.removeSuffix(ext)
-        var target = File(dir, clean)
-        var i = 2
-        while (target.exists() || File(dir, target.name + ".part").exists()) target = File(dir, "$stem (${i++})$ext")
-        val part = File(dir, target.name + ".part")
-        try {
-            val md = MessageDigest.getInstance("SHA-256")
-            part.outputStream().use { o ->
-                val buf = ByteArray(64 * 1024)
-                var left = size
-                while (left > 0) {
-                    val n = ins.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
-                    if (n < 0) throw java.io.EOFException()
-                    md.update(buf, 0, n)
-                    o.write(buf, 0, n)
-                    left -= n
-                }
-            }
-            if (HostCrypto.hex(md.digest()) != sha) {
-                part.delete()
-                return 422 to "bad sha"
-            }
-            if (!part.renameTo(target)) {
-                part.delete()
-                return 500 to "rename failed"
-            }
-        } catch (e: Exception) {
-            part.delete()
-            Log.w(TAG, "файл не принят: ${e.javaClass.simpleName}")
-            return 500 to "receive failed"
-        }
-        Share.recordIncoming(b.id, b.name, target)
-        fire("fileReceived", mapOf("host_id" to b.id, "name" to target.name, "size" to size))
-        return 200 to "ok"
     }
 }

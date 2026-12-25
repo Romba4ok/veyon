@@ -2,9 +2,11 @@
 
 #include <QAbstractItemModel>
 
+#include "BoardRegistry.h"
 #include "ComputerControlListModel.h"
 #include "ComputerManager.h"
 #include "FeatureManager.h"
+#include "AndroidDevices.h"
 #include "MapData.h"
 #include "NetworkObjectModel.h"
 #include "NetworkObject.h"
@@ -83,11 +85,20 @@ void MapData::collect(const QModelIndex& parent, QList<MapLocation>& locations) 
 			const auto computer = model->index(child, 0, index);
 			if (NetworkObject::Type(model->data(computer, NetworkObjectModel::TypeRole).toInt()) == NetworkObject::Type::Host)
 			{
-				location.computers.append(Computer(model->data(computer, NetworkObjectModel::UidRole).toUuid(),
-												   model->data(computer, NetworkObjectModel::NameRole).toString(),
-												   model->data(computer, NetworkObjectModel::HostAddressRole).toString(),
-												   model->data(computer, NetworkObjectModel::MacAddressRole).toString(),
-												   location.name));
+				const Computer entry(model->data(computer, NetworkObjectModel::UidRole).toUuid(),
+									 model->data(computer, NetworkObjectModel::NameRole).toString(),
+									 model->data(computer, NetworkObjectModel::HostAddressRole).toString(),
+									 model->data(computer, NetworkObjectModel::MacAddressRole).toString(), location.name);
+				// доска, заведённая в Configurator как ПК: не компьютер с Veyon
+				(BoardRegistry::instance().isBoard(entry) ? location.boards : location.computers).append(entry);
+			}
+		}
+		// доски с вкладки Configurator «Android-устройства» (отдельно от ПК)
+		for (const auto& device : AndroidDevices::load())
+		{
+			if (device.location == location.uid)
+			{
+				location.boards.append(Computer(device.uid, device.name, device.ip, device.mac, location.name));
 			}
 		}
 

@@ -4,8 +4,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:board_viewer/control_ui.dart';
-import 'package:board_viewer/files_ui.dart';
-import 'package:board_viewer/share.dart';
+import 'package:board_viewer/setup.dart';
 import 'package:board_viewer/ui.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -74,61 +73,26 @@ class FakeVideo extends StatelessWidget {
 void noop([_]) {}
 void noop2(String a, String b) {}
 
-Transfer tr(String id, String name, String status, {int size = 4200000, int sent = 0, String error = '', bool incoming = false, String phase = 'send'}) => Transfer.fromMap({
-      'id': id, 'dir': incoming ? 'in' : 'out', 'host_id': 'a1', 'host': 'teacher-605', 'name': name, 'size': size, 'sent': sent,
-      'status': status, 'phase': phase, 'error': error, 'time': DateTime(2026, 12, 2, 14, 5).millisecondsSinceEpoch, 'path': 'p',
-    });
-
-final fileTargets = [
-  const FileTarget(id: 'a1', name: 'teacher-605', canSend: true, online: true),
-  const FileTarget(id: 'a2', name: 'teacher-212', canSend: false, online: true),
-  const FileTarget(id: 'a3', name: 'library-pc', canSend: true, online: false),
-];
-
-final transfers = [
-  tr('1', 'Презентация урока 12.pptx', 'sending', size: 48000000, sent: 17000000),
-  tr('2', 'Задания-контрольная-работа-по-математике-для-9-класса-вариант-2.pdf', 'queued', size: 900000),
-  tr('3', 'Фото доски.jpg', 'error', error: 'no_space'),
-  tr('4', 'Отчёт.docx', 'done', size: 380000),
-  tr('5', 'Видео с урока.mp4', 'error', size: 1900000000, error: 'too_large'),
-  tr('6', 'Список класса.xlsx', 'done', size: 52000, incoming: true),
-  tr('7', 'scan.png', 'canceled'),
-];
-
-FilesView filesView(List<Transfer> t, {String? target = 'a1', List<FileTarget>? targets}) => FilesView(
-      tabs: MainTabs(files: true, active: t.where((x) => x.active).length, onChanged: noop),
-      targets: targets ?? fileTargets,
-      target: target,
-      transfers: t,
-      onTarget: noop,
-      onPick: () {},
-      onCancel: noop,
-      onRetry: noop,
-      onOpen: noop,
-      onDelete: noop,
-      onClear: () {},
-      onAdd: () {},
-      now: DateTime(2026, 12, 2, 15),
-    );
-
-Widget controlScene(CtlSection s, {bool touchpad = false, bool panel = true}) => Stack(children: [
+Widget controlScene({DockEdge edge = DockEdge.bottom, CtlMenu? menu, bool touchpad = false, bool slides = false, bool collapsed = false}) => Stack(children: [
       const Positioned.fill(child: FakeVideo()),
-      Positioned(top: 0, left: 0, right: 0, child: ControlPill(visible: !panel, onTap: () {})),
-      Positioned(
-        top: 0,
-        left: 0,
-        right: 0,
-        child: ControlBar(
-          visible: panel,
+      Positioned.fill(
+        child: ControlDock(
           title: 'Кабинет 605',
+          quality: '1280×720 · 30 к/с',
+          onChangeHost: () {},
+          edge: edge,
           touchpad: touchpad,
-          section: s,
+          menu: menu,
+          slides: slides,
+          collapsed: collapsed,
+          onEdge: noop,
           onTouchpad: noop,
-          onSection: noop,
+          onMenu: noop,
+          onSlides: noop,
+          onCollapsed: noop,
           onKey: noop,
           onCombo: noop,
           onText: noop2,
-          onExit: () {},
         ),
       ),
     ]);
@@ -178,21 +142,29 @@ final scenes = <String, Widget>{
           onChange: noop),
     ),
   ]),
-  'control-keys': controlScene(CtlSection.keys),
-  'control-combos': controlScene(CtlSection.combos, touchpad: true),
-  'control-slides': controlScene(CtlSection.slides),
-  'control-text': controlScene(CtlSection.text),
-  'control-pill': controlScene(CtlSection.keys, panel: false),
-  'files': filesView(transfers),
-  'files-empty': filesView(const []),
-  'files-no-perm': filesView(const [], target: 'a2'),
-  'files-no-hosts': filesView(const [], targets: const [], target: null),
+  'control-bottom': controlScene(),
+  'control-bottom-pad': controlScene(touchpad: true),
+  'control-input': controlScene(menu: CtlMenu.input),
+  'control-keys': controlScene(menu: CtlMenu.keys),
+  'control-combos': controlScene(menu: CtlMenu.combos, touchpad: true),
+  'control-text': controlScene(menu: CtlMenu.text),
+  'control-left': controlScene(edge: DockEdge.left),
+  'control-left-input': controlScene(edge: DockEdge.left, menu: CtlMenu.input),
+  'control-right-keys': controlScene(edge: DockEdge.right, menu: CtlMenu.keys),
+  'control-info': controlScene(menu: CtlMenu.info),
+  'control-right-info': controlScene(edge: DockEdge.right, menu: CtlMenu.info),
+  'control-slides': controlScene(slides: true),
+  'control-collapsed': controlScene(collapsed: true),
+  'control-collapsed-right': controlScene(edge: DockEdge.right, collapsed: true),
+  'setup': Stack(children: [
+    const Positioned.fill(child: FakeVideo()),
+    Center(child: SetupDialog(initial: (control: false, install: false, sdk: 33), poll: () async => null, open: (_) async {})),
+  ]),
+  'setup-half': Center(child: SetupDialog(initial: (control: true, install: false, sdk: 30), poll: () async => null, open: (_) async {})),
   'toast': const Stack(children: [
     Positioned.fill(child: FakeVideo()),
     Positioned.fill(child: ToastPill(text: 'Компьютером уже управляет другая доска. Попробуйте позже.')),
   ]),
-  'hosts-tabs': HostsView(
-      tabs: MainTabs(files: false, active: 2, onChanged: noop), items: hosts, deviceIp: '192.168.0.157', onView: noop, onControl: noop, onAdd: noop, onRemove: noop),
 };
 
 Future<void> save(WidgetTester t, String name, double dpr) async {
@@ -272,7 +244,7 @@ void main() {
       expect(await r, isTrue);
     });
 
-    testWidgets('control disabled without permission $sizeName', (t) async {
+    testWidgets('single show button $sizeName', (t) async {
       t.view.physicalSize = size * dpr;
       t.view.devicePixelRatio = dpr;
       addTearDown(t.view.reset);
@@ -285,8 +257,8 @@ void main() {
         onRemove: noop,
       )));
       await t.pump(const Duration(milliseconds: 700));
-      await t.tap(find.text('Управление'), warnIfMissed: false);
-      await t.tap(find.text('Просмотр'));
+      expect(find.text('Управление'), findsNothing); // выбора нет: управление включается само, если ПК разрешил
+      await t.tap(find.text('Показать'));
       await t.pump();
       expect(taps, ['view']);
     });

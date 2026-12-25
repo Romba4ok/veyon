@@ -71,7 +71,8 @@ private:
 	MapWidget* m_map;
 	ComputersPage* m_computers;
 	SettingsPage* m_settings;
-	BoardsPage* m_boards;
+	BoardsPage* m_boards;	// нет в версии только для показа
+	QWidget* m_android = nullptr;
 	QStackedWidget* m_pages;
 	QButtonGroup* m_navigation;
 	QWidget* m_sidebar = nullptr;

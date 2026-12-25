@@ -602,7 +602,7 @@ class Candidate {
 
 typedef HostTap = void Function(HostItem h);
 
-/// Карточка ПК: название, доступность, «Просмотр» и «Управление» (без права управления неактивна), удаление привязки.
+/// Карточка ПК: название, доступность, «Показать» (управление включается само, если ПК разрешил), удаление привязки.
 class HostCard extends StatelessWidget {
   const HostCard({super.key, required this.item, required this.onView, required this.onControl, required this.onRemove});
   final HostItem item;
@@ -660,13 +660,7 @@ class HostCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(child: PrimaryButton(label: 'Просмотр', onPressed: () => onView(h), dense: true)),
-              const SizedBox(width: 10),
-              Expanded(child: SecondaryButton(label: 'Управление', onPressed: h.canControl ? () => onControl(h) : null, dense: true)),
-            ],
-          ),
+          PrimaryButton(label: 'Показать', onPressed: () => onView(h), dense: true),
         ],
       ),
     );
@@ -736,14 +730,14 @@ class EmptyState extends StatelessWidget {
           Text('Нет привязанных компьютеров', style: compact ? T.h2 : T.h1, textAlign: TextAlign.center),
           const SizedBox(height: 8),
           Text(
-            'Компьютер привязывается к доске один раз: на компьютере в Veyon Master («Android-устройства» → «Добавить») появится код, здесь введите его.',
+            'Компьютер привяжется сам: загрузите сюда ключ администратора (открытый ключ Veyon), а доску заведите в Veyon Configurator с её MAC-адресом.',
             style: compact ? T.small : T.lead.copyWith(fontSize: 16),
             textAlign: TextAlign.center,
           ),
           // на телефоне эта же кнопка всегда видна внизу экрана, второй раз её не повторяем
           if (!compact) ...[
             const SizedBox(height: 22),
-            PrimaryButton(label: 'Добавить компьютер', icon: Icons.add_rounded, onPressed: onAdd),
+            PrimaryButton(label: 'Ключ администратора', icon: Icons.key_rounded, onPressed: onAdd),
           ],
         ],
       ),
@@ -762,14 +756,12 @@ class HostsView extends StatelessWidget {
     required this.onAdd,
     required this.onRemove,
     this.deviceIp,
-    this.tabs,
   });
 
-  final Widget? tabs; // вкладки «Компьютеры / Файлы» под шапкой
   final List<HostItem> items; // последний выбранный - первым
   final String? deviceIp;
   final HostTap onView, onControl, onRemove;
-  final VoidCallback onAdd;
+  final VoidCallback onAdd; // «Ключ администратора»: компьютеры привязываются по ключу Veyon, без кода (lib/setup.dart)
 
   @override
   Widget build(BuildContext context) {
@@ -790,7 +782,6 @@ class HostsView extends StatelessWidget {
                 SearchIndicator(count: online, compact: compact),
               ],
             ),
-            ?tabs,
             Expanded(
               child: items.isEmpty
                   ? Padding(padding: EdgeInsets.fromLTRB(pad, 0, pad, 24), child: EmptyState(onAdd: onAdd, compact: compact))
@@ -839,7 +830,7 @@ class HostsView extends StatelessWidget {
                   ? Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        PrimaryButton(label: 'Добавить компьютер', icon: Icons.add_rounded, onPressed: onAdd, expand: true),
+                        PrimaryButton(label: 'Ключ администратора', icon: Icons.key_rounded, onPressed: onAdd, expand: true),
                         const SizedBox(height: 10),
                         DeviceIp(deviceIp),
                       ],
@@ -848,7 +839,7 @@ class HostsView extends StatelessWidget {
                       children: [
                         Expanded(child: Align(alignment: Alignment.centerLeft, child: DeviceIp(deviceIp))),
                         const SizedBox(width: 24),
-                        PrimaryButton(label: 'Добавить компьютер', icon: Icons.add_rounded, onPressed: onAdd),
+                        PrimaryButton(label: 'Ключ администратора', icon: Icons.key_rounded, onPressed: onAdd),
                       ],
                     ),
             ),

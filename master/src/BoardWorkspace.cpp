@@ -304,8 +304,13 @@ BoardWorkspace::BoardWorkspace(BoardLink& link, QWidget* parent) :
 	// трансляция на устройство
 	auto cast = panel(QStringLiteral("Трансляция на устройство"), Icon::Cast);
 	auto showMine = button(QStringLiteral("Показать экран этого ПК"), "workCast", Icon::Device, "primary");
-	showMine->setEnabled(false);
-	showMine->setToolTip(QStringLiteral("Для этого нужна трансляция экрана ПК: она будет добавлена следующим этапом."));
+	connect(showMine, &QPushButton::clicked, this, [this]() {
+		Board board;
+		if (m_link.find(m_ip, board))
+		{
+			emit castRequested(board.id);
+		}
+	});
 	auto uncast = button(QStringLiteral("Вернуть прежний ПК"), "workUncast", Icon::Undo);
 	connect(uncast, &QPushButton::clicked, this, [this]() { send({{QStringLiteral("c"), QStringLiteral("uncast")}}, QStringLiteral("Устройство возвращается к своему ПК")); });
 	m_commands << uncast;

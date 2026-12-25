@@ -59,8 +59,14 @@ QString FloorPlan::toJson() const
 		{
 			desks.append(seatToJson(desk));
 		}
+		QJsonObject boards;
+		for (auto seat = it->boards.constBegin(); seat != it->boards.constEnd(); ++seat)
+		{
+			boards[seat.key()] = seatToJson(seat.value());
+		}
 		layouts[it.key().toString()] = QJsonObject{
 			{QStringLiteral("computers"), computers},
+			{QStringLiteral("boards"), boards},
 			{QStringLiteral("desks"), desks},
 			{QStringLiteral("doorSide"), it->doorSide},
 			{QStringLiteral("doorPosition"), it->doorPosition}};
@@ -116,6 +122,11 @@ FloorPlan FloorPlan::fromJson(const QString& json)
 		for (const auto& desk : desks)
 		{
 			layout.desks.append(seatFromJson(desk));
+		}
+		const auto boards = object[QStringLiteral("boards")].toObject();
+		for (auto seat = boards.constBegin(); seat != boards.constEnd(); ++seat)
+		{
+			layout.boards[seat.key()] = seatFromJson(seat.value());
 		}
 		layout.doorSide = qBound(0, object[QStringLiteral("doorSide")].toInt(2), 3);
 		layout.doorPosition = qBound(0.0, object[QStringLiteral("doorPosition")].toDouble(0.08), 1.0);

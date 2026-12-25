@@ -78,6 +78,8 @@ public:
 	void refresh();
 	// окно «Подключить устройство»; ip — устройство, выбранное заранее
 	void connectDevice(const QString& ip = QString());
+	// окно «Показать мой экран»; boards — id устройств, на которых показ начинается сразу
+	void castScreen(const QStringList& boards = {});
 	// рабочее место устройства и возврат к списку
 	void openWorkspace(const QString& ip);
 	void showList();

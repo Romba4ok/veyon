@@ -14,6 +14,7 @@
 #include <QStyle>
 #include <QVBoxLayout>
 
+#include "BoardCastDialog.h"
 #include "BoardConnectDialog.h"
 #include "BoardDialogs.h"
 #include "BoardShot.h"
@@ -255,6 +256,11 @@ BoardsPage::BoardsPage(QWidget* parent) :
 	titles->addWidget(label(QStringLiteral("Устройства"), "title"));
 	titles->addWidget(label(QStringLiteral("Управляйте Android-устройствами легко и удобно"), "muted"));
 	head->addLayout(titles, 1);
+	auto castButton = button(QStringLiteral("Показать мой экран"), "boardsCast", "outline");
+	castButton->setIconSize({20, 20});
+	MapTheme::setPicture(castButton, Icon::Cast);
+	head->addWidget(castButton, 0, Qt::AlignTop);
+	connect(castButton, &QPushButton::clicked, this, [this]() { castScreen(); });
 	auto connectButton = button(QStringLiteral("Подключить устройство"), "boardsConnect", "primary");
 	connectButton->setIconSize({20, 20});
 	MapTheme::setPicture(connectButton, Icon::Plus);
@@ -330,7 +336,7 @@ BoardsPage::BoardsPage(QWidget* parent) :
 	const struct { const char* name; const char* text; Icon icon; const char* kind; const char* hint; } group[] = {
 		{"groupWake", "Разбудить", Icon::Sun, "outline", nullptr},
 		{"groupSleep", "Погасить", Icon::Moon, "outline", nullptr},
-		{"groupCast", "Показать мой экран", Icon::Cast, "outline", "Трансляция экрана ПК будет добавлена следующим этапом."},
+		{"groupCast", "Показать мой экран", Icon::Cast, "outline", nullptr},
 		{"groupUncast", "Вернуть ПК", Icon::Undo, "outline", nullptr},
 		{"groupMessage", "Сообщение", Icon::Message, "outline", nullptr},
 		{"groupUpdate", "Обновить приложение", Icon::Download, "outline", "Раздача APK с этого ПК будет добавлена следующим этапом."},
@@ -375,6 +381,18 @@ BoardsPage::BoardsPage(QWidget* parent) :
 	});
 	connect(action("groupSleep"), &QPushButton::clicked, this, [this]() {
 		runGroup(QStringLiteral("Погасить"), {{QStringLiteral("c"), QStringLiteral("sleep")}});
+	});
+	connect(action("groupCast"), &QPushButton::clicked, this, [this]() {
+		QStringList boards;
+		for (const auto& ip : selected())
+		{
+			Board board;
+			if (m_link.find(ip, board))
+			{
+				boards << board.id;
+			}
+		}
+		castScreen(boards);
 	});
 	connect(action("groupUncast"), &QPushButton::clicked, this, [this]() {
 		runGroup(QStringLiteral("Вернуть ПК"), {{QStringLiteral("c"), QStringLiteral("uncast")}});
@@ -426,6 +444,7 @@ BoardsPage::BoardsPage(QWidget* parent) :
 	});
 	connect(m_search, &QLineEdit::textChanged, this, &BoardsPage::rebuild);
 	connect(m_workspace, &BoardWorkspace::backRequested, this, &BoardsPage::showList);
+	connect(m_workspace, &BoardWorkspace::castRequested, this, [this](const QString& board) { castScreen({board}); });
 
 	m_shots.setInterval(3000);
 	connect(&m_shots, &QTimer::timeout, this, [this]() {
@@ -458,6 +477,14 @@ QStringList BoardsPage::selected() const
 		}
 	}
 	return result;
+}
+
+
+void BoardsPage::castScreen(const QStringList& boards)
+{
+	MapTheme::Scrim scrim(window());
+	BoardCastDialog dialog(boards, window());
+	dialog.exec();
 }
 
 

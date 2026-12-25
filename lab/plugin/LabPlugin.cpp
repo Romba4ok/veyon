@@ -35,6 +35,7 @@
 #include "FeatureWorkerManager.h"
 #include "HostAddress.h"
 #include "BuiltinFeatures.h"
+#include "AndroidDevicesPage.h"
 #include "LabPlugin.h"
 #include "SystemTrayIcon.h"
 #include "LessonBlock.h"
@@ -1182,4 +1183,11 @@ void LabPlugin::install(VeyonMasterInterface& master, const ComputerControlInter
 			}
 		}
 	});
+}
+
+
+
+ConfigurationPage* LabPlugin::createConfigurationPage()
+{
+	return new AndroidDevicesPage;
 }

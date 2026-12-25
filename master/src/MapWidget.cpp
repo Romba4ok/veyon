@@ -26,11 +26,20 @@
 #include <QVBoxLayout>
 #include <QWidgetAction>
 
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QDateTime>
+#include "BoardRegistry.h"
+#include "BoardAdopt.h"
+#include "BoardHost.h"
+#include "BoardScreenDialog.h"
+#include "SharedPlan.h"
 #include "CommandBar.h"
 #include "Filesystem.h"
 #include "FloorCanvas.h"
 #include "MapTheme.h"
 #include "MapWidget.h"
+#include "OwnComputers.h"
 #include "RoomCanvas.h"
 #include "UserConfig.h"
 #include "VeyonConfiguration.h"
@@ -301,7 +310,7 @@ MapWidget::MapWidget(MapData& data, UserConfig& config, QWidget* parent) :
 	QStackedWidget(parent),
 	m_data(data),
 	m_config(config),
-	m_plan(FloorPlan::fromJson(config.floorPlan()))
+	m_plan(FloorPlan::fromJson(SharedPlan::read(config)))
 {
 	addWidget(createOverviewPage());
 	addWidget(createFloorEditorPage());
@@ -318,7 +327,7 @@ MapWidget::MapWidget(MapData& data, UserConfig& config, QWidget* parent) :
 void MapWidget::reload()
 {
 	m_dirty = false;
-	m_plan = FloorPlan::fromJson(m_config.floorPlan());
+	m_plan = FloorPlan::fromJson(SharedPlan::read(m_config));
 	setFloorIndex(0);
 	setCurrentIndex(OverviewPage);
 }
@@ -330,6 +339,10 @@ void MapWidget::setActive(bool active)
 	m_active = active;
 	if (active)
 	{
+		QTimer::singleShot(0, this, &MapWidget::loadBoards); // состояние досок для счётчиков кабинетов
+	}
+	if (active)
+	{
 		refreshWatch();
 		refresh();
 		m_timer.start(1000);
@@ -337,6 +350,7 @@ void MapWidget::setActive(bool active)
 	else
 	{
 		m_timer.stop();
+		m_boardTimer.stop();
 		m_data.watch({}, false);
 	}
 }
@@ -372,6 +386,7 @@ void MapWidget::showOverview()
 
 	setCurrentIndex(OverviewPage);
 	setFloorIndex(m_floor);
+	loadBoards();
 }
 
 
@@ -390,6 +405,8 @@ void MapWidget::showRoom(QUuid location, QUuid computer)
 
 	const auto computers = m_data.location(location).computers;
 	m_roomCanvas->setRoom(&m_shownLayout, computers);
+	applyBoards();
+	loadBoards();
 
 	const auto floorName = m_floor < m_plan.floors.size() ? m_plan.floors[m_floor].name : QString();
 	const auto number = QRegularExpression(QStringLiteral("^(\\d+) этаж$")).match(floorName).captured(1);
@@ -479,6 +496,8 @@ void MapWidget::editPlacement(QUuid location)
 	setCurrentIndex(PlacementPage);
 
 	m_placementCanvas->setRoom(&m_editedLayout, m_data.location(location).computers);
+	applyBoards();
+	loadBoards();
 	m_placementSelectTool->setChecked(true);
 	m_placementCanvas->setTool(RoomCanvas::Tool::Select);
 	m_placementSubtitle->setText(roomTitle(location));
@@ -491,15 +510,18 @@ void MapWidget::editPlacement(QUuid location)
 
 ComputerControlInterfaceList MapWidget::selectedInterfaces() const
 {
+	ComputerControlInterfaceList result;
 	if (currentIndex() == RoomPage)
 	{
-		const auto controlInterface = m_data.controlInterface(m_roomCanvas->selectedComputer());
-		if (controlInterface)
+		for (const auto& computer : m_roomCanvas->selectedComputers())
 		{
-			return {controlInterface};
+			if (const auto controlInterface = m_data.controlInterface(computer))
+			{
+				result.append(controlInterface);
+			}
 		}
 	}
-	return {};
+	return result;
 }
 
 
@@ -876,7 +898,10 @@ QWidget* MapWidget::createRoomPage()
 			m_roomCanvas->selectComputer({});
 			refreshRoom();
 		},
-		{},
+		[this]() {
+			m_roomCanvas->selectAllComputers();
+			refreshRoom();
+		},
 		[](int shown) {
 			return shown == 0 ? QStringLiteral("Нет компьютеров") : QStringLiteral("Все ПК кабинета: %1").arg(shown);
 		},
@@ -899,6 +924,20 @@ QWidget* MapWidget::createRoomPage()
 	rows->addWidget(m_commandBar);
 
 	m_roomCanvas = new RoomCanvas(m_data, false);
+	// доска на схеме кабинета: щелчок открывает её экран (смотреть и управлять мышью)
+	connect(m_roomCanvas, &RoomCanvas::boardActivated, this, [this](const QString& id) {
+		QString name = id;
+		for (const auto& row : std::as_const(m_boardRows))
+		{
+			if (row.id == id)
+			{
+				name = row.name;
+			}
+		}
+		auto dialog = new BoardScreenDialog(id, name, window());
+		dialog->setAttribute(Qt::WA_DeleteOnClose);
+		dialog->show();
+	});
 	m_roomCanvas->setAccessibleName(QStringLiteral("План кабинета: стрелки выбирают компьютер, Enter открывает экран"));
 	rows->addWidget(m_roomCanvas, 1);
 
@@ -914,6 +953,93 @@ QWidget* MapWidget::createRoomPage()
 	m_computerCallout->rows->addWidget(m_computerState, 0, Qt::AlignLeft);
 	m_computerCallout->rows->addWidget(m_viewButton);
 	m_computerCallout->rows->addWidget(m_controlButton);
+
+	// выбранная доска: состояние и действия, как у ПК (двойной щелчок по доске открывает её экран)
+	m_boardCallout = new Callout(m_roomCanvas);
+	m_boardCallout->setObjectName(QStringLiteral("boardCallout"));
+	m_boardName = label({}, "subheading");
+	m_boardState = label({}, "offline");
+	auto boardScreen = button(QStringLiteral("Экран доски"), "boardScreen", "primary");
+	setPicture(boardScreen, Icon::Monitor);
+	m_boardCast = button(QStringLiteral("Показать мой экран"), "boardCast");
+	setPicture(m_boardCast, Icon::Cast);
+	m_boardCallout->rows->addWidget(m_boardName);
+	m_boardCallout->rows->addWidget(m_boardState, 0, Qt::AlignLeft);
+	m_boardCallout->rows->addWidget(boardScreen);
+	m_boardCallout->rows->addWidget(m_boardCast);
+	auto boardPower = button(QStringLiteral("Выключить доску"), "boardPower");
+	setPicture(boardPower, Icon::Power);
+	m_boardCallout->rows->addWidget(boardPower);
+	m_boardWake = button(QStringLiteral("Включить доску"), "boardWake", "primary");
+	setPicture(m_boardWake, Icon::Power);
+	m_boardWake->setToolTip(QStringLiteral("Включение по сети (Wake-on-LAN): работает, если это разрешено в настройках доски"));
+	m_boardCallout->rows->addWidget(m_boardWake);
+	m_boardPower = boardPower;
+	connect(m_boardWake, &QPushButton::clicked, this, [this]() {
+		const auto id = m_roomCanvas->selectedBoard();
+		if (m_boardHost == nullptr || id.isEmpty())
+		{
+			return;
+		}
+		QString mac, ip;
+		for (const auto& row : std::as_const(m_boardRows))
+		{
+			if (row.id == id)
+			{
+				mac = row.mac;
+				ip = row.ip;
+			}
+		}
+		// MAC из Configurator - для доски, которую ПК ещё ни разу не видел в сети
+		m_boardHost->call(QStringLiteral("/api/board/wake"),
+						  QJsonDocument(QJsonObject{{QStringLiteral("dev_id"), id.startsWith(QLatin1String("cfg:")) ? QString() : id},
+													{QStringLiteral("mac"), mac}, {QStringLiteral("ip"), ip}}).toJson(QJsonDocument::Compact),
+						  [this](const QJsonObject&, const QString& error) {
+			QMessageBox::information(this, QStringLiteral("Доска"),
+									 error.isEmpty() ? QStringLiteral("Пакет включения отправлен. Если доска умеет включаться по сети, через минуту-две она будет в сети.") : error);
+		});
+	});
+	connect(boardPower, &QPushButton::clicked, this, [this]() {
+		const auto id = m_roomCanvas->selectedBoard();
+		if (m_boardHost == nullptr || id.isEmpty() ||
+			MapTheme::confirmDestructive(this, QStringLiteral("Выключить доску?"),
+										 QStringLiteral("Доска выключится полностью. Включить её снова можно только кнопкой на самой доске или её пультом."),
+										 QStringLiteral("Выключить")) == false)
+		{
+			return;
+		}
+		const auto body = QJsonDocument(QJsonObject{{QStringLiteral("dev_id"), id}, {QStringLiteral("cmd"), QJsonObject{{QStringLiteral("c"), QStringLiteral("poweroff")}}}})
+							  .toJson(QJsonDocument::Compact);
+		m_boardHost->call(QStringLiteral("/api/board/cmd"), body, [this](const QJsonObject&, const QString& error) {
+			if (error.isEmpty() == false)
+			{
+				QMessageBox::warning(this, QStringLiteral("Доска"), error);
+			}
+		}, 15000);
+	});
+	connect(boardScreen, &QPushButton::clicked, this, [this]() { Q_EMIT m_roomCanvas->boardActivated(m_roomCanvas->selectedBoard()); });
+	connect(m_boardCast, &QPushButton::clicked, this, [this]() {
+		const auto id = m_roomCanvas->selectedBoard();
+		if (m_boardHost == nullptr || id.isEmpty())
+		{
+			return;
+		}
+		const bool live = m_boardCast->property("live").toBool();
+		const auto body = live ? QJsonDocument(QJsonObject{{QStringLiteral("dev_id"), id}}).toJson(QJsonDocument::Compact)
+							   : QJsonDocument(QJsonObject{{QStringLiteral("dev_ids"), QJsonArray{id}}}).toJson(QJsonDocument::Compact);
+		m_boardCast->setEnabled(false);
+		m_boardHost->call(live ? QStringLiteral("/api/cast/stop") : QStringLiteral("/api/cast/start"), body,
+						  [this](const QJsonObject&, const QString& error) {
+			m_boardCast->setEnabled(true);
+			if (error.isEmpty() == false)
+			{
+				QMessageBox::warning(this, QStringLiteral("Доска"), error);
+			}
+			loadBoards();
+		}, 30000);
+	});
+	connect(m_roomCanvas, &RoomCanvas::selectionChanged, this, &MapWidget::refreshBoardCallout);
+	connect(m_roomCanvas, &RoomCanvas::viewChanged, this, &MapWidget::refreshBoardCallout);
 
 	connect(m_backButton, &QPushButton::clicked, this, &MapWidget::showOverview);
 	connect(m_roomBox, &QComboBox::activated, this, [this]() { showRoom(m_roomBox->currentData().toUuid()); });
@@ -1197,12 +1323,14 @@ void MapWidget::refreshOverview()
 
 	const auto location = m_data.location(room->location);
 	const auto linked = location.uid.isNull() == false;
-	const auto online = onlineCount(m_data, location.computers);
+	const auto boards = boardCount(location.name);
+	const auto online = onlineCount(m_data, location.computers) + boards.first;
 	m_roomName->setText(QStringLiteral("Кабинет %1").arg(room->number));
 	m_roomSummary->setText(linked ? QStringLiteral("<span style='color:%1'>%2 в сети</span> · "
-												   "<span style='color:%3'>%4 не в сети</span>")
+												   "<span style='color:%3'>%4 не в сети</span>%5")
 										.arg(MapTheme::SuccessText.name()).arg(online)
-										.arg(MapTheme::TextSecondary.name()).arg(location.computers.size() - online)
+										.arg(MapTheme::TextSecondary.name()).arg(location.computers.size() + boards.second - online)
+										.arg(boards.second ? QStringLiteral("<br>Доска: %1").arg(boards.first ? QStringLiteral("в сети") : QStringLiteral("не в сети")) : QString())
 								  : QStringLiteral("Не связан с Veyon"));
 	m_openRoomButton->setEnabled(linked);
 	m_roomCallout->pointAt(m_floorCanvas->selectedRect(), false);
@@ -1213,9 +1341,12 @@ void MapWidget::refreshOverview()
 void MapWidget::refreshRoom()
 {
 	const auto computers = m_data.location(m_location).computers;
-	const auto online = onlineCount(m_data, computers);
+	// доски кабинета считаются вместе с ПК: включена - «в сети», выключена или закрыто приложение - «не в сети»
+	const auto boards = boardCount(m_data.location(m_location).name);
+	const auto online = onlineCount(m_data, computers) + boards.first;
 	m_onlineChip->setText(QStringLiteral("%1 в сети").arg(online));
-	m_offlineChip->setText(QStringLiteral("%1 не в сети").arg(computers.size() - online));
+	m_offlineChip->setText(QStringLiteral("%1 не в сети").arg(computers.size() + boards.second - online));
+	m_onlineChip->setToolTip(boards.second ? QStringLiteral("Вместе с интерактивной доской") : QString());
 
 	const auto selected = m_roomCanvas->selectedComputer();
 	QString name;
@@ -1454,9 +1585,336 @@ void MapWidget::addFloor()
 
 
 
+void MapWidget::loadBoards()
+{
+	if (BoardHost::castOnly() == false)
+	{
+		return; // доски на схеме - только в версии с трансляцией (caspian-host.exe рядом с Master)
+	}
+	if (m_boardHost == nullptr)
+	{
+		m_boardHost = new BoardHost(this);
+		m_boardTimer.setInterval(5000);
+		connect(&m_boardTimer, &QTimer::timeout, this, &MapWidget::loadBoards);
+		connect(m_boardHost, &BoardHost::changed, this, [this]() {
+			if (m_boardHost->state().ready && m_boardTimer.isActive() == false)
+			{
+				m_boardTimer.start();
+				loadBoards();
+			}
+		});
+		m_boardHost->begin(false);
+		// таймер идёт всё время, пока открыта «Карта кабинетов»: иначе первый вызов, пришедший до показа окна, его
+		// останавливал, и доски на схеме этажа появлялись только после захода в кабинет
+		m_boardTimer.start();
+		if (m_boardHost->state().ready == false)
+		{
+			return;
+		}
+	}
+	if (m_active == false)
+	{
+		m_boardTimer.stop();
+		return;
+	}
+	if (isVisible() == false)
+	{
+		return;
+	}
+	if (m_boardTimer.isActive() == false)
+	{
+		m_boardTimer.start();
+	}
+	if (m_boardHost->state().ready == false)
+	{
+		return;
+	}
+	m_boardHost->call(QStringLiteral("/api/cast"), {}, [this](const QJsonObject& cast, const QString& error) {
+		if (error.isEmpty() == false)
+		{
+			return;
+		}
+		m_boardRows.clear();
+		for (const auto& value : cast.value(QStringLiteral("devices")).toArray())
+		{
+			const auto device = value.toObject();
+			m_boardRows.append({device.value(QStringLiteral("dev_id")).toString(), device.value(QStringLiteral("name")).toString(),
+								device.value(QStringLiteral("room")).toString(), device.value(QStringLiteral("ip")).toString(),
+								BoardRegistry::normalMac(device.value(QStringLiteral("mac")).toString()),
+								device.value(QStringLiteral("online")).toBool(), device.value(QStringLiteral("viewing")).toBool()});
+		}
+		// доски из Configurator: кабинет и MAC - оттуда; заведённая, но не привязанная - тоже на схеме (серая)
+		m_locations = m_data.locations();
+		for (const auto& location : std::as_const(m_locations))
+		{
+			for (const auto& entry : location.boards)
+			{
+				const auto mac = BoardRegistry::normalMac(entry.macAddress());
+				bool linked = false;
+				for (auto& row : m_boardRows)
+				{
+					if ((mac.isEmpty() == false && row.mac == mac) || (entry.hostName().isEmpty() == false && row.ip == entry.hostName()))
+					{
+						row.room = location.name;
+						if (row.mac.isEmpty())
+						{
+							row.mac = mac;
+						}
+						linked = true;
+					}
+				}
+				if (linked == false)
+				{
+					m_boardRows.append({QStringLiteral("cfg:") + entry.networkObjectUid().toString(), entry.displayName(), location.name,
+										entry.hostName(), mac, false, false});
+					// привязываем по ключу Veyon сами (если на доске загружен открытый ключ), как в «Трансляции»
+					BoardAdopt::tryAdopt(*m_boardHost, entry.hostName(), mac, [this](bool ok) {
+						if (ok)
+						{
+							loadBoards();
+						}
+					});
+				}
+			}
+		}
+		// для разбора «доска не видна на схеме»: что пришло от программы трансляции (пишется только при изменении)
+		QString summary;
+		for (const auto& row : std::as_const(m_boardRows))
+		{
+			summary += QStringLiteral("%1 [%2] %3%4; ").arg(row.name, row.room, row.online ? QStringLiteral("в сети") : QStringLiteral("не в сети"),
+															row.live ? QStringLiteral(", показ") : QString());
+		}
+		if (summary != m_boardSummary)
+		{
+			m_boardSummary = summary;
+			vWarning() << "доски для карты:" << summary << "кабинет на экране:" << m_data.location(m_location).name;
+		}
+		applyBoards();
+		nextBoardShot();
+	});
+}
+
+
+
+QUuid MapWidget::teacherRoom(QString* name) const
+{
+	const auto now = QDateTime::currentMSecsSinceEpoch();
+	if (m_teacherRoomAt == 0 || now - m_teacherRoomAt > 30000)
+	{
+		m_teacherRoomAt = now;
+		m_teacherRoom = findTeacherRoom(&m_teacherName);
+	}
+	if (name)
+	{
+		*name = m_teacherName;
+	}
+	return m_teacherRoom;
+}
+
+
+
+QUuid MapWidget::findTeacherRoom(QString* name) const
+{
+	// имя этого ПК без поиска в сети (в mapcheck подменяется)
+	const auto local = qEnvironmentVariableIsSet("MAPCHECK_HOSTNAME") ? qEnvironmentVariable("MAPCHECK_HOSTNAME") : QHostInfo::localHostName();
+	*name = local;
+	const auto locations = m_locations.isEmpty() ? m_data.locations() : m_locations;
+	// ПК преподавателя заведён в каталоге Veyon
+	if (qEnvironmentVariableIsSet("MAPCHECK_HOSTNAME") == false)
+	{
+		const auto addresses = QNetworkInterface::allAddresses();
+		for (const auto& location : locations)
+		{
+			for (const auto& computer : location.computers)
+			{
+				if (isOwnComputerName(computer.hostName(), local, addresses))
+				{
+					return location.uid;
+				}
+			}
+		}
+	}
+	// номер кабинета в имени ПК: Teacher-604, 604-teacher, PREP604
+	static const QRegularExpression digits(QStringLiteral("\\d{2,4}"));
+	auto match = digits.globalMatch(local);
+	while (match.hasNext())
+	{
+		const auto number = match.next().captured();
+		const QRegularExpression word(QStringLiteral("(^|\\D)%1(\\D|$)").arg(number));
+		for (const auto& location : locations)
+		{
+			if (word.match(location.name).hasMatch())
+			{
+				return location.uid;
+			}
+		}
+		for (const auto& floor : m_plan.floors)
+		{
+			for (const auto& room : floor.rooms)
+			{
+				if (room.number.trimmed() == number && room.location.isNull() == false)
+				{
+					return room.location;
+				}
+			}
+		}
+	}
+	return {};
+}
+
+
+
+QPair<int, int> MapWidget::boardCount(const QString& room) const
+{
+	int online = 0, total = 0;
+	for (const auto& row : m_boardRows)
+	{
+		if (room.isEmpty() == false && row.room == room)
+		{
+			++total;
+			online += row.online ? 1 : 0;
+		}
+	}
+	return {online, total};
+}
+
+
+
+void MapWidget::applyBoards()
+{
+	// доска стоит в кабинете, который ей выбрали в «Трансляции» (по названию кабинета Veyon)
+	const auto room = m_data.location(m_location).name;
+	QList<RoomCanvas::BoardMark> marks;
+	// проверка mapcheck room: ненастоящие доски «id|имя;...» в показанном кабинете
+	for (const auto& item : qEnvironmentVariable("MAPCHECK_BOARDS").split(QLatin1Char(';'), Qt::SkipEmptyParts))
+	{
+		marks.append({item.section(QLatin1Char('|'), 0, 0), item.section(QLatin1Char('|'), 1, 1), item.section(QLatin1Char('|'), 2, 2) == QLatin1String("live"), true, {}});
+	}
+	for (const auto& row : std::as_const(m_boardRows))
+	{
+		if (room.isEmpty() == false && row.room == room)
+		{
+			marks.append({row.id, row.name, row.live, row.online, m_boardShots.value(row.id)});
+		}
+	}
+	// этот ПК преподавателя - только в своём кабинете: где стоит, управлять им отсюда не нужно
+	QString teacherName;
+	if (m_location.isNull() == false && teacherRoom(&teacherName) == m_location)
+	{
+		RoomCanvas::BoardMark teacher;
+		teacher.id = RoomCanvas::teacherId();
+		teacher.name = teacherName;
+		teacher.teacher = true;
+		marks.append(teacher);
+	}
+	m_roomCanvas->setBoards(marks);
+	m_placementCanvas->setBoards(marks);
+	m_floorCanvas->update(); // значки досок на схеме этажа
+	refreshBoardCallout();
+	if (currentIndex() == RoomPage)
+	{
+		refreshRoom();
+	}
+	else if (currentIndex() == OverviewPage)
+	{
+		refreshOverview();
+	}
+}
+
+
+
+// Экран доски на схеме: по одной доске за раз, каждая не чаще раза в 5 с. Доска, которая показывает этот ПК,
+// не снимается: на её снимке снова этот экран со схемой, картинка уходила бы в «зеркало в зеркале»
+void MapWidget::nextBoardShot()
+{
+	if (m_boardHost == nullptr || m_boardShotBusy || currentIndex() != RoomPage || m_boardHost->state().ready == false)
+	{
+		return;
+	}
+	const auto room = m_data.location(m_location).name;
+	const auto now = QDateTime::currentMSecsSinceEpoch();
+	QString pick;
+	for (const auto& row : std::as_const(m_boardRows))
+	{
+		if (row.room == room && row.online && row.live == false && now - m_boardShotAt.value(row.id) > 5000)
+		{
+			pick = row.id;
+			break;
+		}
+	}
+	if (pick.isEmpty())
+	{
+		return;
+	}
+	m_boardShotBusy = true;
+	m_boardShotAt[pick] = now;
+	const auto body = QJsonDocument(QJsonObject{{QStringLiteral("dev_id"), pick}, {QStringLiteral("w"), 480}}).toJson(QJsonDocument::Compact);
+	m_boardHost->callRaw(QStringLiteral("/api/board/shot"), body, [this, pick](const QByteArray& jpeg, const QString& error) {
+		m_boardShotBusy = false;
+		QPixmap picture;
+		if (error.isEmpty() && picture.loadFromData(jpeg, "JPEG"))
+		{
+			m_boardShots[pick] = picture;
+			applyBoards();
+		}
+		nextBoardShot();
+	}, 8000);
+}
+
+
+
+void MapWidget::refreshBoardCallout()
+{
+	if (m_boardCallout == nullptr)
+	{
+		return;
+	}
+	const auto id = m_roomCanvas->selectedBoard();
+	const BoardRow* row = nullptr;
+	for (const auto& item : std::as_const(m_boardRows))
+	{
+		if (item.id == id)
+		{
+			row = &item;
+		}
+	}
+	if (id.isEmpty() || row == nullptr || currentIndex() != RoomPage)
+	{
+		m_boardCallout->hide();
+		return;
+	}
+	m_boardName->setText(QStringLiteral("Доска %1").arg(row->name));
+	const auto kind = row->live ? QStringLiteral("online") : row->online ? QStringLiteral("online") : QStringLiteral("offline");
+	if (m_boardState->property("kind").toString() != kind)
+	{
+		m_boardState->setProperty("kind", kind);
+		m_boardState->style()->unpolish(m_boardState);
+		m_boardState->style()->polish(m_boardState);
+	}
+	m_boardState->setText(row->live ? QStringLiteral("● Показывает экран этого ПК") : row->online ? QStringLiteral("● В сети") : QStringLiteral("● Не в сети"));
+	m_boardCast->setText(row->live ? QStringLiteral("Остановить показ") : QStringLiteral("Показать мой экран"));
+	// выключенной доске - «Включить», включённой - показ и «Выключить»
+	m_boardWake->setVisible(row->online == false);
+	m_boardPower->setVisible(row->online);
+	m_boardCast->setEnabled(row->online);
+	if (row->id.startsWith(QLatin1String("cfg:")))
+	{
+		// заведена в Configurator, но к этому ПК не привязана: экран и показ - после «Трансляция» → «Привязать»
+		const auto why = BoardAdopt::lastError(row->ip, row->mac);
+		m_boardState->setText(why.isEmpty() ? QStringLiteral("● Не привязана к этому ПК: привязываю по ключу…")
+											: QStringLiteral("● Не привязана к этому ПК: %1").arg(why));
+		m_boardState->setWordWrap(true);
+		m_boardCast->setEnabled(false);
+	}
+	m_boardCast->setProperty("live", row->live);
+	m_boardCallout->pointAt(m_roomCanvas->selectedBoardRect(), true);
+}
+
+
+
 QString MapWidget::backgroundDirectory() const
 {
-	return VeyonCore::filesystem().expandPath(VeyonCore::config().userConfigurationDirectory()) + QStringLiteral("/FloorPlans/");
+	return SharedPlan::imageDirectory(); // общая для всех учётных записей, как и сама схема
 }
 
 
@@ -1469,6 +1927,11 @@ QImage MapWidget::background(const QString& fileName) const
 	}
 
 	QImage image(backgroundDirectory() + fileName);
+	if (image.isNull())
+	{
+		// подложка, загруженная до общей папки, лежит в настройках этой учётной записи
+		image = QImage(VeyonCore::filesystem().expandPath(VeyonCore::config().userConfigurationDirectory()) + QStringLiteral("/FloorPlans/") + fileName);
+	}
 	if (image.isNull())
 	{
 		// общий план можно разложить по компьютерам через папку шаблонов Veyon
@@ -1522,7 +1985,7 @@ void MapWidget::loadBackground()
 
 bool MapWidget::store()
 {
-	m_config.setFloorPlan(m_plan.toJson());
+	SharedPlan::write(m_config, m_plan.toJson()); // общая для всех учётных записей и личная копия
 	if (m_config.isStoreWritable() == false)
 	{
 		QMessageBox::warning(this, QStringLiteral("Сохранение"),
@@ -1589,16 +2052,94 @@ void MapWidget::paintRoomComputers(QPainter& painter, const FloorRoom& room, con
 
 	// та же расстановка, что и на экране кабинета, вписанная в границы на плане
 	const auto seats = FloorPlan::arrange(m_plan.rooms.value(room.location), uids);
-	const auto size = qBound(9.0, std::min(rect.width() / 7, rect.height() / 5), 26.0);
 	const auto area = rect.adjusted(3, 3, -3, -3);
+	const auto toArea = [&area](QPointF position) {
+		return QPointF(area.left() + position.x() / FloorPlan::RoomWidth * area.width(), area.top() + position.y() / FloorPlan::RoomHeight * area.height());
+	};
+	// этот ПК преподавателя - только в своём кабинете, на месте из «Расстановки»
+	const bool teacherHere = room.location == teacherRoom();
+	const auto teacherSeat = RoomCanvas::teacherSeat(m_plan.rooms.contains(room.location) ? &m_plan.rooms[room.location] : nullptr);
+	// значок не крупнее самого тесного промежутка между местами: соседние ПК не налезают друг на друга
+	QList<QPointF> points;
+	for (const auto& seat : seats)
+	{
+		points.append(toArea(seat.position));
+	}
+	if (teacherHere)
+	{
+		points.append(toArea(teacherSeat.position));
+	}
+	auto size = qBound(9.0, std::min(rect.width() / 7, rect.height() / 5), 26.0);
+	for (int i = 0; i < points.size(); ++i)
+	{
+		for (int j = i + 1; j < points.size(); ++j)
+		{
+			const auto gap = std::max(std::abs(points[i].x() - points[j].x()), std::abs(points[i].y() - points[j].y()));
+			size = std::min(size, std::max(6.0, gap - 1));
+		}
+	}
 
 	for (auto it = seats.constBegin(); it != seats.constEnd(); ++it)
 	{
-		const QPointF center(area.left() + it->position.x() / FloorPlan::RoomWidth * area.width(),
-							 area.top() + it->position.y() / FloorPlan::RoomHeight * area.height());
+		const auto center = toArea(it->position);
 		const auto online = m_data.state(it.key()) == ComputerControlInterface::State::Connected;
 		MapTheme::paintIcon(painter, online ? Icon::Monitor : Icon::MonitorOff,
 							{center.x() - size / 2, center.y() - size / 2, size, size},
 							online ? MapTheme::Success : MapTheme::Offline);
+	}
+
+	// этот ПК преподавателя - такой же значок монитора, как у ПК, оранжевый
+	if (teacherHere)
+	{
+		const auto center = toArea(teacherSeat.position);
+		MapTheme::paintIcon(painter, Icon::Monitor, {center.x() - size / 2, center.y() - size / 2, size, size}, MapTheme::PrimaryText);
+	}
+
+	// интерактивные доски кабинета - широкий значок на их месте у стены: зелёный в сети, серый нет, оранжевый - показывает этот ПК
+	QString roomName;
+	for (const auto& location : std::as_const(m_locations))
+	{
+		if (location.uid == room.location)
+		{
+			roomName = location.name;
+		}
+	}
+	const auto layout = m_plan.rooms.value(room.location);
+	int index = 0;
+	for (const auto& board : std::as_const(m_boardRows))
+	{
+		if (roomName.isEmpty() || board.room != roomName)
+		{
+			continue;
+		}
+		QPointF position(FloorPlan::RoomWidth * (0.5 + 0.3 * index++), 40);
+		int rotation = 0;
+		if (layout.boards.contains(board.id))
+		{
+			position = layout.boards.value(board.id).position;
+			rotation = layout.boards.value(board.id).rotation;
+		}
+		const QPointF center(area.left() + position.x() / FloorPlan::RoomWidth * area.width(),
+							 area.top() + position.y() / FloorPlan::RoomHeight * area.height());
+		QSizeF mark(size * 2.4, std::max(size * 0.7, 8.0));
+		if (rotation % 180 != 0)
+		{
+			mark.transpose();
+		}
+		QRectF box(center - QPointF(mark.width() / 2, mark.height() / 2), mark);
+		box.moveLeft(qBound(area.left(), box.left(), area.right() - box.width()));
+		box.moveTop(qBound(area.top(), box.top(), area.bottom() - box.height()));
+		// выключенная - светлая с тёмно-серой рамкой: сплошная серая полоса терялась среди серых значков ПК и стены
+		if (board.online || board.live)
+		{
+			painter.setPen(QPen(MapTheme::Surface, 1.5));
+			painter.setBrush(board.live ? MapTheme::Primary : MapTheme::Success);
+		}
+		else
+		{
+			painter.setPen(QPen(MapTheme::TextSecondary, 1.5));
+			painter.setBrush(MapTheme::Neutral);
+		}
+		painter.drawRoundedRect(box, 3, 3);
 	}
 }

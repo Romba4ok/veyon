@@ -363,6 +363,19 @@ void main() {
       expect(calls.length, 1); // ничего не уходит
     });
 
+    test('open: размер области с ПК запоминается; без него (старый ПК) его нет', () async {
+      reply = (_, _) => {'status': 200, 'body': '{"ok":true,"session":"x","source":{"w":1920,"h":1080}}'};
+      final s = make();
+      expect(await s.open(), isNull);
+      expect(s.source, (1920, 1080));
+      await s.close();
+      final old = make();
+      reply = (_, _) => {'status': 200, 'body': '{"ok":true}'};
+      expect(await old.open(), isNull);
+      expect(old.source, isNull);
+      await old.close();
+    });
+
     test('события уходят пачкой, за один запрос; hb идёт сам', () async {
       final s = make();
       expect(await s.open(), isNull);

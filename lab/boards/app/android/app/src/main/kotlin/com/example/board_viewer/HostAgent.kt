@@ -16,7 +16,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import kotlin.concurrent.thread
 
-// Приём запросов ПК (Host), привязанных к этой доске: «Транслировать на доску», остановка показа, файлы от ПК (/h/*, подпись ключом Host'а).
+// Приём запросов ПК (Host), привязанных к этой доске: «Транслировать на доску» и остановка показа (/h/*, подпись ключом Host'а).
 // Команд управления доской (экран, яркость, приложения, ключ админа) здесь нет: версия «демонстрация».
 // Заодно запускает HostLink (без него не работают сопряжение и показ) и привязывает процесс к Wi-Fi/Ethernet без интернета.
 object HostAgent {
@@ -34,7 +34,7 @@ object HostAgent {
         thread(isDaemon = true, name = "host-http") { serve() }
     }
 
-    // Трансляция и управление работают только по локальной сети, интернет им не нужен. Но если у Wi-Fi нет интернета,
+    // Трансляция работает только по локальной сети, интернет им не нужен. Но если у Wi-Fi нет интернета,
     // а мобильные данные включены, Android по умолчанию шлёт трафик приложения в мобильную сеть, и ПК становится
     // недоступен. Поэтому, пока есть Wi-Fi или Ethernet, весь процесс (Dart, плеер, этот агент) привязан к нему.
     // shortcut: если подключены сразу Wi-Fi и Ethernet, берётся тот, что появился последним.
@@ -98,6 +98,7 @@ object HostAgent {
     private val perIp = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private fun release(ip: String) { perIp.compute(ip) { _, v -> if (v == null || v <= 1) null else v - 1 } }
     private const val MAX_HEADERS = 64
+    private const val MAX_BODY = 8192
     private const val MAX_LINE = 8192
     private const val HEAD_MS = 5_000L // всё начало запроса (строка и заголовки) - не дольше: от «капельной» отправки по байту
     private val active = java.util.concurrent.atomic.AtomicInteger()
@@ -109,31 +110,53 @@ object HostAgent {
                 val inp = BufferedInputStream(c.getInputStream())
                 val deadline = System.nanoTime() + HEAD_MS * 1_000_000
                 val line = readLine(inp, deadline) ?: return
-                var len = -1L // из заголовков нужен только Content-Length, и то для /h/files/put
                 var heads = 0
+                var length = 0
                 while (true) {
                     val h = readLine(inp, deadline)
                     if (h.isNullOrEmpty()) break
                     if (++heads > MAX_HEADERS) throw IOException("слишком много заголовков")
-                    if (h.startsWith("content-length:", ignoreCase = true)) len = h.substring(15).trim().toLongOrNull() ?: -1L
+                    if (h.startsWith("content-length:", ignoreCase = true)) length = h.substringAfter(':').trim().toIntOrNull() ?: 0
                 }
                 val uri = Uri.parse("http://x" + (line.split(" ").getOrNull(1) ?: "/"))
                 val out = c.getOutputStream()
                 val path = uri.path ?: "/"
                 val params = uri.queryParameterNames.associateWith { uri.getQueryParameter(it) ?: "" }
-                if (path.startsWith("/h/")) { // запросы ПК (Host), привязанных к этой доске: подпись ключом Host'а
-                    val (code, msg) = HostLink.inbound(line.substringBefore(' '), path, params, inp, len, c.inetAddress?.hostAddress ?: "", "${c.localAddress?.hostAddress}:${c.localPort}")
-                    reply(out, code, "text/plain", msg)
+                val ip = c.inetAddress?.hostAddress ?: ""
+                val local = "${c.localAddress?.hostAddress}:${c.localPort}"
+                // привязка по ключу Veyon (Adopt.kt): без подписи K - её ещё нет; подлинность ПК проверяет подпись RSA
+                if (path == "/h/adopt/begin") {
+                    val (code, msg) = HostLink.adoptBegin()
+                    reply(out, code, if (code == 200) "application/json" else "text/plain", msg)
                     return
                 }
-                reply(out, 404, "text/plain", "not found") // управления доской в этой версии нет
+                if (path == "/h/adopt") {
+                    if (length !in 1..MAX_BODY) return reply(out, 400, "text/plain", "bad body")
+                    val body = ByteArray(length)
+                    var got = 0
+                    while (got < length) {
+                        val n = inp.read(body, got, length - got)
+                        if (n < 0) break
+                        got += n
+                    }
+                    val (code, msg) = HostLink.adoptFinish(String(body, 0, got, Charsets.UTF_8), ip, local)
+                    reply(out, code, if (code == 200) "application/json" else "text/plain", msg)
+                    return
+                }
+                if (path.startsWith("/h/")) { // запросы ПК (Host), привязанных к этой доске: подпись ключом Host'а
+                    val (code, msg) = HostLink.inbound(path, params, c.inetAddress?.hostAddress ?: "", "${c.localAddress?.hostAddress}:${c.localPort}")
+                    if (msg is ByteArray) reply(out, code, "image/jpeg", msg) // /h/shot: снимок экрана доски
+                    else reply(out, code, "text/plain", msg.toString())
+                    return
+                }
+                reply(out, 404, "text/plain", "not found")
             }
         } catch (e: Exception) {
             Log.w("HostAgent", "запрос оборвался", e)
         }
     }
 
-    // Строка запроса или заголовка: тело запроса (файл от Host) идёт за ними теми же байтами, поэтому читаем без символьного буфера
+    // Строка запроса или заголовка: читаем по байту, с пределом по длине и времени
     private fun readLine(i: BufferedInputStream, deadline: Long): String? {
         val b = ByteArrayOutputStream()
         while (true) {

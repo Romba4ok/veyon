@@ -88,6 +88,8 @@ target_precompile_headers(filetransfer PRIVATE <QApplication> <QUuid>)
 # окно «Файлы ПК» и операции с файлами — прямо из исходников плагина (mapcheck files)
 set(BROWSER ${SOURCE}/plugins/filebrowser)
 add_executable(mapcheck mapcheck.cpp ${BROWSER}/FileBrowserDialog.cpp ${BROWSER}/FileBrowserDialog.h
-	${BROWSER}/FileOps.cpp ${BROWSER}/FileOps.h)
-target_include_directories(mapcheck PRIVATE ${BROWSER})
+	${BROWSER}/FileOps.cpp ${BROWSER}/FileOps.h
+	# вкладка Configurator «Android-устройства» из lab.dll (mapcheck androidpage)
+	${SOURCE}/lab/plugin/AndroidDevicesPage.cpp ${SOURCE}/lab/plugin/AndroidDevicesPage.h)
+target_include_directories(mapcheck PRIVATE ${BROWSER} ${SOURCE}/lab/plugin)
 target_link_libraries(mapcheck PRIVATE -Wl,--whole-archive master-ui -Wl,--no-whole-archive)

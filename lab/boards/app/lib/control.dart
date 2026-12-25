@@ -372,11 +372,12 @@ String _newSession() {
 /// Сеанс управления на одном ПК: /ctl/open, пакеты /ctl/events каждые [flushEvery] (один запрос за раз), hb каждые [hbEvery], /ctl/close.
 /// Если сеанс оборвался сам (ПК закрыл, права сняты, сеть пропала), вызывается [onEnd] - один раз.
 class ControlSession {
-  ControlSession(this.hostId, {Sender? send, this.onEnd, this.flushEvery = const Duration(milliseconds: 40), this.hbEvery = const Duration(seconds: 2)})
+  ControlSession(this.hostId, {Sender? send, this.onEnd, this.flushEvery = const Duration(milliseconds: 70), this.hbEvery = const Duration(seconds: 2)})
       : _send = send ?? HostApi.request,
         id = _newSession();
   final String hostId, id;
   final void Function(CtlFailure)? onEnd;
+  (int, int)? source; // размер транслируемой области по ответу ПК: запасной размер картинки для касаний
   final Duration flushEvery, hbEvery;
   final Sender _send;
   final _batch = EventBatch();
@@ -390,6 +391,11 @@ class ControlSession {
     final r = await _send(hostId, 'POST', '/ctl/open', bodyJson: jsonEncode({'session': id, 'mode': 'direct'}));
     final f = ctlFailure(r);
     if (f != null) return f;
+    try {
+      final s = (jsonDecode('${r['body']}') as Map)['source'];
+      final w = (s['w'] as num).toInt(), h = (s['h'] as num).toInt();
+      if (w > 0 && h > 0) source = (w, h);
+    } catch (_) {} // старый ПК не присылает размер
     _open = true;
     _flush = Timer.periodic(flushEvery, (_) => _pump());
     _hb = Timer.periodic(hbEvery, (_) => add({'t': 'hb'}));

@@ -1,10 +1,14 @@
 ﻿# Собирает lab\dist\veyon-lab-<версия>-setup.exe из официального установщика Veyon и наших модулей.
-#   .\build.ps1 -Official <veyon-4.11.6.0-win64-setup.exe>
+#   .\build.ps1 -Official <veyon-4.11.6.0-win64-setup.exe> [-CppHost]
+# -CppHost: версия только для показа — caspian-host.exe (C++, lab\boards\host\deploy.ps1) без CaspianScreen.exe, в Master
+# вместо раздела устройств страница «Трансляция»; результат —
+# отдельный файл ...-setup-cpp.exe. Обычный установщик на том же ПК возвращает прежнюю программу.
 # В установщик попадают открытые ключи Veyon этого ПК.
 # Перед этим собрать lab\plugin (build) и lab\master (build-master), см. lab\README.md.
 param(
 	[Parameter(Mandatory = $true)][string]$Official,
-	[string]$Toolchain = 'D:\veyon-toolchain'
+	[string]$Toolchain = 'D:\veyon-toolchain',
+	[switch]$CppHost
 )
 $ErrorActionPreference = 'Stop'
 $version = '4.11.6'
@@ -44,8 +48,24 @@ Copy-Item "$dist\veyon-master.exe" "$payload\master\"
 if (Test-Path "$dist\ffmpeg.exe") { Copy-Item "$dist\ffmpeg.exe" "$payload\master\" }
 else { Write-Warning 'нет dist\ffmpeg.exe: на новых ПК преподавателя не будет записи экранов' }
 # CaspianScreen.exe (демонстрация на доски): Master берёт из неё код и имя ПК в окне «Android-устройства → Добавить»
-if (Test-Path "$dist\CaspianScreen.exe") { Copy-Item "$dist\CaspianScreen.exe" "$payload\master\" }
+if ($CppHost) { }	# вместо неё caspian-host.exe (ниже)
+elseif (Test-Path "$dist\CaspianScreen.exe") { Copy-Item "$dist\CaspianScreen.exe" "$payload\master\" }
 else { Write-Warning 'нет dist\CaspianScreen.exe: окно «Добавить» в Android-устройствах попросит выбрать программу вручную' }
+
+# сервер трансляции на C++: один exe, Qt берёт из папки Veyon
+if ($CppHost) {
+	$native = "$Toolchain\build-host\caspian-host.exe"
+	if (-not (Test-Path -LiteralPath $native)) { throw "нет $native — сначала lab\boards\host\deploy.ps1" }
+	Copy-Item -LiteralPath $native -Destination "$payload\master\"
+	# APK для досок: caspian-host раздаёт их по «Обновить приложение» в Master (версия - из pubspec.yaml)
+	$cast = Join-Path (Split-Path $here) 'boards\release\cast'
+	foreach ($apk in 'CaspianScreen.apk', 'CaspianScreen-arm64.apk') {
+		if (-not (Test-Path -LiteralPath "$cast\$apk")) { throw "нет $cast\$apk — сначала собрать APK (lab\boards\CLAUDE.md)" }
+		Copy-Item -LiteralPath "$cast\$apk" -Destination "$payload\master\"
+	}
+	$ver = (Select-String -LiteralPath (Join-Path (Split-Path $here) 'boards\app\pubspec.yaml') -Pattern '^version:\s*(\S+)').Matches[0].Groups[1].Value
+	[IO.File]::WriteAllText("$payload\master\CaspianScreen.version", $ver)
+}
 
 # мастер установки для ПК без Veyon: картинки в цветах Master рисуются здесь же
 $iscc = Join-Path $Toolchain 'inno\ISCC.exe'
@@ -96,7 +116,7 @@ try {
 	if ($LASTEXITCODE) { throw 'windres не отработал' }
 	& "$gcc\g++.exe" -std=c++17 -O2 -municode -mwindows -static setup.cpp setup.res.o -o stub.exe -lshell32 -ladvapi32
 	if ($LASTEXITCODE) { throw 'setup.cpp не собран' }
-	$output = Join-Path $dist "veyon-lab-$version-setup.exe"
+	$output = Join-Path $dist "veyon-lab-$version-setup$(if ($CppHost) { '-cpp' }).exe"
 	$out = [IO.File]::Create($output)
 	try {
 		foreach ($part in 'stub.exe', 'payload.zip') {

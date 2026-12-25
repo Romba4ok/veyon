@@ -1,7 +1,6 @@
 // Данные привязок и разбор ответов ПК (lib/host.dart): discovery v2, тексты ошибок, обмен с Kotlin через MethodChannel.
 import 'package:board_viewer/control.dart';
 import 'package:board_viewer/host.dart';
-import 'package:board_viewer/share.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -17,6 +16,14 @@ void main() {
     expect(parseHostReply('CSHOST2:x:abc::PC', '10.0.0.1'), isNull);
     expect(parseHostReply('CSHOST2:8765::p:PC', '10.0.0.1'), isNull);
     expect(parseHostReply('CSHOST2:70000:abc::PC', '10.0.0.1'), isNull);
+  });
+
+  test('catchUpSpeed: лишний запас догоняется, малый - обычная скорость, между порогами не меняется', () {
+    expect(catchUpSpeed(null, 1.15), 1);
+    expect(catchUpSpeed(1.4, 1), 1.15);
+    expect(catchUpSpeed(0.3, 1.15), 1.15);
+    expect(catchUpSpeed(0.3, 1), 1);
+    expect(catchUpSpeed(0.05, 1.15), 1);
   });
 
   test('pairError и denyNotice: у каждого кода понятный текст', () {
@@ -51,7 +58,6 @@ void main() {
     expect(f?.code, 'unverified');
     expect(f?.text, contains('Возможна подмена'));
     expect(denyNotice('unverified').$2, contains('обратитесь к администратору'));
-    expect(shareError('unverified'), contains('не подтвердил подлинность'));
   });
 
   test('HostApi: вызовы канала и разбор ответов', () async {

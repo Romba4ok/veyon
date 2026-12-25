@@ -27,7 +27,7 @@ configure_file(${VEYON_SOURCE}/cmake/modules/VeyonPluginBuildVersion.cpp.in buil
 
 # окно «Запустить экзамен» — в общем виде с остальными командами
 set(DIALOG ${VEYON_SOURCE}/master/src)
-add_library(lab MODULE LabPlugin.cpp LabPlugin.h ManagementAccess.cpp ManagementAccess.h TaskWindows.cpp TaskWindows.h ExamGuard.cpp ExamGuard.h BlockDialog.cpp BlockDialog.h LessonBlock.cpp LessonBlock.h
+add_library(lab MODULE LabPlugin.cpp LabPlugin.h AndroidDevicesPage.cpp AndroidDevicesPage.h ${VEYON_SOURCE}/master/src/AndroidDevices.h ManagementAccess.cpp ManagementAccess.h TaskWindows.cpp TaskWindows.h ExamGuard.cpp ExamGuard.h BlockDialog.cpp BlockDialog.h LessonBlock.cpp LessonBlock.h
 	${DIALOG}/ProgramPicker.cpp ${DIALOG}/ProgramPicker.h Recorder.h lab.qrc ${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp
 	${DIALOG}/CommandDialog.cpp ${DIALOG}/CommandDialog.h ${DIALOG}/MapTheme.cpp
 	# тема Configurator и шрифты для неё

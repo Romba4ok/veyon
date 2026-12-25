@@ -54,14 +54,26 @@ QString BoardHost::urlFile()
 }
 
 
+bool BoardHost::castOnly()
+{
+	return QFileInfo::exists(QCoreApplication::applicationDirPath() + QStringLiteral("/caspian-host.exe"));
+}
+
+
 QString BoardHost::exePath()
 {
+	const auto here = QCoreApplication::applicationDirPath();
+	// новый сервер трансляции рядом с Master важнее прежней программы, выбранной когда-то вручную
+	const auto native = here + QStringLiteral("/caspian-host.exe");
+	if (QFileInfo::exists(native))
+	{
+		return native;
+	}
 	const auto saved = read(savedFile());
 	if (saved.isEmpty() == false && QFileInfo::exists(saved))
 	{
 		return saved;
 	}
-	const auto here = QCoreApplication::applicationDirPath();
 	const QString candidates[] = {
 		here + QStringLiteral("/CaspianScreen.exe"),
 		here + QStringLiteral("/CaspianScreen/CaspianScreen.exe"),
@@ -106,11 +118,11 @@ bool BoardHost::readUrl()
 }
 
 
-void BoardHost::request(const QString& path, const QByteArray& body, std::function<void(const QJsonObject&, const QString&)> done)
+void BoardHost::request(const QString& path, const QByteArray& body, std::function<void(const QJsonObject&, const QString&)> done, int timeoutMs)
 {
 	QNetworkRequest req{QUrl(m_base + path)};
 	req.setRawHeader("X-Token", m_token.toUtf8());
-	req.setTransferTimeout(5000);
+	req.setTransferTimeout(timeoutMs);
 	QNetworkReply* reply;
 	if (body.isNull())
 	{
@@ -146,8 +158,42 @@ void BoardHost::request(const QString& path, const QByteArray& body, std::functi
 }
 
 
-void BoardHost::begin()
+void BoardHost::call(const QString& path, const QByteArray& body, std::function<void(const QJsonObject&, const QString&)> done, int timeoutMs)
 {
+	request(path, body, std::move(done), timeoutMs);
+}
+
+
+void BoardHost::callRaw(const QString& path, const QByteArray& body, std::function<void(const QByteArray&, const QString&)> done, int timeoutMs)
+{
+	QNetworkRequest req{QUrl(m_base + path)};
+	req.setRawHeader("X-Token", m_token.toUtf8());
+	req.setTransferTimeout(timeoutMs);
+	req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+	auto reply = m_network->post(req, body);
+	QPointer<BoardHost> self(this);
+	connect(reply, &QNetworkReply::finished, this, [self, reply, done]() {
+		reply->deleteLater();
+		if (self.isNull())
+		{
+			return;
+		}
+		const auto data = reply->readAll();
+		if (reply->header(QNetworkRequest::ContentTypeHeader).toString().startsWith(QLatin1String("image/")))
+		{
+			done(data, QString());
+			return;
+		}
+		const auto json = QJsonDocument::fromJson(data).object();
+		const auto error = json.value(QStringLiteral("error")).toString();
+		done({}, error.isEmpty() ? (reply->error() != QNetworkReply::NoError ? reply->errorString() : QStringLiteral("Программа трансляции не ответила.")) : error);
+	});
+}
+
+
+void BoardHost::begin(bool pairing)
+{
+	m_pairing = pairing;
 	m_running = true;
 	m_problem.clear();
 	m_attempts = 0;
@@ -174,7 +220,7 @@ void BoardHost::connectNow()
 			const auto exe = exePath();
 			if (exe.isEmpty())
 			{
-				self->fail(QStringLiteral("Не найдена программа CaspianScreen.exe. Положите её рядом с veyon-master.exe или выберите файл."));
+				self->fail(QStringLiteral("Не найдена программа трансляции (caspian-host.exe или CaspianScreen.exe). Положите её рядом с veyon-master.exe или выберите файл."));
 				return;
 			}
 			self->m_launched = QProcess::startDetached(exe, {QStringLiteral("--service")}, QFileInfo(exe).absolutePath());
@@ -186,7 +232,7 @@ void BoardHost::connectNow()
 		}
 		if (++self->m_attempts > StartWaitSeconds * 2)
 		{
-			self->fail(QStringLiteral("CaspianScreen.exe запущена, но не отвечает. Откройте её из трея Windows и повторите."));
+			self->fail(QStringLiteral("Программа трансляции запущена, но не отвечает. Перезайдите в Windows и повторите."));
 			return;
 		}
 		QTimer::singleShot(500, self, [self]() { self->connectNow(); });
@@ -208,6 +254,10 @@ void BoardHost::connectNow()
 			return;
 		}
 		self->apply(host);
+		if (self->m_pairing == false)
+		{
+			return;
+		}
 		if (self->m_state.open == false)
 		{
 			self->open();

@@ -46,6 +46,8 @@ signals:
 	void backRequested();
 	// вывести сообщение на странице списка (подключено, сохранено…)
 	void notice(const QString& text);
+	// «Показать экран этого ПК»; board — id устройства
+	void castRequested(const QString& board);
 
 protected:
 	void resizeEvent(QResizeEvent* event) override;

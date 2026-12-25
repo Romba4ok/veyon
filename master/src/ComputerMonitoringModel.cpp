@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2018-2026 Tobias Junghans <tobydox@veyon.io>
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "BoardRegistry.h"
 #include "ComputerControlListModel.h"
 #include "ComputerMonitoringModel.h"
 
@@ -95,6 +96,13 @@ bool ComputerMonitoringModel::filterAcceptsRow(int sourceRow, const QModelIndex&
 	}
 
 	const auto index = sourceModel()->index(sourceRow, 0, sourceParent);
+
+	// интерактивная доска, заведённая в Configurator как ПК, - не компьютер с Veyon: её показывают «Трансляция» и карта
+	if (const auto board = sourceModel()->data(index, ComputerControlListModel::ControlInterfaceRole).value<ComputerControlInterface::Pointer>();
+		board && BoardRegistry::instance().isBoard(board->computer()))
+	{
+		return false;
+	}
 
 	if (m_filterNotConnected &&
 		m_stateRole >= 0 &&

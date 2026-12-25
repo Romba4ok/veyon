@@ -15,7 +15,8 @@ struct MapLocation
 {
 	QUuid uid;
 	QString name;
-	ComputerList computers;
+	ComputerList computers;	// ПК с Veyon (без досок)
+	ComputerList boards;	// интерактивные доски, заведённые в этом кабинете в Configurator (BoardRegistry)
 };
 
 class MapData : public QObject

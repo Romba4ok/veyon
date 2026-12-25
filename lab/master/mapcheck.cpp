@@ -27,8 +27,11 @@
 #include <QDateTime>
 #include <QTableWidget>
 #include <QStringConverter>
+#include "SharedPlan.h"
 #include "ProgramPicker.h"
 #include "FeatureMessage.h"
+#include "AndroidDevices.h"
+#include "AndroidDevicesPage.h"
 #include "FileBrowserDialog.h"
 #include "FileOps.h"
 #include <QApplication>
@@ -563,7 +566,7 @@ static void checkSettingsFeatures(VeyonMaster& master, MainWindow* window, const
 	check(page->savePlans(file), "схемы сохранены в файл");
 	int unmatched = -1;
 	QString error;
-	master.userConfig().setFloorPlan({});
+	SharedPlan::write(master.userConfig(), {});
 	check(page->loadPlans(file, unmatched, error) && unmatched == 0, "схемы загружены из файла");
 	auto loaded = FloorPlan::fromJson(master.userConfig().floorPlan());
 	const auto original = FloorPlan::fromJson(before);
@@ -587,7 +590,7 @@ static void checkSettingsFeatures(VeyonMaster& master, MainWindow* window, const
 	loaded = FloorPlan::fromJson(master.userConfig().floorPlan());
 	check(loaded.rooms.value(fixedUid(604)).computers.contains(fixedUid(1)) &&
 		  loaded.floors.value(0).rooms.value(0).location == fixedUid(604), "кабинет и ПК найдены по названиям");
-	check(QDir(settings + QStringLiteral("/FloorPlans")).entryList({QStringLiteral("backup-*.veyonmap")}).isEmpty() == false,
+	check(QDir(SharedPlan::imageDirectory()).entryList({QStringLiteral("backup-*.veyonmap")}).isEmpty() == false, // общая папка схем
 		  "перед заменой сохранена копия прежних схем");
 
 	QFile broken(settings + QStringLiteral("/broken.veyonmap"));
@@ -597,7 +600,7 @@ static void checkSettingsFeatures(VeyonMaster& master, MainWindow* window, const
 	const auto kept = master.userConfig().floorPlan();
 	check(page->loadPlans(broken.fileName(), unmatched, error) == false && master.userConfig().floorPlan() == kept,
 		  "посторонний файл отклонён, схемы не тронуты");
-	master.userConfig().setFloorPlan(before);
+	SharedPlan::write(master.userConfig(), before);
 	master.userConfig().flushStore();
 	window->shell()->map()->reload();
 
@@ -1321,7 +1324,13 @@ static void checkRoomCommands(VeyonMaster& master, MainWindow* window, const std
 	shot("02-classroom");
 	find<QCheckBox>(page, "selectAll")->click();
 	wait(200);
-	check(counter() == QStringLiteral("Все ПК кабинета: 8"), "отметка слева снимает выбор на плане");
+	check(counter() == QStringLiteral("Выбрано 8 ПК") && canvasOf<RoomCanvas>(page)->selectedComputers().size() == 8 &&
+		  find<QCheckBox>(page, "selectAll")->checkState() == Qt::Checked,
+		  "отметка слева выбирает все ПК кабинета на плане");
+	find<QCheckBox>(page, "selectAll")->click();
+	wait(200);
+	check(counter() == QStringLiteral("Все ПК кабинета: 8") && canvasOf<RoomCanvas>(page)->selectedComputers().isEmpty(),
+		  "повторный щелчок по отметке снимает выбор на плане");
 
 	// кабинет, которого нет в «Компьютерах»: соединение принадлежит карте
 	map->showRoom(fixedUid(605));
@@ -1702,6 +1711,7 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 #include <QWidgetAction>
 #include "collectcheck.h"
 #include "boardscheck.h"
+#include "castcheck.h"
 
 
 // режим style: состояния оформления для сравнения «до/после» и разных масштабов (QT_SCALE_FACTOR)
@@ -3187,6 +3197,55 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 }
 
 
+
+// вкладка Configurator «Android-устройства»: перенос доски из ПК, добавление, MAC приводится к виду AA:BB:...
+static int checkAndroidPage(const QString& shots)
+{
+	const QString room = QStringLiteral("{920b235b-cc62-4f55-8220-32ef64d160b1}");
+	VeyonCore::config().setValue(QStringLiteral("NetworkObjects"),
+								 QJsonArray{QJsonObject{{"Name", "604"}, {"Type", 2}, {"Uid", room}},
+											QJsonObject{{"Name", "604-pk-01"}, {"Type", 3}, {"HostAddress", "604-pk-1"}, {"ParentUid", room},
+														{"Uid", "{fced5e19-7ad3-4d27-b3dd-0719dc329239}"}},
+											QJsonObject{{"Name", QStringLiteral("Доска 604")}, {"Type", 3}, {"MacAddress", "78-22-88-aa-e8-63"}, {"ParentUid", room},
+														{"Uid", "{a5502553-526e-4872-8988-8653d73ce220}"}}},
+								 QStringLiteral("BuiltinDirectory"));
+	VeyonCore::config().setValue(AndroidDevices::key(), QJsonArray(), AndroidDevices::group());
+	AndroidDevicesPage page;
+	page.resize(900, 520);
+	page.show();
+	QCoreApplication::processEvents();
+	page.grab().save(shots + QStringLiteral("/android-page-before.png"));
+	QPushButton* migrate = nullptr;
+	QPushButton* add = nullptr;
+	for (const auto button : page.findChildren<QPushButton*>())
+	{
+		if (button->text().startsWith(QStringLiteral("Перенести")))
+			migrate = button;
+		if (button->text() == QStringLiteral("Добавить устройство"))
+			add = button;
+	}
+	if (migrate == nullptr || add == nullptr || migrate->isVisible() == false)
+		return 41;
+	// окно «Перенесено досок» закрываем сами
+	QTimer::singleShot(300, []() { if (auto w = QApplication::activeModalWidget()) w->close(); });
+	migrate->click();
+	const auto devices = AndroidDevices::load();
+	if (devices.size() != 1 || devices[0].mac != QStringLiteral("78:22:88:AA:E8:63") || devices[0].location != QUuid(room) || devices[0].name != QStringLiteral("Доска 604"))
+		return 42;
+	if (VeyonCore::config().value(QStringLiteral("NetworkObjects"), QStringLiteral("BuiltinDirectory"), QJsonArray()).toJsonArray().size() != 2 || migrate->isVisible())
+		return 43;
+	add->click();
+	QCoreApplication::processEvents();
+	if (AndroidDevices::load().size() != 2)
+		return 44;
+	auto table = page.findChild<QTableWidget*>();
+	table->item(1, 2)->setText(QStringLiteral("aabbccddeeff"));
+	if (AndroidDevices::load().value(1).mac != QStringLiteral("AA:BB:CC:DD:EE:FF"))
+		return 45;
+	page.grab().save(shots + QStringLiteral("/android-page.png"));
+	return 0;
+}
+
 int main(int argc, char** argv)
 {
 	// проверка «Android-устройств» подставляет этот exe вместо adb: пишет свои аргументы в журнал и отвечает как adb
@@ -3225,6 +3284,8 @@ int main(int argc, char** argv)
 		qputenv("QT_ENABLE_HIGHDPI_SCALING", "0");
 	}
 	VeyonCore::setupApplicationParameters();
+	// общая схема кабинетов (SharedPlan) - в папке проверки, а не в %ProgramData% этого ПК
+	qputenv("LAB_SHARED_DIR", "user");
 	// своя ветка реестра: каталог и ключи этого ПК проверка видеть не должна — BuiltinDirectory
 	// перечитывает реестр и подменил бы тестовые компьютеры настоящими
 	QCoreApplication::setApplicationName(QStringLiteral("VeyonMapCheck"));
@@ -3261,9 +3322,17 @@ int main(int argc, char** argv)
 	{
 		return checkFiles(settings, shots);
 	}
+	if (args[1] == QStringLiteral("cast"))
+	{
+		return checkCast(shots);
+	}
 	if (args[1] == QStringLiteral("boards"))
 	{
 		return checkBoards(settings, shots);
+	}
+	if (args[1] == QStringLiteral("androidpage"))
+	{
+		return checkAndroidPage(shots);
 	}
 	std::unique_ptr<FakeVnc> server;
 	if (viewer || demo || collect)
@@ -3359,7 +3428,7 @@ int main(int argc, char** argv)
 	}
 	if (roomShots)
 	{
-		master.userConfig().setFloorPlan(plan.toJson());
+		SharedPlan::write(master.userConfig(), plan.toJson());
 		window->createShell(new DemoData(master));
 		for (const auto& size : {QSize(1920, 1032), QSize(1366, 728)})
 		{
@@ -3377,12 +3446,15 @@ int main(int argc, char** argv)
 			map->widget(MapWidget::PlacementPage)->findChild<QPushButton*>(QStringLiteral("placementBack"))->click();
 			wait(800);
 			window->grab().save(shots + QStringLiteral("/room-view") + suffix);
+			map->showOverview(); // этаж: значки ПК, преподавателя и доски этого кабинета
+			wait(800);
+			window->grab().save(shots + QStringLiteral("/floor") + suffix);
 		}
 		return 0;
 	}
 	if (demo && master.userConfig().floorPlan().isEmpty())
 	{
-		master.userConfig().setFloorPlan(demoPlan());
+		SharedPlan::write(master.userConfig(), demoPlan());
 	}
 	if (demo)
 	{
@@ -3761,7 +3833,10 @@ int main(int argc, char** argv)
 			  plan.floors.value(0).rooms.value(0).number == QStringLiteral("604"), "связь с кабинетом Veyon восстановлена");
 		check(qAbs(plan.floors.value(0).rooms.value(0).rect.height() - 140) < 3, "изменённые границы восстановлены");
 		check(plan.floors.value(0).background.isEmpty() == false &&
-			  QFile::exists(settings + QStringLiteral("/FloorPlans/") + plan.floors.value(0).background), "подложка на месте");
+			  (QFile::exists(SharedPlan::imageDirectory() + plan.floors.value(0).background) ||
+			   // template: «другой ПК» - копия всей папки первого запуска, вместе с её общей папкой схем
+			   QFile::exists(settings + QStringLiteral("/SharedPlan/FloorPlans/") + plan.floors.value(0).background)),
+		  "подложка на месте (общая папка схем)");
 
 		const auto layout = plan.rooms.value(fixedUid(604));
 		check(layout.computers.size() == 7 && layout.desks.size() == 1, "расстановка кабинета восстановлена");

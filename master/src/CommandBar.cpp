@@ -5,6 +5,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
@@ -293,6 +294,32 @@ CommandBar::CommandBar(MapData& data, const Source& source) :
 		VeyonCore::featureManager().startFeature(m_data.master(), feature(QStringLiteral("RemoteSettings")), computers);
 	});
 
+	// администратору (и преподавателю с его правами): только на выделенных, без выделения спрашиваем
+	const auto addAdminCommand = [this](QPushButton*& target, const QString& caption, const char* name, const QString& tip, Icon icon,
+										const QString& featureName) {
+		target = new QPushButton(QStringLiteral("  ") + caption);
+		target->setObjectName(QString::fromLatin1(name));
+		target->setCursor(Qt::PointingHandCursor);
+		target->setAutoDefault(false);
+		target->setIconSize({20, 20});
+		target->setToolTip(tip);
+		MapTheme::setPicture(target, icon);
+		m_commands->add(target);
+		connect(target, &QPushButton::clicked, this, [this, featureName, caption]() {
+			const auto computers = m_single ? ComputerControlInterfaceList{m_single} : m_source.selected();
+			if (computers.isEmpty())
+			{
+				QMessageBox::information(this, caption, QStringLiteral("Сначала отметьте компьютеры."));
+				return;
+			}
+			VeyonCore::featureManager().startFeature(m_data.master(), feature(featureName), computers);
+		});
+	};
+	addAdminCommand(m_update, QStringLiteral("Обновить Veyon"), "updateVeyon",
+					QStringLiteral("Обновить Veyon на выбранных компьютерах"), Icon::Refresh, QStringLiteral("LabUpdate"));
+	addAdminCommand(m_console, QStringLiteral("Командная строка"), "openConsole",
+					QStringLiteral("Командная строка на выбранных компьютерах"), Icon::Window, QStringLiteral("LabConsole"));
+
 	connect(m_selection, &QCheckBox::clicked, this, [this]() {
 		if (m_source.selectAll && m_source.selected().size() < m_source.shown().size())
 		{
@@ -355,6 +382,10 @@ void CommandBar::refresh()
 													  QStringLiteral("Выбрано %1 ПК").arg(n));
 
 	m_panel->setVisible(feature(QStringLiteral("RemoteSettings")).isValid());
+	m_update->setVisible(m_data.isAdministrator() && feature(QStringLiteral("LabUpdate")).isValid());
+	m_console->setVisible(m_data.isAdministrator() && feature(QStringLiteral("LabConsole")).isValid());
+	m_update->setEnabled(online > 0);
+	m_console->setEnabled(online > 0);
 	m_block->setVisible(feature(QStringLiteral("LabBlock")).isValid());
 	// когда в сети никого нет, отправлять некому
 	m_block->setEnabled(online > 0);

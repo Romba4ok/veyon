@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// ПК как источник показа для доски: код сопряжения, имя и адрес этого ПК. Всё делает CaspianScreen.exe (lab/boards/pc),
+// ПК как источник показа для доски: код сопряжения, имя и адрес этого ПК. Всё делает программа трансляции
+// (caspian-host.exe из lab/boards/host или прежняя CaspianScreen.exe из lab/boards/pc),
 // Master только запускает его (если не запущен) и говорит с его окном по локальному API: адрес и токен лежат в
 // %APPDATA%\CaspianScreen\window.url. Протокол сопряжения (DH, код сверки, подтверждение) остаётся целиком в программе.
 
@@ -38,13 +39,19 @@ public:
 
 	explicit BoardHost(QObject* parent = nullptr);
 
-	// CaspianScreen.exe: рядом с veyon-master.exe, в папках программ или выбранный вручную; пусто — не найден
+	// caspian-host.exe / CaspianScreen.exe: рядом с veyon-master.exe, в папках программ или выбранный вручную; пусто — не найден
 	static QString exePath();
+	// версия только для показа: рядом с Master лежит caspian-host.exe — вместо раздела устройств страница «Трансляция»
+	static bool castOnly();
 	static void setExePath(const QString& path);
 	static QString urlFile();
 
-	// запустить программу при необходимости, открыть окно сопряжения и следить за ним
-	void begin();
+	// запустить программу при необходимости; pairing — открыть окно сопряжения и следить за ним
+	void begin(bool pairing = true);
+	// запрос к локальному API готовой программы (пустое body — GET)
+	void call(const QString& path, const QByteArray& body, std::function<void(const QJsonObject&, const QString&)> done, int timeoutMs = 5000);
+	// то же, но ответ - как есть (снимок экрана доски, image/jpeg); ошибка программы приходит JSON-ом и разбирается
+	void callRaw(const QString& path, const QByteArray& body, std::function<void(const QByteArray&, const QString&)> done, int timeoutMs = 8000);
 	// закрыть окно сопряжения (если доску не привязали) и перестать следить
 	void end();
 	// новый код (прошлый истёк или отклонён)
@@ -63,7 +70,7 @@ signals:
 
 private:
 	bool readUrl();
-	void request(const QString& path, const QByteArray& body, std::function<void(const QJsonObject&, const QString&)> done);
+	void request(const QString& path, const QByteArray& body, std::function<void(const QJsonObject&, const QString&)> done, int timeoutMs = 5000);
 	void connectNow();
 	void poll();
 	void open();
@@ -76,6 +83,7 @@ private:
 	State m_state;
 	QString m_problem;
 	bool m_running = false;
+	bool m_pairing = true;
 	bool m_launched = false;
 	bool m_opening = false;
 	bool m_deciding = false;

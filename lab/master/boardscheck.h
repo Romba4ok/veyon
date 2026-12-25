@@ -475,8 +475,8 @@ static int checkBoards(const QString& work, const QString& shots)
 	find<QCheckBox>(card, "boardSelect")->setChecked(true);
 	check(bar->isVisible() && find<QLabel>(&page, "boardsSelected")->text() == QStringLiteral("Выбрано: 1") && page.selected() == QStringList{QStringLiteral("127.0.0.1")},
 		  "выбрано одно устройство: панель с «Выбрано: 1»");
-	check(find<QPushButton>(&page, "groupCast")->isEnabled() == false && find<QPushButton>(&page, "groupUpdate")->isEnabled() == false,
-		  "«Показать мой экран» и «Обновить приложение» пока недоступны и объясняют почему");
+	check(find<QPushButton>(&page, "groupCast")->isEnabled() && find<QPushButton>(&page, "groupUpdate")->isEnabled() == false,
+		  "«Показать мой экран» доступно, «Обновить приложение» пока нет и объясняет почему");
 	page.grab().save(shots + QStringLiteral("/boards-group.png"));
 	find<QPushButton>(&page, "boardsSelectAll")->click();
 	check(page.selected().size() == 2 && find<QLabel>(&page, "boardsSelected")->text() == QStringLiteral("Выбрано: 2"), "«Выбрать все»");

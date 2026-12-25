@@ -35,6 +35,7 @@ struct RoomLayout
 {
 	QHash<QUuid, Seat> computers;	// ключ — UID компьютера в Veyon
 	QList<Seat> desks;
+	QHash<QString, Seat> boards;	// интерактивные доски кабинета: ключ — dev_id доски в программе трансляции
 	int doorSide = 2;	// 0 верх, 1 право, 2 низ, 3 лево
 	double doorPosition = 0.08;	// доля длины стены
 };

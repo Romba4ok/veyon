@@ -1408,6 +1408,11 @@ QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; pad
 	selection-background-color: @SelectedBackground; selection-color: @TextPrimary; }
 #computersPage QSplitter QTreeView::item:hover { background: @Neutral; }
 #computersPage QSplitter QTreeView::item:selected { background: @SelectedBackground; color: @TextPrimary; }
+QTreeWidget#castRooms { background: @Surface; color: @TextPrimary; border: 1px solid @Border; border-radius: 12px; padding: 8px;
+	font-size: 15px; selection-background-color: @SelectedBackground; selection-color: @TextPrimary; }
+QTreeWidget#castRooms::item { padding: 4px 2px; }
+QTreeWidget#castRooms::item:hover { background: @Neutral; }
+QTreeWidget#castRooms::item:selected { background: @SelectedBackground; color: @TextPrimary; }
 #computersPage QToolButton { background: @Surface; border: 1px solid @Border; border-radius: 10px; padding: 6px; }
 #computersPage QToolButton:hover { background: @Neutral; border-color: @BorderStrong; }
 #computersPage QToolButton:pressed { background: @Border; }

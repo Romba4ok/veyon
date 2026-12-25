@@ -30,6 +30,13 @@ class HostBinding {
       );
 }
 
+/// Догоняем прямой эфир: плеер накопил лишнее [buffered] секунд - играет чуть быстрее, пока запас не кончится.
+/// Два порога, чтобы скорость не дёргалась. [buffered] == null - плеер не отдал запас: скорость обычная.
+double catchUpSpeed(double? buffered, double current) {
+  if (buffered == null || buffered < 0.2) return 1;
+  return buffered > 0.5 ? 1.15 : current;
+}
+
 /// ПК, ответивший на поиск. pairing - у него сейчас открыто окно сопряжения.
 class SeenHost {
   const SeenHost(this.hostId, this.name, this.host, this.port, this.pairing);
@@ -111,7 +118,7 @@ String pairError(String? code) => switch (code) {
       'addr' => 'Адрес не похож на IP. Пример: 192.168.0.10 или 192.168.0.10:8765',
       'code' => 'Введите 6 цифр кода с экрана компьютера',
       'net' => 'Компьютер не отвечает. Проверьте адрес и что доска и компьютер в одной сети.',
-      'off' => 'На компьютере не открыт код. В Veyon Master («Android-устройства» → «Добавить») или в CaspianScreen («Добавить устройство») откройте код.',
+      'off' => 'На компьютере не открыт код. Откройте код в Veyon Master («Подключить доску» или «Добавить») или в CaspianScreen («Добавить устройство»).',
       'limit' => 'Компьютер сейчас занят другим запросом или попыток было слишком много. Подождите минуту и повторите.',
       'bad_code' => 'Неверный код. Проверьте цифры на экране компьютера.',
       'denied' => 'Компьютер отклонил привязку.',
@@ -168,11 +175,15 @@ abstract final class HostApi {
 
   /// Подписанный адрес потока со свежим номером запроса: на каждое подключение плеера - новый вызов.
   /// Kotlin сначала проверяет подлинность ПК; не прошла - [HostError] (code: unverified, net, revoked, none или текст отказа ПК).
-  static Future<String?> streamUrl(String id) async {
+  static Future<String?> streamUrl(String id) async => (await streamTarget(id))?.url;
+
+  /// То же и признак raw: ПК умеет /stream2 (кадры без MPEG-TS) - тогда играет NativeVideo, иначе обычный плеер.
+  static Future<({String url, bool raw})?> streamTarget(String id) async {
     final m = await hostChannel.invokeMethod<Map>('streamUrl', {'host_id': id});
     final e = m?['error'];
     if (e != null) throw HostError('$e');
-    return m?['url'] as String?;
+    final u = m?['url'] as String?;
+    return u == null ? null : (url: u, raw: m?['raw'] == true);
   }
 
   /// {perms, name, version, proto, expires, streaming, control_free, features} или {error: revoked|proto|net|<отказ ПК>}.
@@ -200,7 +211,7 @@ abstract final class HostApi {
   static Future<bool> setAddr(String id, String addr) async =>
       await hostChannel.invokeMethod<bool>('setAddr', {'host_id': id, 'addr': addr}) ?? false;
 
-  /// Подписывается на события Kotlin: pairSas {sas}, castRequested {host_id, addr}, stopRequested {host_id}, revoked {host_id}, fileReceived {host_id, name, size}.
+  /// Подписывается на события Kotlin: pairSas {sas}, castRequested {host_id, addr}, stopRequested {host_id}, revoked {host_id}.
   static Future<void> listen(void Function(String event, Map args) onEvent) async {
     hostChannel.setMethodCallHandler((c) async => onEvent(c.method, c.arguments as Map? ?? const {}));
     await hostChannel.invokeMethod('ready'); // Kotlin отдаёт то, что пришло, пока Dart запускался

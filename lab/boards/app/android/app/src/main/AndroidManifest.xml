@@ -2,7 +2,14 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- следить за Wi-Fi/Ethernet и привязываться к локальной сети без интернета (обычное разрешение, без запроса) -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <!-- обновление приложения с ПК (AppUpdate.kt); переключатель «Установка неизвестных приложений» включается один раз -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <!-- экран доски на ПК: запись экрана на Android до 11 (CaptureService), будить экран (ControlService, WakeActivity) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+    <uses-permission android:name="android.permission.TURN_SCREEN_ON"/>
     <application
         android:allowBackup="false"
         android:fullBackupContent="false"
@@ -36,18 +43,42 @@
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <!-- после обновления с ПК приложение открывается само -->
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
             </intent-filter>
         </receiver>
-        <!-- открыть принятый от ПК файл в другом приложении (папка CaspianShare в каталоге приложения) -->
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.files"
+        <receiver android:name=".UpdateReceiver" android:exported="false"/>
+        <activity
+            android:name=".WakeActivity"
             android:exported="false"
-            android:grantUriPermissions="true">
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
+        <activity
+            android:name=".CaptureConsentActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
+        <service
+            android:name=".CaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection"/>
+        <!-- управление доской с ПК: включается один раз в «Спец. возможностях» -->
+        <service
+            android:name=".ControlService"
+            android:label="CaspianScreen: управление с ПК"
+            android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService"/>
+            </intent-filter>
             <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths"/>
-        </provider>
+                android:name="android.accessibilityservice"
+                android:resource="@xml/control_service"/>
+        </service>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

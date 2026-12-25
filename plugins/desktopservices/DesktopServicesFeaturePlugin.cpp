@@ -10,6 +10,7 @@
 
 #include "ComputerControlInterface.h"
 #include "DesktopServicesConfigurationPage.h"
+#include "AppCommand.h"
 #include "DesktopServicesFeaturePlugin.h"
 #include "FeatureWorkerManager.h"
 #include "ObjectManager.h"
@@ -105,7 +106,8 @@ bool DesktopServicesFeaturePlugin::startFeature(VeyonMasterInterface& master, co
 	}
 	else if (m_predefinedAppsFeatures.contains(feature))
 	{
-		sendFeatureMessage(FeatureMessage(m_startAppFeature.uid(), FeatureMessage::Command::Default).addArgument(Argument::Applications, predefinedServicePath(feature.uid())),
+		sendFeatureMessage(FeatureMessage(m_startAppFeature.uid(), FeatureMessage::Command::Default)
+								   .addArgument(Argument::Applications, AppCommand::normalize(predefinedServicePath(feature.uid()).split(QLatin1Char('\n')))),
 						   computerControlInterfaces);
 	}
 	else if (m_predefinedWebsitesFeatures.contains(feature))
@@ -313,7 +315,7 @@ void DesktopServicesFeaturePlugin::executeDialog(DesktopServiceObject::Type type
 	else
 	{
 		controlFeature(m_startAppFeature.uid(), Operation::Start,
-					   {{argToString(Argument::Applications), dialog.value().split(QLatin1Char('\n'))}},
+					   {{argToString(Argument::Applications), AppCommand::normalize(dialog.value().split(QLatin1Char('\n')))}},
 					   computerControlInterfaces);
 	}
 }

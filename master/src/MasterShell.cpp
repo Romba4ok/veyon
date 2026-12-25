@@ -12,6 +12,8 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include "BoardCastDialog.h"
+#include "BoardHost.h"
 #include "BoardsPage.h"
 #include "CommandBar.h"
 #include "ComputersPage.h"
@@ -164,7 +166,15 @@ MasterShell::MasterShell(VeyonMaster& master, ComputerMonitoringWidget* view, QW
 	auto sidebar = createSidebar();
 	m_sidebar = sidebar;
 	m_settings = new SettingsPage(*m_data, *m_map, controls);
-	m_boards = new BoardsPage;
+	// версия только для показа: вместо управления устройствами — список досок для трансляции
+	if (BoardHost::castOnly())
+	{
+		m_android = new BoardCastPanel({}, true, nullptr, m_data); // доски по кабинетам, как «Компьютеры»
+	}
+	else
+	{
+		m_android = m_boards = new BoardsPage;
+	}
 	layout->addWidget(sidebar);
 	auto viewport = new QScrollArea;
 	viewport->setFrameShape(QFrame::NoFrame);
@@ -176,10 +186,10 @@ MasterShell::MasterShell(VeyonMaster& master, ComputerMonitoringWidget* view, QW
 	m_pages->addWidget(m_map);
 	m_pages->addWidget(m_computers);
 	m_pages->addWidget(m_settings);
-	m_pages->addWidget(m_boards);
+	m_pages->addWidget(m_android);
 
 	for (QWidget* widget : {static_cast<QWidget*>(m_map), static_cast<QWidget*>(m_computers), static_cast<QWidget*>(m_settings),
-						   static_cast<QWidget*>(m_boards), sidebar})
+						   m_android, sidebar})
 	{
 		widget->setFont(shellFont);
 		widget->setPalette(MapTheme::palette());
@@ -225,7 +235,8 @@ QWidget* MasterShell::createSidebar()
 	const std::tuple<Section, Icon, QString> items[] = {
 		{MapSection, Icon::Monitor, QStringLiteral("Карта кабинетов")},
 		{ComputersSection, Icon::Monitor, QStringLiteral("Компьютеры")},
-		{BoardsSection, Icon::Grid, QStringLiteral("Android-устройства")},
+		{BoardsSection, BoardHost::castOnly() ? Icon::Cast : Icon::Grid,
+		 BoardHost::castOnly() ? QStringLiteral("Трансляция") : QStringLiteral("Android-устройства")},
 		{SettingsSection, Icon::Gear, QStringLiteral("Настройки")}};
 
 	for (const auto& [section, icon, title] : items)
@@ -327,7 +338,7 @@ void MasterShell::showSection(Section section)
 	{
 		m_settings->refresh();
 	}
-	if (section == BoardsSection)
+	if (section == BoardsSection && m_boards)
 	{
 		m_boards->refresh();
 	}

@@ -82,7 +82,8 @@ BoardConnectDialog::BoardConnectDialog(BoardLink& link, const QString& ip, QWidg
 	m_hostPick(button(QStringLiteral("Выбрать CaspianScreen.exe…"), "hostPick", "primary"))
 {
 	setObjectName(QStringLiteral("textInputDialog"));
-	setWindowTitle(QStringLiteral("Подключить устройство"));
+	const bool castOnly = BoardHost::castOnly();
+	setWindowTitle(castOnly ? QStringLiteral("Подключить доску") : QStringLiteral("Подключить устройство"));
 	setMinimumWidth(520);
 
 	auto rows = new QVBoxLayout(this);
@@ -97,8 +98,9 @@ BoardConnectDialog::BoardConnectDialog(BoardLink& link, const QString& ip, QWidg
 	head->addWidget(mark, 0, Qt::AlignTop);
 	auto titles = new QVBoxLayout;
 	titles->setSpacing(2);
-	titles->addWidget(label(QStringLiteral("Подключить устройство"), "heading"));
-	titles->addWidget(label(QStringLiteral("Один раз на каждое устройство: после этого оно показывает экран этого ПК по Wi-Fi."), "muted"));
+	titles->addWidget(label(windowTitle(), "heading"));
+	titles->addWidget(label(castOnly ? QStringLiteral("Один раз на каждую доску: после этого на неё можно транслировать экран этого ПК.")
+							 : QStringLiteral("Один раз на каждое устройство: после этого оно показывает экран этого ПК по Wi-Fi."), "muted"));
 	head->addLayout(titles, 1);
 	auto close = new QPushButton;
 	close->setObjectName(QStringLiteral("connectClose"));
@@ -131,6 +133,7 @@ BoardConnectDialog::BoardConnectDialog(BoardLink& link, const QString& ip, QWidg
 		connect(m_modes[i], &QPushButton::clicked, this, [this, i]() { setMode(Mode(i)); });
 	}
 	rows->addWidget(segments);
+	segments->setVisible(castOnly == false);	// в версии для показа один способ: код на этом ПК
 
 	// код на этом ПК: имя и адрес ПК, код; доска вводит их в приложении. Всё делает CaspianScreen.exe
 	auto hostPage = new QWidget;
@@ -473,7 +476,7 @@ void BoardConnectDialog::updateHost()
 
 	if (state.ready == false)
 	{
-		m_hostName->setText(problem.isEmpty() ? QStringLiteral("Запускаю CaspianScreen…") : QStringLiteral("CaspianScreen не запущена"));
+		m_hostName->setText(problem.isEmpty() ? QStringLiteral("Запускаю трансляцию…") : QStringLiteral("Трансляция не запущена"));
 		m_hostAddress->clear();
 		m_hostCode->setText(QStringLiteral("— — —"));
 		m_hostTimer->clear();

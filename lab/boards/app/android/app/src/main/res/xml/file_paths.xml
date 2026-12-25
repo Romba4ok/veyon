@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<paths>
-    <!-- getExternalFilesDir(DIRECTORY_DOWNLOADS)/CaspianShare: сюда HostLink.receive кладёт файлы от ПК -->
-    <external-files-path name="share" path="Download/CaspianShare/"/>
-</paths>

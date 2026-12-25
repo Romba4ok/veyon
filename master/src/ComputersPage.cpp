@@ -18,6 +18,7 @@
 #include <QVBoxLayout>
 #include <QWidgetAction>
 
+#include "BoardRegistry.h"
 #include "CommandBar.h"
 #include "ComputerControlListModel.h"
 #include "ComputerItemDelegate.h"
@@ -217,6 +218,8 @@ ComputersPage::ComputersPage(MapData& data, ComputerMonitoringWidget* view, QWid
 	m_content(content)
 {
 	setObjectName(QStringLiteral("computersPage"));
+	// пришёл список привязанных досок: записи каталога с их IP или MAC пропадают из сетки ПК
+	connect(&BoardRegistry::instance(), &BoardRegistry::changed, this, [this]() { m_view->dataModel()->invalidate(); });
 	setAttribute(Qt::WA_StyledBackground);
 
 	m_view->setItemDelegate(new CardDelegate(data, this));

@@ -30,6 +30,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
+#include "SharedPlan.h"
 #include "AdminCredential.h"
 #include "MasterAboutDialog.h"
 #include "ComputerControlListModel.h"
@@ -442,39 +443,6 @@ QWidget* SettingsPage::createAdministration()
 	MapTheme::setPicture(configurator, Icon::External);
 	restrictedRows->addLayout(line(QStringLiteral("Компьютеры и права доступа"), configurator));
 	restrictedRows->addWidget(separator());
-	// преподавателю это ни к чему, поэтому здесь, а не на панели команд
-	const auto addCommand = [this, restrictedRows](const QString& feature, const QString& caption, const QString& text,
-												   const char* name, Icon icon) {
-		if (hasFeature(feature.toLatin1().constData()) == false)
-		{
-			return;
-		}
-		auto open = button(text, name);
-		open->setToolTip(QStringLiteral("На компьютерах, отмеченных на странице «Компьютеры»"));
-		MapTheme::setPicture(open, icon);
-		restrictedRows->addLayout(line(caption, open));
-		restrictedRows->addWidget(separator());
-		connect(open, &QPushButton::clicked, this, [this, feature, caption]() {
-			const auto computers = m_data.master().selectedComputerControlInterfaces();
-			if (computers.isEmpty())
-			{
-				QMessageBox::information(this, caption, QStringLiteral("Сначала отметьте компьютеры на странице «Компьютеры»."));
-				return;
-			}
-			for (const auto& item : m_data.master().features())
-			{
-				if (item.name() == feature)
-				{
-					VeyonCore::featureManager().startFeature(m_data.master(), item, computers);
-					return;
-				}
-			}
-		});
-	};
-	addCommand(QStringLiteral("LabUpdate"), QStringLiteral("Veyon на выбранных компьютерах"),
-			   QStringLiteral("Обновить Veyon…"), "updateVeyon", Icon::Refresh);
-	addCommand(QStringLiteral("LabConsole"), QStringLiteral("Командная строка выбранных компьютеров"),
-			   QStringLiteral("Командная строка…"), "openConsole", Icon::Window);
 	rows->addWidget(restricted);
 	restricted->setVisible(m_data.isAdministrator());
 	connect(configurator, &QPushButton::clicked, this, [this]() {
@@ -787,7 +755,7 @@ QWidget* SettingsPage::createPlans()
 
 bool SettingsPage::savePlans(const QString& path)
 {
-	const auto plan = FloorPlan::fromJson(m_data.master().userConfig().floorPlan());
+	const auto plan = FloorPlan::fromJson(SharedPlan::read(m_data.master().userConfig()));
 	QSaveFile file(path);
 	return file.open(QIODevice::WriteOnly) &&
 		file.write(PlanFile::pack(plan, [this](const QString& name) { return m_map.background(name); }, m_data.locations())) > 0 &&
@@ -819,7 +787,7 @@ bool SettingsPage::loadPlans(const QString& path, int& unmatched, QString& error
 	}
 
 	// без копии прежних схем ничего не заменяем
-	if (FloorPlan::fromJson(config.floorPlan()).floors.isEmpty() == false)
+	if (FloorPlan::fromJson(SharedPlan::read(config)).floors.isEmpty() == false)
 	{
 		const auto backup = m_map.backgroundDirectory() +
 			QStringLiteral("backup-%1.veyonmap").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd_HH-mm-ss")));
@@ -830,7 +798,7 @@ bool SettingsPage::loadPlans(const QString& path, int& unmatched, QString& error
 		}
 	}
 
-	config.setFloorPlan(plan.toJson());
+	SharedPlan::write(config, plan.toJson());
 	config.flushStore();
 	m_map.reload();
 	return true;

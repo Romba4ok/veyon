@@ -306,8 +306,8 @@ class KotlinE2E(Base):
                 raise unittest.SkipTest("нет kotlinc/java: Kotlin-часть не запущена")
             cls.jar = os.path.join(ROOT, "e2e.jar")
             m = os.path.join(REPO, "app", "android", "app", "src")
-            srcs = [os.path.join(m, "main", "kotlin", "com", "example", "board_viewer", f) for f in ("Sign.kt", "HostCrypto.kt", "ShareLogic.kt")]
-            srcs.append(os.path.join(m, "test", "kotlin", "com", "example", "board_viewer", "HostE2EClient.kt"))
+            srcs = [os.path.join(m, "main", "kotlin", "com", "example", "board_viewer", f) for f in ("Sign.kt", "HostCrypto.kt")]
+            srcs += [os.path.join(m, "test", "kotlin", "com", "example", "board_viewer", f) for f in ("ShareLogic.kt", "HostE2EClient.kt")]
             r = subprocess.run([kc, *srcs, "-include-runtime", "-d", cls.jar], capture_output=True, timeout=600)
             if r.returncode or not os.path.exists(cls.jar):
                 raise RuntimeError("kotlinc не собрал клиента: " + r.stdout.decode("cp866", "replace")[-800:] + r.stderr.decode("cp866", "replace")[-800:])
