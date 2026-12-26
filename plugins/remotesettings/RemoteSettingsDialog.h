@@ -127,6 +127,8 @@ private:
 			  bool destructive);
 	void restorePrevious(const QList<int>& rows);
 	void retryFailed();
+	// неудачные операции одной задачи журнала (из её записей; у текущей - точно как отправлено)
+	void retryBatch(const QString& batch);
 	void exportHistory();
 	void captureProfile();
 	void finishCapture();
@@ -155,6 +157,8 @@ private:
 	QHash<QString, QJsonArray> m_sent;
 	QString m_sentScope;
 	QUuid m_batch;
+	// журнал: открытая задача (пусто - список задач)
+	QString m_historyBatch;
 
 
 	QString m_captureName;

@@ -16,6 +16,7 @@
 
 #include "FeatureMessage.h"
 #include "RemoteSettingsManager.h"
+#include "PowerSchemes.h"
 #include "RemoteSettingsPlugin.h"
 #include "VeyonMasterInterface.h"
 
@@ -287,7 +288,7 @@ void RemoteSettingsManager::apply(const ComputerControlInterface::Pointer& compu
 	enqueue({QUuid::createUuid(), computer,
 			 {{QStringLiteral("op"), QStringLiteral("apply")},
 			  {QStringLiteral("scope"), scope},
-			  {QStringLiteral("changes"), changes}}, batch});
+			  {QStringLiteral("changes"), PowerSchemes::attach(changes)}}, batch});
 }
 
 
@@ -347,7 +348,7 @@ void RemoteSettingsManager::postpone(const ComputerControlInterface::Pointer& co
 	m_postponed.append(QJsonObject{
 		{QStringLiteral("host"), computer->computer().hostName()},
 		{QStringLiteral("name"), computer->computerName()},
-		{QStringLiteral("changes"), changes},
+		{QStringLiteral("changes"), PowerSchemes::attach(changes)},
 		{QStringLiteral("scope"), scope},
 		{QStringLiteral("expires"), QDateTime::currentDateTime().addSecs(hours * 3600).toString(Qt::ISODate)}});
 	writeJson(directory() + QStringLiteral("/queue.json"), QJsonDocument(m_postponed));

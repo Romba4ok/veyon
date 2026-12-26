@@ -55,6 +55,7 @@ static constexpr int ShareUpdateMode = 6;
 #include "PlatformPluginInterface.h"
 #include "PlatformUserFunctions.h"
 #include "RemoteSettingsDialog.h"
+#include "PowerSchemes.h"
 #include "RemoteSettingsManager.h"
 #include "ShareHost.h"
 #include "VeyonCore.h"
@@ -1650,9 +1651,18 @@ void RemoteSettingsDialog::addRow(QVBoxLayout* layout, const QString& id, const 
 		{
 			combo->addItem(QStringLiteral("Разные значения"));
 		}
+		// схемы питания ПК преподавателя: выбранная создаётся на ПК, где её нет (PowerSchemes.h)
+		QList<QJsonArray> sources;
 		for (const auto& item : std::as_const(good))
 		{
-			const auto options = item.setting.value(QStringLiteral("options")).toArray();
+			sources.append(item.setting.value(QStringLiteral("options")).toArray());
+		}
+		if (id == QStringLiteral("power.scheme"))
+		{
+			sources.append(PowerSchemes::options());
+		}
+		for (const auto& options : std::as_const(sources))
+		{
 			for (const auto& option : options)
 			{
 				const auto object = option.toObject();
@@ -3514,204 +3524,181 @@ void RemoteSettingsDialog::runAction(const QString& id, const QJsonObject& setti
 void RemoteSettingsDialog::renderHistory(QVBoxLayout* page)
 {
 	const auto& history = m_manager.history();
-
-	int ok = 0;
-	int failed = 0;
-	int reboot = 0;
-	for (const auto& value : history)
-	{
-		const auto entry = value.toObject();
-		if (entry.value(QStringLiteral("batch")).toString() != m_batch.toString())
-		{
-			continue;
-		}
-		entry.value(QStringLiteral("ok")).toBool() ? ++ok : ++failed;
-		reboot += entry.value(QStringLiteral("reboot")).toBool() ? 1 : 0;
-	}
-
-	auto summary = card(page, QStringLiteral("Последняя отправка"));
-	auto totals = label(m_batch.isNull() ? QStringLiteral("В этом окне ещё ничего не отправлялось.") :
-							QStringLiteral("Готово операций: %1 · ошибок: %2 · выполняется компьютеров: %3 · нужна перезагрузка: %4 · в очереди: %5")
-								.arg(ok).arg(failed).arg(m_manager.pendingApply()).arg(reboot).arg(m_manager.postponed().size()));
-	totals->setObjectName(QStringLiteral("historySummary"));
-	summary->addWidget(totals);
-
-	auto line = new QHBoxLayout;
-	auto second = new QHBoxLayout;
-	auto retry = button(QStringLiteral("Повторить неудачные"));
-	retry->setObjectName(QStringLiteral("historyRetry"));
-	retry->setEnabled(failed > 0);
-	auto restore = button(QStringLiteral("Вернуть прежние у выделенных"));
-	restore->setObjectName(QStringLiteral("historyRestore"));
-	auto stop = button(QStringLiteral("Отменить неотправленные"));
-	stop->setEnabled(m_manager.pendingApply() > 0);
-	auto drop = button(QStringLiteral("Очистить очередь"));
-	auto save = button(QStringLiteral("Экспорт в CSV…"));
-	save->setObjectName(QStringLiteral("historyExport"));
-	auto clear = button(QStringLiteral("Очистить журнал"), "link");
-	for (auto item : {retry, restore, stop})
-	{
-		line->addWidget(item);
-	}
-	for (auto item : {drop, save, clear})
-	{
-		second->addWidget(item);
-	}
-	line->addStretch();
-	second->addStretch();
-	summary->addLayout(line);
-	summary->addLayout(second);
-	drop->setVisible(m_manager.postponed().isEmpty() == false);
-
-	// операции по отправкам: одна строка на отправку; «Открыть» выделяет её записи в таблице ниже
-	struct Operation
-	{
-		QString title;
-		QString time;
-		QString batch;
-		int ok = 0;
-		QSet<QString> failed;
-		int total = 0;
+	const auto needle = m_search->text().trimmed();
+	const auto time = [](const QJsonObject& entry) {
+		return entry.value(QStringLiteral("time")).toString().replace(QLatin1Char('T'), QLatin1Char(' '));
 	};
-	QList<Operation> operations;
-	for (int i = int(history.size()) - 1; i >= 0 && operations.size() < 8; --i)
+
+	// задача - одна отправка (batch): название, когда, кто, на скольких ПК вышло и не вышло
+	struct Task
+	{
+		QString batch, time, who;
+		QStringList titles;
+		QSet<QString> computers, failed;
+		int ok = 0, errors = 0, reboot = 0;
+	};
+	QList<Task> tasks;
+	QHash<QString, int> byBatch;
+	for (int i = int(history.size()) - 1; i >= 0; --i)
 	{
 		const auto entry = history.at(i).toObject();
 		const auto batch = entry.value(QStringLiteral("batch")).toString();
-		auto found = std::find_if(operations.begin(), operations.end(), [&batch](const Operation& item) { return item.batch == batch; });
-		if (found == operations.end())
+		if (byBatch.contains(batch) == false)
 		{
-			operations.append({entry.value(QStringLiteral("title")).toString(),
-							   entry.value(QStringLiteral("time")).toString().replace(QLatin1Char('T'), QLatin1Char(' ')), batch, 0, {}, 0});
-			found = operations.end() - 1;
+			byBatch.insert(batch, int(tasks.size()));
+			tasks.append({batch, time(entry), entry.value(QStringLiteral("who")).toString(), {}, {}, {}, 0, 0, 0});
 		}
-		++found->total;
+		auto& task = tasks[byBatch.value(batch)];
+		const auto title = entry.value(QStringLiteral("title")).toString();
+		if (task.titles.contains(title) == false)
+		{
+			task.titles.prepend(title); // записи идут с конца: так порядок - как отправляли
+		}
+		const auto name = entry.value(QStringLiteral("name")).toString();
+		task.computers.insert(name);
 		if (entry.value(QStringLiteral("ok")).toBool())
 		{
-			++found->ok;
+			++task.ok;
 		}
 		else
 		{
-			found->failed.insert(entry.value(QStringLiteral("name")).toString());
+			++task.errors;
+			task.failed.insert(name);
 		}
+		task.reboot += entry.value(QStringLiteral("reboot")).toBool() ? 1 : 0;
 	}
-	QTableWidget* detailTable = nullptr;
-	QList<std::pair<QPushButton*, QString>> openButtons;
-	if (operations.isEmpty() == false)
+	const auto taskTitle = [](const Task& task) {
+		return task.titles.size() <= 2 ? task.titles.join(QStringLiteral(", "))
+									   : QStringLiteral("%1, %2 и ещё %3").arg(task.titles.at(0), task.titles.at(1)).arg(task.titles.size() - 2);
+	};
+	const auto running = [this](const Task& task) { return task.batch == m_batch.toString() && m_manager.pendingApply() > 0; };
+	const auto badge = [&running](const Task& task) {
+		return task.errors > 0 ? stateBadge(QStringLiteral("Ошибки: %1 ПК").arg(task.failed.size()), "error", Icon::Error)
+			   : running(task) ? stateBadge(QStringLiteral("Выполняется"), "neutral", Icon::Info)
+							   : stateBadge(QStringLiteral("Выполнено"), "ok", Icon::CheckCircle);
+	};
+
+	if (m_historyBatch.isEmpty() == false && byBatch.contains(m_historyBatch) == false)
 	{
-		auto list = rowsCard(page, {});
-		list->parentWidget()->setObjectName(QStringLiteral("historyOperations"));
-		const auto needle = m_search->text().trimmed();
-		for (const auto& operation : std::as_const(operations))
-		{
-			if (needle.size() > 1 && operation.title.contains(needle, Qt::CaseInsensitive) == false)
-			{
-				continue;
-			}
-			const auto current = operation.batch == m_batch.toString();
-			const auto failedCount = int(operation.failed.size());
-			auto open = button(failedCount > 0 && current ? QStringLiteral("Повторить") : QStringLiteral("Открыть"));
-			open->setObjectName(failedCount > 0 && current ? QStringLiteral("historyRepeat") : QStringLiteral("historyOpen"));
-			if (failedCount > 0 && current)
-			{
-				connect(open, &QPushButton::clicked, this, &RemoteSettingsDialog::retryFailed);
-			}
-			else
-			{
-				openButtons.append({open, operation.batch});
-			}
-			QPushButton* status = nullptr;
-			if (failedCount > 0)
-			{
-				status = stateBadge(QStringLiteral("Ошибки: %1 ПК").arg(failedCount), "error", Icon::Error);
-			}
-			else if (current && m_manager.pendingApply() > 0)
-			{
-				status = stateBadge(QStringLiteral("Выполняется"), "neutral", Icon::Info);
-			}
-			else
-			{
-				status = stateBadge(QStringLiteral("Выполнено"), "ok", Icon::CheckCircle);
-			}
-			actionRow(list, failedCount > 0 ? Icon::Warning : Icon::CheckCircle, operation.title,
-					  QStringLiteral("%1 · %2 успешно%3").arg(operation.time).arg(operation.ok)
-						  .arg(failedCount ? QStringLiteral(", %1 с ошибкой").arg(failedCount) : QString()),
-					  open, status);
-		}
-		finishRows(list);
-		// список операций — первым, как на макете
-		auto holder = list->parentWidget();
-		page->removeWidget(holder);
-		page->insertWidget(0, holder);
+		m_historyBatch.clear(); // задачу стёрли вместе с журналом
 	}
 
-	auto layout = card(page, QStringLiteral("Журнал изменений"));
-	const QStringList columns{QStringLiteral("Время"), QStringLiteral("Компьютер"), QStringLiteral("Операция"),
-							  QStringLiteral("Результат"), QStringLiteral("Было"), QStringLiteral("Стало"),
-							  QStringLiteral("Адрес")};
-	const auto count = std::min<int>(int(history.size()), 400);
-	auto view = table(columns, count);
-	view->setObjectName(QStringLiteral("historyTable"));
-	view->setFixedHeight(420);
-	const auto needle = m_search->text().trimmed();
-	for (int row = 0; row < count; ++row)
+	// --- одна задача: что и где применилось -------------------------------------------------------------------
+	if (m_historyBatch.isEmpty() == false)
 	{
-		const auto index = int(history.size()) - 1 - row;
-		const auto entry = history.at(index).toObject();
-		setCell(view, row, 0, entry.value(QStringLiteral("time")).toString().replace(QLatin1Char('T'), QLatin1Char(' ')),
-				entry.value(QStringLiteral("who")).toString());
-		setCell(view, row, 1, entry.value(QStringLiteral("name")).toString());
-		setCell(view, row, 6, entry.value(QStringLiteral("host")).toString());
-		setCell(view, row, 2, entry.value(QStringLiteral("title")).toString());
-		setCell(view, row, 4, plain(entry.value(QStringLiteral("previous"))));
-		setCell(view, row, 5, entry.value(QStringLiteral("key")).toString().isEmpty() ? plain(entry.value(QStringLiteral("value"))) : QString());
-		const auto message = entry.value(QStringLiteral("message")).toString();
-		setCell(view, row, 3, entry.value(QStringLiteral("ok")).toBool()
-								  ? entry.value(QStringLiteral("reboot")).toBool() ? QStringLiteral("готово, после перезагрузки")
-																				   : QStringLiteral("готово")
-								  : QStringLiteral("ошибка: ") + message, message);
-		view->item(row, 0)->setData(Qt::UserRole, index);
-		view->setRowHidden(row, needle.size() > 1 &&
-									entry.value(QStringLiteral("name")).toString().contains(needle, Qt::CaseInsensitive) == false &&
-									entry.value(QStringLiteral("title")).toString().contains(needle, Qt::CaseInsensitive) == false);
-	}
-	fitColumns(view, 210);
-	layout->addWidget(view);
-	detailTable = view;
-	for (const auto& [open, batch] : std::as_const(openButtons))
-	{
-		connect(open, &QPushButton::clicked, this, [this, view, batch]() {
-			view->clearSelection();
-			const auto& entries = m_manager.history();
-			for (int row = 0; row < view->rowCount(); ++row)
-			{
-				const auto index = view->item(row, 0)->data(Qt::UserRole).toInt();
-				if (entries.at(index).toObject().value(QStringLiteral("batch")).toString() == batch)
-				{
-					view->selectionModel()->select(view->model()->index(row, 0),
-												   QItemSelectionModel::Select | QItemSelectionModel::Rows);
-				}
-			}
-			m_scroll->ensureWidgetVisible(view);
+		const auto& task = tasks.at(byBatch.value(m_historyBatch));
+		auto head = card(page, taskTitle(task));
+		auto back = button(QStringLiteral("← Все задачи"), "link");
+		back->setObjectName(QStringLiteral("historyBack"));
+		connect(back, &QPushButton::clicked, this, [this]() {
+			m_historyBatch.clear();
+			scheduleRender();
 		});
-	}
-	Q_UNUSED(detailTable)
+		head->insertWidget(0, back, 0, Qt::AlignLeft);
+		auto info = label(QStringLiteral("%1%2 · компьютеров: %3 · успешно: %4 · ошибок: %5%6%7")
+							  .arg(task.time, task.who.isEmpty() ? QString() : QStringLiteral(" · ") + task.who)
+							  .arg(task.computers.size()).arg(task.ok).arg(task.errors)
+							  .arg(task.reboot ? QStringLiteral(" · нужна перезагрузка: %1").arg(task.reboot) : QString(),
+								   running(task) ? QStringLiteral(" · ещё выполняется") : QString()));
+		info->setObjectName(QStringLiteral("historySummary"));
+		head->addWidget(info);
+		auto line = new QHBoxLayout;
+		auto retry = button(QStringLiteral("Повторить неудачные"));
+		retry->setObjectName(QStringLiteral("historyRetry"));
+		retry->setEnabled(task.errors > 0);
+		auto restore = button(QStringLiteral("Вернуть прежние у выделенных"));
+		restore->setObjectName(QStringLiteral("historyRestore"));
+		line->addWidget(retry);
+		line->addWidget(restore);
+		line->addWidget(badge(task));
+		line->addStretch();
+		head->addLayout(line);
 
-	connect(retry, &QPushButton::clicked, this, &RemoteSettingsDialog::retryFailed);
-	connect(restore, &QPushButton::clicked, this, [this, view]() {
+		auto layout = card(page, QStringLiteral("По компьютерам"));
 		QList<int> rows;
-		const auto selected = view->selectionModel()->selectedRows();
-		for (const auto& index : selected)
+		for (int i = int(history.size()) - 1; i >= 0; --i)
 		{
-			rows.append(view->item(index.row(), 0)->data(Qt::UserRole).toInt());
+			if (history.at(i).toObject().value(QStringLiteral("batch")).toString() == m_historyBatch)
+			{
+				rows.append(i);
+			}
 		}
-		if (rows.isEmpty())
+		// сначала ошибки, потом по имени ПК: так сразу видно, где не вышло
+		std::stable_sort(rows.begin(), rows.end(), [&history](int a, int b) {
+			const auto x = history.at(a).toObject(), y = history.at(b).toObject();
+			const auto okX = x.value(QStringLiteral("ok")).toBool(), okY = y.value(QStringLiteral("ok")).toBool();
+			if (okX != okY)
+			{
+				return okY;
+			}
+			return x.value(QStringLiteral("name")).toString().localeAwareCompare(y.value(QStringLiteral("name")).toString()) < 0;
+		});
+		const QStringList columns{QStringLiteral("Компьютер"), QStringLiteral("Операция"), QStringLiteral("Результат"),
+								  QStringLiteral("Было"), QStringLiteral("Стало"), QStringLiteral("Адрес")};
+		auto view = table(columns, int(rows.size()));
+		view->setObjectName(QStringLiteral("historyTable"));
+		view->setFixedHeight(std::min(560, 64 + 38 * int(rows.size())));
+		for (int row = 0; row < rows.size(); ++row)
 		{
-			QMessageBox::information(this, windowTitle(), QStringLiteral("Выделите строки журнала."));
-			return;
+			const auto entry = history.at(rows.at(row)).toObject();
+			setCell(view, row, 0, entry.value(QStringLiteral("name")).toString(), time(entry));
+			setCell(view, row, 1, entry.value(QStringLiteral("title")).toString());
+			const auto message = entry.value(QStringLiteral("message")).toString();
+			setCell(view, row, 2, entry.value(QStringLiteral("ok")).toBool()
+									  ? entry.value(QStringLiteral("reboot")).toBool() ? QStringLiteral("готово, после перезагрузки")
+																					   : QStringLiteral("готово")
+									  : QStringLiteral("ошибка: ") + message, message);
+			setCell(view, row, 3, plain(entry.value(QStringLiteral("previous"))));
+			setCell(view, row, 4, entry.value(QStringLiteral("key")).toString().isEmpty() ? plain(entry.value(QStringLiteral("value"))) : QString());
+			setCell(view, row, 5, entry.value(QStringLiteral("host")).toString());
+			view->item(row, 0)->setData(Qt::UserRole, rows.at(row));
+			view->setRowHidden(row, needle.size() > 1 &&
+										entry.value(QStringLiteral("name")).toString().contains(needle, Qt::CaseInsensitive) == false &&
+										entry.value(QStringLiteral("title")).toString().contains(needle, Qt::CaseInsensitive) == false);
 		}
-		restorePrevious(rows);
-	});
+		fitColumns(view, 260);
+		layout->addWidget(view);
+
+		const auto batch = m_historyBatch;
+		connect(retry, &QPushButton::clicked, this, [this, batch]() { retryBatch(batch); });
+		connect(restore, &QPushButton::clicked, this, [this, view]() {
+			QList<int> picked;
+			const auto selected = view->selectionModel()->selectedRows();
+			for (const auto& index : selected)
+			{
+				picked.append(view->item(index.row(), 0)->data(Qt::UserRole).toInt());
+			}
+			if (picked.isEmpty())
+			{
+				QMessageBox::information(this, windowTitle(), QStringLiteral("Выделите строки: компьютеры, на которых вернуть прежнее."));
+				return;
+			}
+			restorePrevious(picked);
+		});
+		return;
+	}
+
+	// --- список задач ---------------------------------------------------------------------------------------
+	auto summary = card(page, QStringLiteral("Журнал"));
+	summary->addWidget(label(tasks.isEmpty() ? QStringLiteral("Ещё ничего не отправлялось.")
+											 : QStringLiteral("Каждая строка - одна отправка. «Открыть» показывает, что и на каком компьютере применилось. "
+															  "Выполняется компьютеров: %1 · в очереди до включения: %2")
+												   .arg(m_manager.pendingApply()).arg(m_manager.postponed().size()), "muted"));
+	auto line = new QHBoxLayout;
+	auto stop = button(QStringLiteral("Отменить неотправленные"));
+	stop->setEnabled(m_manager.pendingApply() > 0);
+	auto drop = button(QStringLiteral("Очистить очередь"));
+	drop->setVisible(m_manager.postponed().isEmpty() == false);
+	auto save = button(QStringLiteral("Экспорт в CSV…"));
+	save->setObjectName(QStringLiteral("historyExport"));
+	auto clear = button(QStringLiteral("Очистить журнал"), "link");
+	for (auto item : {stop, drop, save})
+	{
+		line->addWidget(item);
+	}
+	line->addStretch();
+	line->addWidget(clear);
+	summary->addLayout(line);
 	connect(stop, &QPushButton::clicked, this, [this]() { m_manager.cancelPending(); });
 	connect(drop, &QPushButton::clicked, this, [this]() { m_manager.dropPostponed(); });
 	connect(save, &QPushButton::clicked, this, &RemoteSettingsDialog::exportHistory);
@@ -3722,6 +3709,84 @@ void RemoteSettingsDialog::renderHistory(QVBoxLayout* page)
 			m_manager.clearHistory();
 		}
 	});
+
+	if (tasks.isEmpty())
+	{
+		return;
+	}
+	auto list = rowsCard(page, QStringLiteral("Задачи"));
+	list->parentWidget()->setObjectName(QStringLiteral("historyOperations"));
+	int shown = 0;
+	for (const auto& task : std::as_const(tasks))
+	{
+		if (shown >= 150)
+		{
+			break;
+		}
+		if (needle.size() > 1 && task.titles.join(QLatin1Char(' ')).contains(needle, Qt::CaseInsensitive) == false &&
+			std::none_of(task.computers.cbegin(), task.computers.cend(), [&needle](const QString& name) { return name.contains(needle, Qt::CaseInsensitive); }))
+		{
+			continue;
+		}
+		++shown;
+		auto open = button(QStringLiteral("Открыть"));
+		open->setObjectName(QStringLiteral("historyOpen"));
+		const auto batch = task.batch;
+		connect(open, &QPushButton::clicked, this, [this, batch]() {
+			m_historyBatch = batch;
+			scheduleRender();
+		});
+		actionRow(list, task.errors > 0 ? Icon::Warning : Icon::CheckCircle, taskTitle(task),
+				  QStringLiteral("%1 · ПК: %2 · успешно %3%4").arg(task.time).arg(task.computers.size()).arg(task.ok)
+					  .arg(task.errors ? QStringLiteral(", с ошибкой %1").arg(task.errors) : QString()),
+				  open, badge(task));
+	}
+	finishRows(list);
+}
+
+
+
+void RemoteSettingsDialog::retryBatch(const QString& batch)
+{
+	if (batch == m_batch.toString())
+	{
+		retryFailed(); // текущая отправка: точно те же значения, что ушли
+		return;
+	}
+	QHash<QString, QJsonArray> changes;
+	QString scope = QStringLiteral("user");
+	int skipped = 0;
+	for (const auto& value : m_manager.history())
+	{
+		const auto entry = value.toObject();
+		if (entry.value(QStringLiteral("batch")).toString() != batch || entry.value(QStringLiteral("ok")).toBool())
+		{
+			continue;
+		}
+		// картинка и пароль в журнал не пишутся: такое повторить отсюда нельзя
+		if (entry.value(QStringLiteral("value")).toString() == QStringLiteral("(новая картинка)") ||
+			entry.value(QStringLiteral("id")).toString().contains(QStringLiteral("password"), Qt::CaseInsensitive))
+		{
+			++skipped;
+			continue;
+		}
+		scope = entry.value(QStringLiteral("scope")).toString();
+		QJsonObject change{{QStringLiteral("id"), entry.value(QStringLiteral("id"))},
+						   {QStringLiteral("value"), entry.value(QStringLiteral("value"))},
+						   {QStringLiteral("title"), entry.value(QStringLiteral("title"))}};
+		if (entry.value(QStringLiteral("key")).toString().isEmpty() == false)
+		{
+			change.insert(QStringLiteral("key"), entry.value(QStringLiteral("key")));
+		}
+		changes[entry.value(QStringLiteral("host")).toString()].append(change);
+	}
+	if (changes.isEmpty())
+	{
+		QMessageBox::information(this, windowTitle(), skipped ? QStringLiteral("Эти операции повторить из журнала нельзя (картинка или пароль): отправьте их заново.")
+															  : QStringLiteral("Неудачных операций нет."));
+		return;
+	}
+	send(changes, scope, QStringLiteral("Повторить неудачные операции этой задачи?"), false);
 }
 
 

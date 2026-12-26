@@ -4,7 +4,9 @@
 #pragma once
 
 #include <QGuiApplication>
+#include <QJsonObject>
 #include <QMutex>
+#include <QTimer>
 
 #include "ConfigurationPagePluginInterface.h"
 #include "DemoConfiguration.h"
@@ -39,7 +41,7 @@ public:
 	Q_ENUM(Argument)
 
 	explicit DemoFeaturePlugin(QObject* parent = nullptr);
-	~DemoFeaturePlugin() override = default;
+	~DemoFeaturePlugin() override;
 
 	Plugin::Uid uid() const override
 	{
@@ -114,6 +116,17 @@ private:
 	void controlDemoServer();
 	bool controlDemoClient(Feature::Uid featureUid, Operation operation, const QVariantMap& arguments,
 						   const ComputerControlInterfaceList& computerControlInterfaces);
+
+	// «Показать мой экран» видеопотоком H.264 через caspian-host (master/src/ScreenCastProtocol.h) вместо VNC:
+	// false - программы трансляции нет или она не ответила, тогда показ идёт прежним способом
+	bool startCast(bool fullscreen, const ComputerControlInterfaceList& computers);
+	void stopCast(const ComputerControlInterfaceList& computers);
+	void renewCast();
+	static QJsonObject castHost(const QString& path);
+	bool m_cast{false};
+	ComputerControlInterfaceList m_castComputers{};
+	QVariantMap m_castArguments{};
+	QTimer* m_castTimer{nullptr};
 
 	enum class FeatureCommand {
 		StartDemoServer,

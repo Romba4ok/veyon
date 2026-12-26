@@ -125,7 +125,13 @@ private:
 	const Feature m_installFeature;
 	const Feature m_consoleFeature;
 	const Feature m_blockFeature;
+	// «Демонстрация» видеопотоком (ScreenCastProtocol.h): на ученическом ПК - окно ScreenCastView
+	const Feature m_castFeature;
 	const FeatureList m_features;
+	QPointer<QWidget> m_castWindow;
+	QString m_castToken;
+	void startCast(const FeatureMessage& message);
+	void stopCast(bool quit = true);
 
 	Recorder* m_recorder = nullptr;
 	QPointer<QDialog> m_recordingDialog;

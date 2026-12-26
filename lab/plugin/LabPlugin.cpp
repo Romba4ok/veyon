@@ -37,6 +37,11 @@
 #include "BuiltinFeatures.h"
 #include "AndroidDevicesPage.h"
 #include "LabPlugin.h"
+#include <QHostAddress>
+#include "PlatformCoreFunctions.h"
+#include "LockWidget.h"
+#include "ScreenCastView.h"
+#include "ScreenCastProtocol.h"
 #include "SystemTrayIcon.h"
 #include "LessonBlock.h"
 #include "ProgramPicker.h"
@@ -112,7 +117,9 @@ LabPlugin::LabPlugin(QObject* parent) :
 							  QStringLiteral("Блокировка"),
 							  QStringLiteral("Закрыть на уроке выбранные сайты и программы"),
 							  QStringLiteral(":/file-finished.png"), Feature::Flag::AllComponents)),
-	m_features({m_examFeature, m_recordFeature, m_updateFeature, m_installFeature, m_consoleFeature, m_blockFeature})
+	m_castFeature(QStringLiteral("LabScreenCast"), Feature::Flags(Feature::Flag::Meta) | Feature::Flag::AllComponents, ScreenCast::featureUid(),
+				  Feature::Uid(), QStringLiteral("Трансляция экрана преподавателя"), {}, {}, {}),
+	m_features({m_examFeature, m_recordFeature, m_updateFeature, m_installFeature, m_consoleFeature, m_blockFeature, m_castFeature})
 {
 	// Configurator в цветах нашего Master; после запуска: VeyonCore задаёт свои стили позже загрузки плагинов
 	if (VeyonCore::component() == VeyonCore::Component::Configurator)
@@ -708,6 +715,20 @@ bool LabPlugin::handleFeatureMessage(VeyonServerInterface& server, const Message
 		return true;
 	}
 
+	if (message.featureUid() == m_castFeature.uid())
+	{
+		// окно нужно в сеансе ученика; без вошедшего пользователя показывать некому
+		if (message.command<int>() == ScreenCast::Start && VeyonCore::platform().sessionFunctions().currentSessionHasUser())
+		{
+			server.featureWorkerManager().sendMessageToUnmanagedSessionWorker(message);
+		}
+		else if (message.command<int>() == ScreenCast::Stop && server.featureWorkerManager().isWorkerRunning(m_castFeature.uid()))
+		{
+			server.featureWorkerManager().sendMessageToUnmanagedSessionWorker(message);
+		}
+		return true;
+	}
+
 	if (message.featureUid() != m_examFeature.uid())
 	{
 		return false;
@@ -753,9 +774,113 @@ bool LabPlugin::handleFeatureMessage(VeyonServerInterface& server, const Message
 
 
 
+// Повтор той же команды (Master шлёт её раз в 10 с) окно не трогает; новый ключ - новый показ
+void LabPlugin::startCast(const FeatureMessage& message)
+{
+	const auto token = message.argument(ScreenCast::Token).toString();
+	static const QRegularExpression hex32(QStringLiteral("^[0-9a-f]{32}$"));
+	if (hex32.match(token).hasMatch() == false)
+	{
+		return;
+	}
+	if (m_castWindow && token == m_castToken)
+	{
+		return;
+	}
+	stopCast(false);
+	m_castToken = token;
+	const auto fullscreen = message.argument(ScreenCast::Fullscreen).toBool();
+	QStringList hosts;
+	for (const auto& host : message.argument(ScreenCast::Hosts).toStringList())
+	{
+		if (QHostAddress(host).protocol() == QAbstractSocket::IPv4Protocol)
+		{
+			hosts.append(host);
+		}
+	}
+	// у ПК преподавателя бывает несколько адресов (VirtualBox и т. п.): сначала - из своей подсети /24
+	QSet<quint32> own;
+	for (const auto& address : QNetworkInterface::allAddresses())
+	{
+		if (address.protocol() == QAbstractSocket::IPv4Protocol && address.isLoopback() == false)
+		{
+			own.insert(address.toIPv4Address() >> 8);
+		}
+	}
+	std::stable_sort(hosts.begin(), hosts.end(), [&own](const QString& a, const QString& b) {
+		return own.contains(QHostAddress(a).toIPv4Address() >> 8) && own.contains(QHostAddress(b).toIPv4Address() >> 8) == false;
+	});
+	ScreenCastView* view = nullptr;
+	if (fullscreen)
+	{
+		// как штатная «Демонстрация»: окно на весь экран, ввод заблокирован, пока идёт показ
+		auto lock = new LockWidget(LockWidget::NoBackground);
+		lock->setWindowTitle(QStringLiteral("Экран преподавателя"));
+		auto layout = new QVBoxLayout(lock);
+		layout->setContentsMargins(0, 0, 0, 0);
+		view = new ScreenCastView(hosts, message.argument(ScreenCast::Port).toInt(), token, true, lock);
+		layout->addWidget(view);
+		m_castWindow = lock;
+	}
+	else
+	{
+		view = new ScreenCastView(hosts, message.argument(ScreenCast::Port).toInt(), token, false);
+		view->setWindowIcon(QIcon(QStringLiteral(":/brand/logo.png")));
+		view->show();
+		m_castWindow = view;
+	}
+	m_castWindow->setAttribute(Qt::WA_DeleteOnClose);
+	// поток кончился (преподаватель остановил, связи нет) - окно закрывается, блокировка снимается
+	connect(view, &ScreenCastView::finished, this, [this]() { stopCast(); }, Qt::QueuedConnection);
+	// ученик закрыл окно (только в оконном режиме) - показ на этом ПК кончился
+	connect(m_castWindow, &QObject::destroyed, this, [this]() {
+		if (m_castWindow == nullptr)
+		{
+			QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+		}
+	});
+	VeyonCore::platform().coreFunctions().raiseWindow(m_castWindow, fullscreen);
+	VeyonCore::platform().coreFunctions().disableScreenSaver();
+	view->start();
+}
+
+
+
+void LabPlugin::stopCast(bool quit)
+{
+	if (m_castWindow)
+	{
+		auto window = m_castWindow.data();
+		m_castWindow = nullptr;
+		VeyonCore::platform().coreFunctions().restoreScreenSaverSettings();
+		delete window; // ScreenCastView ждёт свой поток приёма в деструкторе
+	}
+	m_castToken.clear();
+	if (quit)
+	{
+		// рабочий процесс этой функции больше не нужен
+		QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+	}
+}
+
+
+
 bool LabPlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const FeatureMessage& message)
 {
 	Q_UNUSED(worker)
+
+	if (message.featureUid() == m_castFeature.uid())
+	{
+		if (message.command<int>() == ScreenCast::Start)
+		{
+			startCast(message);
+		}
+		else
+		{
+			stopCast();
+		}
+		return true;
+	}
 
 	if (message.featureUid() != m_examFeature.uid())
 	{

@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// «Трансляция» на ученическом ПК: экран преподавателя видеопотоком H.264 вместо VNC «Демонстрации».
+// Поток отдаёт caspian-host.exe на ПК преподавателя (GET /pcstream?t=<ключ>, кадры как у /stream2, PROTOCOL.md),
+// ключ и адреса присылает Master по каналу Veyon. Декодирует штатный декодер Windows (Media Foundation),
+// поэтому ffmpeg на ученическом ПК не нужен. Окно закрывается само, когда поток кончился (преподаватель
+// остановил показ или пропала связь): блокировка ввода на весь экран не может остаться навсегда.
+
+#pragma once
+
+#include <QImage>
+#include <QMutex>
+#include <QStringList>
+#include <QWidget>
+
+#include <atomic>
+#include <thread>
+
+class ScreenCastView : public QWidget
+{
+	Q_OBJECT
+public:
+	// hosts - адреса ПК преподавателя (пробуются по очереди); fullscreen - на весь экран поверх всех окон
+	ScreenCastView(const QStringList& hosts, int port, const QString& token, bool fullscreen, QWidget* parent = nullptr);
+	~ScreenCastView() override;
+
+	void start();
+	void stop();
+	int frames() const
+	{
+		return m_frames;
+	}
+	QString error() const;
+	// последний показанный кадр (для проверки)
+	QImage picture() const;
+
+Q_SIGNALS:
+	void finished();		// поток кончился: окно можно закрывать
+	void frameShown();
+
+protected:
+	void paintEvent(QPaintEvent* event) override;
+	void closeEvent(QCloseEvent* event) override;
+
+private:
+	void run();
+	void showFrame(const QImage& image);
+
+	const QStringList m_hosts;
+	const int m_port;
+	const QString m_token;
+	const bool m_fullscreen;
+	std::thread m_thread;
+	std::atomic<bool> m_stop{false};
+	std::atomic<int> m_frames{0};
+	mutable QMutex m_m;
+	QImage m_image;
+	QString m_error;
+	bool m_allowClose = false;
+};

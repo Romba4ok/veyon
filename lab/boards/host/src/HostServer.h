@@ -7,6 +7,8 @@
 #include "HttpServer.h"
 #include "Stream.h"
 
+#include <QMutex>
+#include <QSet>
 #include <QString>
 #include <atomic>
 #include <memory>
@@ -33,6 +35,9 @@ private:
 	void local(Http::Conn& c);
 	void info(Http::Conn& c);
 	void stream(Http::Conn& c, bool raw = false);
+	// GET /pcstream?t=<ключ>: тот же поток /stream2 для ученических ПК (окно Veyon CCU), без звука; ключ выдаёт Master
+	// через /api/pc/start и отзывает /api/pc/stop (все ПК отключаются)
+	void pcStream(Http::Conn& c);
 	void ctl(Http::Conn& c);
 	void apk(Http::Conn& c); // GET /update/<файл>.apk: обновление приложения для привязанных досок
 	void announce();
@@ -51,5 +56,10 @@ private:
 	std::atomic<bool> m_run{false};
 	quintptr m_udp = ~quintptr(0);
 	QMutex m_logM;
+	QMutex m_pcM;
+	QString m_pcToken;			// пусто - показ на ПК выключен
+	QSet<QString> m_pcDevs;		// «pc:<адрес>» подключённых ПК
+	qint64 m_pcRenewed = 0;		// Master продлевает показ раз в 10 с; 30 с без продления - показ снят (Master упал)
+	void stopPc();
 	bool m_failLogged = false; // «порт занят» пишем один раз, а не при каждой попытке
 };

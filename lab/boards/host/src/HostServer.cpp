@@ -1,4 +1,5 @@
 #include "HostServer.h"
+#include <QNetworkInterface>
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -193,6 +194,28 @@ void HostServer::tick()
 	}
 	m_stream->tick();
 	m_caster->tick();
+	bool expired = false;
+	{
+		QMutexLocker l(&m_pcM);
+		expired = !m_pcToken.isEmpty() && QDateTime::currentMSecsSinceEpoch() - m_pcRenewed > 30000;
+	}
+	if (expired)
+	{
+		log(QStringLiteral("показ на ПК снят: Master 30 с не продлевал его"));
+		stopPc();
+	}
+}
+
+void HostServer::stopPc()
+{
+	QSet<QString> devs;
+	{
+		QMutexLocker l(&m_pcM);
+		m_pcToken.clear();
+		devs.swap(m_pcDevs);
+	}
+	for (const auto& d : devs)
+		m_stream->closeDevice(d);
 }
 
 // ---- маршруты для досок ----
@@ -231,6 +254,8 @@ void HostServer::board(Http::Conn& c)
 				return stream(c);
 			if (p == "/stream2")
 				return stream(c, true);
+			if (p == "/pcstream")
+				return pcStream(c);
 			if (p.startsWith("/update/"))
 				return apk(c);
 			auth(c, {}); // аноним получит 403 unknown device, привязанный — 404
@@ -437,6 +462,68 @@ void HostServer::stream(Http::Conn& c, bool raw)
 	m_stream->detach(viewer);
 }
 
+void HostServer::pcStream(Http::Conn& c)
+{
+	m_host->checkIp(c.req.peerIp);
+	QString token;
+	for (const auto& part : c.req.query.split('&'))
+	{
+		if (part.startsWith("t="))
+			token = part.mid(2);
+	}
+	QString dev;
+	{
+		QMutexLocker l(&m_pcM);
+		// сравнение без раннего выхода: по времени ответа ключ не подобрать
+		bool same = !m_pcToken.isEmpty() && token.size() == m_pcToken.size();
+		int diff = 0;
+		for (int i = 0; same && i < token.size(); ++i)
+			diff |= token[i].unicode() ^ m_pcToken[i].unicode();
+		if (!same || diff != 0)
+			throw Deny{403, "no access"};
+		dev = QStringLiteral("pc:") + c.req.peerIp;
+		m_pcDevs.insert(dev);
+	}
+	c.setNoDelay();
+	c.setSendBuffer(262144);
+	c.setTimeout(10000);
+	auto viewer = m_stream->attach(dev, true);
+	const auto alive = [this, &token] {
+		QMutexLocker l(&m_pcM);
+		return m_pcToken == token;
+	};
+	if (c.startResponse(200, "application/x-caspian-frames"))
+	{
+		const auto now = [] { return QDateTime::currentMSecsSinceEpoch() / 1000.0; };
+		double lastData = now();
+		QByteArray chunk;
+		bool closed = false;
+		for (;;)
+		{
+			if (!viewer->pop(chunk, 2000, closed) && closed)
+				break;
+			if (!alive())
+				break; // показ на ПК остановлен
+			if (chunk.isEmpty())
+			{
+				static const QByteArray beat = QByteArray("\0\0", 2) + QByteArray(12, '\0');
+				if (!c.send(beat))
+					break;
+				if (!m_stream->paused() && now() - lastData > 10)
+					break;
+				continue;
+			}
+			if (chunk[0] == 2)
+				continue; // звук ученическим ПК не нужен
+			lastData = now();
+			if (!c.send(chunk))
+				break;
+			viewer->sent += chunk.size();
+		}
+	}
+	m_stream->detach(viewer);
+}
+
 // ---- локальный интерфейс (Master / окно): 127.0.0.1, токен в X-Token ----
 
 QJsonObject HostServer::hostState()
@@ -600,6 +687,40 @@ void HostServer::local(Http::Conn& c)
 		}
 		if (p == "/api/cast/stop")
 			return ok({{"results", m_caster->stop(body.value("dev_id").toString())}});
+		if (p == "/api/pc/start")
+		{
+			QString token;
+			{
+				QMutexLocker l(&m_pcM);
+				if (m_pcToken.isEmpty())
+				{
+					QByteArray random(16, 0);
+					for (auto& b : random)
+						b = char(QRandomGenerator::system()->bounded(256));
+					m_pcToken = QString::fromLatin1(random.toHex());
+				}
+				token = m_pcToken;
+				m_pcRenewed = QDateTime::currentMSecsSinceEpoch(); // повтор /api/pc/start продлевает показ
+			}
+			QJsonArray addresses;
+			for (const auto& a : QNetworkInterface::allAddresses())
+				if (a.protocol() == QAbstractSocket::IPv4Protocol && !a.isLoopback() && !a.isLinkLocal())
+					addresses.append(a.toString());
+			return ok({{"token", token}, {"port", m_port}, {"addresses", addresses}});
+		}
+		if (p == "/api/pc/stop")
+		{
+			stopPc();
+			return ok();
+		}
+		if (p == "/api/pc")
+		{
+			QMutexLocker l(&m_pcM);
+			int viewers = 0;
+			for (const auto& d : m_stream->viewerDevices())
+				viewers += d.startsWith("pc:") ? 1 : 0;
+			return c.json(jsonBytes({{"active", !m_pcToken.isEmpty()}, {"viewers", viewers}}));
+		}
 		if (p == "/api/stream/pause")
 		{
 			m_stream->setPaused(body.value("on").toBool(true));

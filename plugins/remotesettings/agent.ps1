@@ -330,13 +330,55 @@ function Get-Schemes {
 	$script:schemes
 }
 
+# Схема с ПК преподавателя, которой здесь нет: Master прикладывает её файл (powercfg /export) и значения, отличные от
+# «Сбалансированной». Сначала импорт файла с тем же GUID и именем; файл ссылается на параметры оборудования ПК
+# преподавателя, и на другом ПК powercfg часто отказывает («Не удается найти файл») - тогда копия «Сбалансированной»
+# с тем же GUID и именем и перенос значений (параметров, которых на этом ПК нет, пропускаются)
+function Import-Scheme($change) {
+	$name = "$($change.value)"
+	$file = $change.scheme
+	if (-not $file -or "$($file.name)" -ne $name -or (Get-Schemes | Where-Object Name -eq $name)) { return }
+	$guid = "$($file.guid)"
+	$free = $guid -match '^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}$' -and -not (Get-Schemes | Where-Object Guid -eq $guid)
+	$created = $null
+	if ($file.data) {
+		$bytes = [Convert]::FromBase64String("$($file.data)")
+		if ($bytes.Length -gt 0 -and $bytes.Length -le 512KB) {
+			$path = Join-Path $env:TEMP "veyon-scheme-$([guid]::NewGuid()).pow"
+			[IO.File]::WriteAllBytes($path, $bytes)
+			# отказ powercfg при $ErrorActionPreference = 'Stop' приходит исключением: это не ошибка, а повод для запасного пути
+			try {
+				$output = if ($free) { Invoke-Powercfg '/import', $path, $guid } else { Invoke-Powercfg '/import', $path }
+				$created = if ($free) { $guid } elseif ("$output" -match '[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}') { $Matches[0] }
+			} catch { $created = $null }
+			finally { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+		}
+	}
+	if (-not $created) {
+		$balanced = '381b4222-f694-41f0-9685-ff5bb260df2e'
+		$output = if ($free) { Invoke-Powercfg '/duplicatescheme', $balanced, $guid } else { Invoke-Powercfg '/duplicatescheme', $balanced }
+		if ("$output" -notmatch '[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}') { throw 'схема не создана' }
+		$created = $Matches[0]
+		foreach ($v in @($file.values)) {
+			if (@($v).Count -ne 4 -or "$($v[0])$($v[1])" -notmatch '^[\w-]+$') { continue }
+			# параметра нет на этом ПК (другое оборудование) - пропускаем
+			try { Invoke-Powercfg '/setacvalueindex', $created, "$($v[0])", "$($v[1])", "$([uint32]$v[2])" | Out-Null } catch { }
+			try { Invoke-Powercfg '/setdcvalueindex', $created, "$($v[0])", "$($v[1])", "$([uint32]$v[3])" | Out-Null } catch { }
+		}
+	}
+	Invoke-Powercfg '/changename', $created, $name | Out-Null
+	$script:schemes = $null
+	if (-not (Get-Schemes | Where-Object Name -eq $name)) { throw "схема «$name» не создалась" }
+}
+
 Add-Setting power 'Схема электропитания' 'power.scheme' 'Активная схема' 'choice' @{
 	options = { @(Get-Schemes | ForEach-Object { @{ value = $_.Name; label = $_.Name } }) }
 	get = { (Get-Schemes | Where-Object Active | Select-Object -First 1).Name }
+	prepare = { param($s, $change) Import-Scheme $change }
 	set = {
 		param($s, $v)
 		$scheme = Get-Schemes | Where-Object Name -eq $v | Select-Object -First 1
-		if (-not $scheme) { Unsupported "на компьютере нет схемы «$v»" }
+		if (-not $scheme) { Unsupported "на компьютере нет схемы «$v», а с ПК преподавателя её прислать не удалось" }
 		Invoke-Powercfg '/setactive', $scheme.Guid | Out-Null
 		$script:schemes = $null
 	}
@@ -1745,6 +1787,8 @@ function Invoke-Apply($changes) {
 				if (-not $s -or -not $s.set) { throw 'такую настройку изменить нельзя' }
 				$result.title = $s.title
 				if ($s.check) { & $s.check }
+				# подготовка до проверки значения (например, создать схему питания, присланную с ПК преподавателя)
+				if ($s.prepare -and -not $change.value.perUser) { & $s.prepare $s $change }
 				$value = $change.value
 				$each = $value.perUser		# возврат прежних значений по пользователям
 				$hives = Get-SharedScope $s

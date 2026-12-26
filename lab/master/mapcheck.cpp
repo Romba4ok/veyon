@@ -2982,13 +2982,29 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 	{
 		open("history");
 		wait(600);
-		check(dialog->findChild<QWidget*>(QStringLiteral("historyOperations")) != nullptr, "журнал: операции показаны строками");
-		check(dialog->findChild<QPushButton*>(QStringLiteral("historyOpen")) || dialog->findChild<QPushButton*>(QStringLiteral("historyRepeat")),
-			  "у операции есть кнопка «Открыть» или «Повторить»");
-		check(dialog->findChild<QTableWidget*>(QStringLiteral("historyTable")) != nullptr, "подробная таблица журнала осталась");
+		check(dialog->findChild<QWidget*>(QStringLiteral("historyOperations")) != nullptr, "журнал: задачи показаны списком");
+		check(dialog->findChild<QTableWidget*>(QStringLiteral("historyTable")) == nullptr, "в списке задач нет общей таблицы");
 		check(dialog->findChild<QPushButton*>(QStringLiteral("panelApply")) && dialog->findChild<QPushButton*>(QStringLiteral("panelApply"))->isHidden(),
 			  "в журнале нет кнопки «Применить»");
 		dialog->grab().save(shots + QStringLiteral("/history.png"));
+		auto openTask = dialog->findChild<QPushButton*>(QStringLiteral("historyOpen"));
+		check(openTask != nullptr, "у задачи есть кнопка «Открыть»");
+		if (openTask)
+		{
+			openTask->click();
+			wait(600);
+			const auto detail = dialog->findChild<QTableWidget*>(QStringLiteral("historyTable"));
+			check(detail != nullptr && detail->rowCount() > 0, "внутри задачи - что и на каком ПК применилось");
+			dialog->grab().save(shots + QStringLiteral("/history-task.png"));
+			if (auto back = dialog->findChild<QPushButton*>(QStringLiteral("historyBack")))
+			{
+				back->click();
+				wait(600);
+			}
+			check(dialog->findChild<QTableWidget*>(QStringLiteral("historyTable")) == nullptr &&
+					  dialog->findChild<QPushButton*>(QStringLiteral("historyOpen")) != nullptr,
+				  "«Все задачи» возвращает к списку");
+		}
 	}
 
 	// уборка после пары — отдельное окно с кнопки на панели команд; тестовые ПК не в сети
