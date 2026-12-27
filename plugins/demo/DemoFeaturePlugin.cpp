@@ -148,7 +148,7 @@ DemoFeaturePlugin::~DemoFeaturePlugin()
 
 
 
-QJsonObject DemoFeaturePlugin::castHost(const QString& path)
+QJsonObject DemoFeaturePlugin::castHost(const QString& path, const QJsonObject& body)
 {
 	// адрес и ключ локального интерфейса caspian-host - в его папке этой учётной записи
 	QFile file(QProcessEnvironment::systemEnvironment().value(QStringLiteral("APPDATA")) + QStringLiteral("/CaspianScreen/window.url"));
@@ -168,7 +168,7 @@ QJsonObject DemoFeaturePlugin::castHost(const QString& path)
 	request.setRawHeader("X-Token", token.toUtf8());
 	request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
 	request.setTransferTimeout(4000);
-	auto reply = network.post(request, QByteArrayLiteral("{}"));
+	auto reply = network.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
 	QEventLoop loop;
 	connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
 	loop.exec();
@@ -179,13 +179,20 @@ QJsonObject DemoFeaturePlugin::castHost(const QString& path)
 
 
 
-bool DemoFeaturePlugin::startCast(bool fullscreen, const ComputerControlInterfaceList& computers)
+bool DemoFeaturePlugin::startCast(bool fullscreen, const ComputerControlInterfaceList& computers,
+								  ComputerControlInterface::Pointer source, ComputerControlInterface::Pointer local)
 {
 	if (qEnvironmentVariableIsSet("VEYON_CCU_VNC_DEMO"))
 	{
 		return false;
 	}
-	const auto answer = castHost(QStringLiteral("/api/pc/start"));
+	const QJsonObject body{{QStringLiteral("relay"), source.isNull() == false}};
+	const auto answer = castHost(QStringLiteral("/api/pc/start"), body);
+	if (source && answer.value(QStringLiteral("relay")).toString().isEmpty())
+	{
+		vWarning() << "screen cast host does not relay student screens, falling back to VNC demo";
+		return false;
+	}
 	if (answer.value(QStringLiteral("ok")).toBool() == false || answer.value(QStringLiteral("token")).toString().isEmpty())
 	{
 		vWarning() << "screen cast host unavailable, falling back to VNC demo";
@@ -199,6 +206,20 @@ bool DemoFeaturePlugin::startCast(bool fullscreen, const ComputerControlInterfac
 	// не на свой ПК: окно на весь экран закрыло бы Master
 	auto targets = computers;
 	removeOwnComputers(targets);
+	if (source)
+	{
+		targets.removeAll(source);
+	}
+	if (m_castSource && m_castSource != source)
+	{
+		// был показ экрана другого ученика: тот больше не шлёт свой экран
+		sendFeatureMessage(FeatureMessage{ScreenCast::featureUid(), ScreenCast::SourceStop}, {m_castSource});
+	}
+	m_castSource = source;
+	m_castLocal = local;
+	m_sourceArguments = {{QString::number(ScreenCast::Hosts), hosts},
+						 {QString::number(ScreenCast::Port), answer.value(QStringLiteral("port")).toInt()},
+						 {QString::number(ScreenCast::RelayToken), answer.value(QStringLiteral("relay")).toString()}};
 	m_castArguments = {{QString::number(ScreenCast::Hosts), hosts},
 					   {QString::number(ScreenCast::Port), answer.value(QStringLiteral("port")).toInt()},
 					   {QString::number(ScreenCast::Token), answer.value(QStringLiteral("token")).toString()},
@@ -210,11 +231,12 @@ bool DemoFeaturePlugin::startCast(bool fullscreen, const ComputerControlInterfac
 	{
 		m_castTimer = new QTimer(this);
 		m_castTimer->setInterval(10000);
-		connect(m_castTimer, &QTimer::timeout, this, [this]() {
-			castHost(QStringLiteral("/api/pc/start")); // продлить показ: без этого caspian-host снимет его через 30 с
-			renewCast();
-		});
 	}
+	disconnect(m_castTimer, nullptr, this, nullptr);
+	connect(m_castTimer, &QTimer::timeout, this, [this, body]() {
+		castHost(QStringLiteral("/api/pc/start"), body); // продлить показ: без этого caspian-host снимет его через 30 с
+		renewCast();
+	});
 	m_castTimer->start();
 	return true;
 }
@@ -230,6 +252,21 @@ void DemoFeaturePlugin::renewCast()
 		message.addArgument(it.key().toInt(), it.value());
 	}
 	sendFeatureMessage(message, m_castComputers);
+	if (m_castSource)
+	{
+		FeatureMessage sourceMessage{ScreenCast::featureUid(), ScreenCast::SourceStart};
+		for (auto it = m_sourceArguments.cbegin(); it != m_sourceArguments.cend(); ++it)
+		{
+			sourceMessage.addArgument(it.key().toInt(), it.value());
+		}
+		sendFeatureMessage(sourceMessage, {m_castSource});
+	}
+	if (m_castLocal)
+	{
+		// у преподавателя - окно, не на весь экран: Master должен остаться доступен
+		message.addArgument(ScreenCast::Fullscreen, false);
+		sendFeatureMessage(message, {m_castLocal});
+	}
 }
 
 
@@ -249,9 +286,19 @@ void DemoFeaturePlugin::stopCast(const ComputerControlInterfaceList& computers)
 			targets.append(computer);
 		}
 	}
+	if (m_castLocal && targets.contains(m_castLocal) == false)
+	{
+		targets.append(m_castLocal);
+	}
 	sendFeatureMessage(FeatureMessage{ScreenCast::featureUid(), ScreenCast::Stop}, targets);
+	if (m_castSource)
+	{
+		sendFeatureMessage(FeatureMessage{ScreenCast::featureUid(), ScreenCast::SourceStop}, {m_castSource});
+	}
 	castHost(QStringLiteral("/api/pc/stop"));
 	m_castComputers.clear();
+	m_castSource.clear();
+	m_castLocal.clear();
 }
 
 
@@ -344,10 +391,18 @@ bool DemoFeaturePlugin::startFeature(VeyonMasterInterface& master, const Feature
 			return true;
 		}
 
+		const auto& demoServerInterface = selectedComputerControlInterfaces.constFirst();
+
+		// lab: экран ученика видеопотоком - ученик шлёт его на caspian-host этого ПК, тот раздаёт остальным
+		if (startCast(feature == m_shareUserScreenFullScreenFeature, computerControlInterfaces, demoServerInterface,
+					  master.localSessionControlInterface().weakPointer()))
+		{
+			return true;
+		}
+
 		auto vncServerPortOffset = 0;
 		auto demoServerPort = VeyonCore::config().demoServerPort();
 
-		const auto& demoServerInterface = selectedComputerControlInterfaces.constFirst();
 		const auto demoServerHost = demoServerInterface->computer().hostName();
 		const auto primaryServerPort = HostAddress::parsePortNumber(demoServerHost);
 

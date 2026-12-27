@@ -63,6 +63,7 @@ public:
 	void setPaused(bool p) { m_paused = p; }
 	bool paused() const { return m_paused; }
 	void setSound(bool on) { m_sound = on; }
+	void setHardware(bool on) { if (!m_hardwareFailed) m_software = !on; } // HwProbe: кодер видеокарты проверен; действует на кодеры, открытые после
 	int level() const;                                 // лучшая ступень среди зрителей (для окна)
 	int levelOf(const QString& dev) const;             // ступень устройства
 	void setFixedLevel(int level);                     // -1 — подстраивать под сеть каждого зрителя
@@ -94,7 +95,7 @@ private:
 	std::atomic<int> m_fixed{-1}, m_generation{0};
 	std::atomic<bool> m_needKey[4] = {true, true, true, true};
 	std::atomic<bool> m_hardwareFailed{false};
-	std::atomic<bool> m_software{true}; // кодер видеокарты включается только по просьбе: на ПК 604 он зависал на минуту и дольше
+	std::atomic<bool> m_software{true}; // кодер видеокарты - только после проверки HwProbe: на ПК 604 он зависал на минуту и дольше
 	std::thread m_video, m_audio;
 	Ts::Mux m_mux[4];
 	QByteArray m_psi[4];

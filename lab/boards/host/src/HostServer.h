@@ -5,6 +5,7 @@
 #include "HostCore.h"
 #include "InputCtl.h"
 #include "HttpServer.h"
+#include "Relay.h"
 #include "Stream.h"
 
 #include <QMutex>
@@ -29,6 +30,8 @@ public:
 	QString lanIp() const;
 	HostCore::Host& host() { return *m_host; }
 	void tick(); // раз в секунду
+	void setHardware(bool on);
+	void note(const QString& text) { log(text); }
 
 private:
 	void board(Http::Conn& c);
@@ -38,6 +41,9 @@ private:
 	// GET /pcstream?t=<ключ>: тот же поток /stream2 для ученических ПК (окно Veyon CCU), без звука; ключ выдаёт Master
 	// через /api/pc/start и отзывает /api/pc/stop (все ПК отключаются)
 	void pcStream(Http::Conn& c);
+	// POST /pcrelay?t=<ключ источника>: ученический ПК шлёт свой экран кадрами /stream2 («Показать экран ученика»)
+	void pcRelay(Http::Conn& c);
+	static bool sameToken(const QString& given, const QString& expected);
 	void ctl(Http::Conn& c);
 	void apk(Http::Conn& c); // GET /update/<файл>.apk: обновление приложения для привязанных досок
 	void announce();
@@ -59,6 +65,10 @@ private:
 	QMutex m_pcM;
 	QString m_pcToken;			// пусто - показ на ПК выключен
 	QSet<QString> m_pcDevs;		// «pc:<адрес>» подключённых ПК
+	bool m_pcRelay = false;		// показ экрана ученика: зрители /pcstream получают кадры из m_relay
+	QString m_relayToken;		// ключ источника (ученического ПК), свой, не тот, что у зрителей
+	int m_relayGen = 0;			// новый источник обрывает прежний
+	Relay m_relay;
 	qint64 m_pcRenewed = 0;		// Master продлевает показ раз в 10 с; 30 с без продления - показ снят (Master упал)
 	void stopPc();
 	bool m_failLogged = false; // «порт занят» пишем один раз, а не при каждой попытке

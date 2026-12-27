@@ -19,6 +19,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QStorageInfo>
 #include <QSettings>
 #include <QSystemTrayIcon>
 #include <QUrl>
@@ -560,7 +561,7 @@ void LabPlugin::startExam(VeyonMasterInterface& master, const ComputerControlInt
 
 	connect(&master, &VeyonMasterInterface::computerControlListModelAboutToReset, m_examDialog, [this]() { stopExam(); });
 
-	startRecording(master, computers);
+	startRecording(master, computers, false);
 	m_examDialog->show();
 }
 
@@ -722,7 +723,12 @@ bool LabPlugin::handleFeatureMessage(VeyonServerInterface& server, const Message
 		{
 			server.featureWorkerManager().sendMessageToUnmanagedSessionWorker(message);
 		}
-		else if (message.command<int>() == ScreenCast::Stop && server.featureWorkerManager().isWorkerRunning(m_castFeature.uid()))
+		else if (message.command<int>() == ScreenCast::SourceStart && VeyonCore::platform().sessionFunctions().currentSessionHasUser())
+		{
+			server.featureWorkerManager().sendMessageToUnmanagedSessionWorker(message);
+		}
+		else if ((message.command<int>() == ScreenCast::Stop || message.command<int>() == ScreenCast::SourceStop) &&
+				 server.featureWorkerManager().isWorkerRunning(m_castFeature.uid()))
 		{
 			server.featureWorkerManager().sendMessageToUnmanagedSessionWorker(message);
 		}
@@ -774,22 +780,9 @@ bool LabPlugin::handleFeatureMessage(VeyonServerInterface& server, const Message
 
 
 
-// Повтор той же команды (Master шлёт её раз в 10 с) окно не трогает; новый ключ - новый показ
-void LabPlugin::startCast(const FeatureMessage& message)
+// адреса ПК преподавателя из команды: только IPv4, сначала - из своей подсети /24
+static QStringList castHosts(const FeatureMessage& message)
 {
-	const auto token = message.argument(ScreenCast::Token).toString();
-	static const QRegularExpression hex32(QStringLiteral("^[0-9a-f]{32}$"));
-	if (hex32.match(token).hasMatch() == false)
-	{
-		return;
-	}
-	if (m_castWindow && token == m_castToken)
-	{
-		return;
-	}
-	stopCast(false);
-	m_castToken = token;
-	const auto fullscreen = message.argument(ScreenCast::Fullscreen).toBool();
 	QStringList hosts;
 	for (const auto& host : message.argument(ScreenCast::Hosts).toStringList())
 	{
@@ -810,6 +803,28 @@ void LabPlugin::startCast(const FeatureMessage& message)
 	std::stable_sort(hosts.begin(), hosts.end(), [&own](const QString& a, const QString& b) {
 		return own.contains(QHostAddress(a).toIPv4Address() >> 8) && own.contains(QHostAddress(b).toIPv4Address() >> 8) == false;
 	});
+	return hosts;
+}
+
+
+
+// Повтор той же команды (Master шлёт её раз в 10 с) окно не трогает; новый ключ - новый показ
+void LabPlugin::startCast(const FeatureMessage& message)
+{
+	const auto token = message.argument(ScreenCast::Token).toString();
+	static const QRegularExpression hex32(QStringLiteral("^[0-9a-f]{32}$"));
+	if (hex32.match(token).hasMatch() == false)
+	{
+		return;
+	}
+	if (m_castWindow && token == m_castToken)
+	{
+		return;
+	}
+	stopCast(false);
+	m_castToken = token;
+	const auto fullscreen = message.argument(ScreenCast::Fullscreen).toBool();
+	const auto hosts = castHosts(message);
 	ScreenCastView* view = nullptr;
 	if (fullscreen)
 	{
@@ -836,7 +851,7 @@ void LabPlugin::startCast(const FeatureMessage& message)
 	connect(m_castWindow, &QObject::destroyed, this, [this]() {
 		if (m_castWindow == nullptr)
 		{
-			QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+			quitIfIdle();
 		}
 	});
 	VeyonCore::platform().coreFunctions().raiseWindow(m_castWindow, fullscreen);
@@ -858,8 +873,57 @@ void LabPlugin::stopCast(bool quit)
 	m_castToken.clear();
 	if (quit)
 	{
-		// рабочий процесс этой функции больше не нужен
-		QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+		quitIfIdle();
+	}
+}
+
+
+
+// рабочий процесс этой функции больше не нужен: нет ни окна показа, ни передачи своего экрана
+void LabPlugin::quitIfIdle()
+{
+	QTimer::singleShot(0, qApp, [this]() {
+		if (m_castWindow == nullptr && (m_source == nullptr || m_source->running() == false))
+		{
+			QCoreApplication::quit();
+		}
+	});
+}
+
+
+
+// Повтор той же команды (раз в 10 с) передачу не трогает; новый ключ - заново
+void LabPlugin::startSource(const FeatureMessage& message)
+{
+	const auto token = message.argument(ScreenCast::RelayToken).toString();
+	static const QRegularExpression hex32(QStringLiteral("^[0-9a-f]{32}$"));
+	if (hex32.match(token).hasMatch() == false)
+	{
+		return;
+	}
+	if (m_source && m_source->running() && m_source->token() == token)
+	{
+		return;
+	}
+	stopSource(false);
+	m_source = std::make_unique<ScreenCastSource>(castHosts(message), message.argument(ScreenCast::Port).toInt(), token);
+	// показ сняли, а Master молчит - передача остановилась сама
+	m_source->onFinished = [this]() { QMetaObject::invokeMethod(this, [this]() { stopSource(); }, Qt::QueuedConnection); };
+	m_source->start();
+}
+
+
+
+void LabPlugin::stopSource(bool quit)
+{
+	if (m_source)
+	{
+		auto source = std::move(m_source);
+		source->stop();
+	}
+	if (quit)
+	{
+		quitIfIdle();
 	}
 }
 
@@ -871,13 +935,20 @@ bool LabPlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const Feature
 
 	if (message.featureUid() == m_castFeature.uid())
 	{
-		if (message.command<int>() == ScreenCast::Start)
+		switch (message.command<int>())
 		{
+		case ScreenCast::Start:
 			startCast(message);
-		}
-		else
-		{
+			break;
+		case ScreenCast::SourceStart:
+			startSource(message);
+			break;
+		case ScreenCast::SourceStop:
+			stopSource();
+			break;
+		default:
 			stopCast();
+			break;
 		}
 		return true;
 	}
@@ -923,7 +994,7 @@ bool LabPlugin::handleFeatureMessage(VeyonWorkerInterface& worker, const Feature
 
 
 
-void LabPlugin::startRecording(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers)
+void LabPlugin::startRecording(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers, bool ask)
 {
 	if (m_recorder)
 	{
@@ -947,18 +1018,106 @@ void LabPlugin::startRecording(VeyonMasterInterface& master, const ComputerContr
 		ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
 	}
 
-	const auto folder = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) +
-						QStringLiteral("/Veyon-записи/") +
-						QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd_HH-mm-ss"));
-
-	if (ffmpeg.isEmpty() || QDir().mkpath(folder) == false)
+	if (ffmpeg.isEmpty())
 	{
 		QMessageBox::critical(master.mainWindow(), m_recordFeature.displayName(),
-							  QStringLiteral("Запись не начата: нет ffmpeg.exe в папке Veyon или не удалось создать %1").arg(folder));
+							  QStringLiteral("Запись не начата: нет ffmpeg.exe в папке Veyon."));
 		return;
 	}
 
-	m_recorder = new Recorder(ffmpeg, folder, this);
+	// качество и папка запоминаются; перед началом видно, сколько места займёт час записи
+	QSettings settings(QStringLiteral("Veyon CCU"), QStringLiteral("record"));
+	// LAB_RECORDINGS_DIR - папка для проверок (mapcheck): выбор не сохраняется
+	const auto forced = qEnvironmentVariable("LAB_RECORDINGS_DIR");
+	auto root = forced.isEmpty() ? settings.value(QStringLiteral("folder")).toString() : forced;
+	if (root.isEmpty())
+	{
+		root = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) + QStringLiteral("/Veyon-записи");
+	}
+	CommandDialog dialog(MapTheme::Icon::Camera, m_recordFeature.displayName(), QStringLiteral("Начать запись"), master, computers);
+	auto qualityBox = new MapTheme::ComboBox;
+	qualityBox->setObjectName(QStringLiteral("recordQuality"));
+	qualityBox->setAccessibleName(QStringLiteral("Качество записи"));
+	for (const auto& q : Recorder::Qualities)
+	{
+		qualityBox->addItem(QString::fromUtf8(q.title), QString::fromLatin1(q.key));
+	}
+	qualityBox->setCurrentIndex(std::max(0, qualityBox->findData(settings.value(QStringLiteral("quality"), QStringLiteral("normal")))));
+	dialog.body()->addWidget(qualityBox);
+	auto folderRow = new QHBoxLayout;
+	auto folderLabel = new QLabel;
+	folderLabel->setObjectName(QStringLiteral("recordFolder"));
+	folderLabel->setWordWrap(true);
+	auto folderButton = new QPushButton(QStringLiteral("Изменить папку…"));
+	folderButton->setAutoDefault(false);
+	folderRow->addWidget(folderLabel, 1);
+	folderRow->addWidget(folderButton);
+	dialog.body()->addLayout(folderRow);
+	auto space = new QLabel;
+	space->setObjectName(QStringLiteral("recordSpace"));
+	space->setWordWrap(true);
+	dialog.body()->addWidget(space);
+	const int count = int(computers.size());
+	const auto refresh = [&]() {
+		folderLabel->setText(QStringLiteral("Папка: %1").arg(QDir::toNativeSeparators(root)));
+		const auto& q = Recorder::quality(qualityBox->currentData().toString());
+		const double perHour = double(q.mbPerHour) * count / 1024.0;
+		QDir().mkpath(root);
+		const QStorageInfo disk(root);
+		const double freeGb = disk.isValid() ? double(disk.bytesAvailable()) / (1024.0 * 1024 * 1024) : -1;
+		auto text = QStringLiteral("Час записи %1 ПК займёт примерно %2 ГБ.").arg(count).arg(perHour, 0, 'f', perHour < 10 ? 1 : 0);
+		if (freeGb >= 0)
+		{
+			text += QStringLiteral(" Свободно на диске: %1 ГБ").arg(freeGb, 0, 'f', freeGb < 10 ? 1 : 0);
+			if (freeGb < perHour * 1.5)
+			{
+				text += QStringLiteral(" — мало, хватит примерно на %1 мин. Выберите «Экономно» или другую папку.").arg(int(std::max(0.0, freeGb - 0.5) / perHour * 60));
+				space->setProperty("kind", QStringLiteral("error"));
+			}
+			else
+			{
+				text += QStringLiteral(".");
+				space->setProperty("kind", QStringLiteral("muted"));
+			}
+		}
+		space->setText(text);
+		space->style()->unpolish(space);
+		space->style()->polish(space);
+	};
+	refresh();
+	connect(qualityBox, &QComboBox::currentIndexChanged, &dialog, refresh);
+	connect(folderButton, &QPushButton::clicked, &dialog, [&]() {
+		const auto chosen = QFileDialog::getExistingDirectory(&dialog, QStringLiteral("Папка для записей"), root);
+		if (chosen.isEmpty() == false)
+		{
+			root = chosen;
+			refresh();
+		}
+	});
+	auto note = new QLabel(QStringLiteral("На время записи экраны ПК передаются в полном качестве, как в удалённом просмотре: "
+										  "сеть и этот ПК загружены сильнее. Запись остановится сама, если на диске останется меньше 1 ГБ."));
+	note->setWordWrap(true);
+	note->setProperty("kind", QStringLiteral("muted"));
+	dialog.body()->addWidget(note);
+	if (ask && dialog.exec() != QDialog::Accepted)
+	{
+		return;
+	}
+	if (forced.isEmpty())
+	{
+		settings.setValue(QStringLiteral("quality"), qualityBox->currentData());
+		settings.setValue(QStringLiteral("folder"), root);
+	}
+
+	const auto folder = root + QLatin1Char('/') + QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd_HH-mm-ss"));
+	if (QDir().mkpath(folder) == false)
+	{
+		QMessageBox::critical(master.mainWindow(), m_recordFeature.displayName(),
+							  QStringLiteral("Запись не начата: не удалось создать %1").arg(QDir::toNativeSeparators(folder)));
+		return;
+	}
+
+	m_recorder = new Recorder(ffmpeg, folder, this, Recorder::quality(qualityBox->currentData().toString()));
 	for (const auto& computer : computers)
 	{
 		// живой режим, как в удалённом просмотре: в мониторинге картинка обновляется раз в секунду, видео вышло бы рывками.
@@ -997,6 +1156,23 @@ void LabPlugin::startRecording(VeyonMasterInterface& master, const ComputerContr
 			return;
 		}
 		auto text = QStringLiteral("● Записываются компьютеры: %1\nОкно можно закрыть, запись продолжится.").arg(m_recorder->count());
+		const QStorageInfo disk(m_recorder->folder());
+		qint64 written = 0;
+		for (const auto& file : QDir(m_recorder->folder()).entryInfoList({QStringLiteral("*.mp4")}, QDir::Files))
+		{
+			written += file.size();
+		}
+		text += QStringLiteral("\nЗаписано: %1 МБ · свободно на диске: %2 ГБ").arg(written / (1024 * 1024))
+					.arg(double(disk.bytesAvailable()) / (1024.0 * 1024 * 1024), 0, 'f', 1);
+		if (disk.isValid() && disk.bytesAvailable() < qint64(1024) * 1024 * 1024)
+		{
+			// диск почти полон: остановить, пока файлы ещё читаемы и Windows не встала
+			const auto folder = m_recorder->folder();
+			stopRecording();
+			QMessageBox::warning(nullptr, m_recordFeature.displayName(),
+								 QStringLiteral("Запись остановлена: на диске осталось меньше 1 ГБ.\nВидео сохранены в %1").arg(QDir::toNativeSeparators(folder)));
+			return;
+		}
 		const auto failed = m_recorder->failed();
 		if (failed.isEmpty() == false)
 		{

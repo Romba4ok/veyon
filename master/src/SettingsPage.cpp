@@ -264,7 +264,9 @@ SettingsPage::SettingsPage(MapData& data, MapWidget& map, QWidget* controls, QWi
 	QWidget(parent),
 	m_data(data),
 	m_map(map),
-	m_recordingsFolder(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) + QStringLiteral("/Veyon-записи"))
+	// папку можно сменить в окне «Запись экранов» (lab.dll, QSettings «Veyon CCU/record»)
+	m_recordingsFolder(QSettings(QStringLiteral("Veyon CCU"), QStringLiteral("record")).value(QStringLiteral("folder"),
+		QStandardPaths::writableLocation(QStandardPaths::MoviesLocation) + QStringLiteral("/Veyon-записи")).toString())
 {
 	setObjectName(QStringLiteral("settingsPage"));
 	setAttribute(Qt::WA_StyledBackground);

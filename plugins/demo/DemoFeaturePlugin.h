@@ -119,11 +119,17 @@ private:
 
 	// «Показать мой экран» видеопотоком H.264 через caspian-host (master/src/ScreenCastProtocol.h) вместо VNC:
 	// false - программы трансляции нет или она не ответила, тогда показ идёт прежним способом
-	bool startCast(bool fullscreen, const ComputerControlInterfaceList& computers);
+	// source - экран ученика («Показать экран ученика»): он шлёт его на caspian-host (/pcrelay), тот раздаёт остальным;
+	// local - этот ПК (окно с экраном ученика у преподавателя)
+	bool startCast(bool fullscreen, const ComputerControlInterfaceList& computers,
+				   ComputerControlInterface::Pointer source = {}, ComputerControlInterface::Pointer local = {});
 	void stopCast(const ComputerControlInterfaceList& computers);
 	void renewCast();
-	static QJsonObject castHost(const QString& path);
+	static QJsonObject castHost(const QString& path, const QJsonObject& body = {});
 	bool m_cast{false};
+	ComputerControlInterface::Pointer m_castSource{};
+	ComputerControlInterface::Pointer m_castLocal{};
+	QVariantMap m_sourceArguments{};
 	ComputerControlInterfaceList m_castComputers{};
 	QVariantMap m_castArguments{};
 	QTimer* m_castTimer{nullptr};

@@ -48,6 +48,11 @@ HostServer::HostServer(const QString& dataDir, const QString& sharedDir) : m_dir
 
 HostServer::~HostServer() { stop(); }
 
+void HostServer::setHardware(bool on)
+{
+	m_stream->setHardware(on);
+}
+
 void HostServer::log(const QString& text)
 {
 	QMutexLocker l(&m_logM);
@@ -212,10 +217,14 @@ void HostServer::stopPc()
 	{
 		QMutexLocker l(&m_pcM);
 		m_pcToken.clear();
+		m_relayToken.clear();
+		m_pcRelay = false;
+		++m_relayGen;
 		devs.swap(m_pcDevs);
 	}
 	for (const auto& d : devs)
 		m_stream->closeDevice(d);
+	m_relay.closeAll();
 }
 
 // ---- маршруты для досок ----
@@ -246,6 +255,8 @@ void HostServer::board(Http::Conn& c)
 	try
 	{
 		const QString& p = c.req.path;
+		if (c.req.method == "POST" && p == "/pcrelay")
+			return pcRelay(c);
 		if (c.req.method == "GET")
 		{
 			if (p == "/host/info")
@@ -472,26 +483,41 @@ void HostServer::pcStream(Http::Conn& c)
 			token = part.mid(2);
 	}
 	QString dev;
+	bool relay = false;
 	{
 		QMutexLocker l(&m_pcM);
-		// сравнение без раннего выхода: по времени ответа ключ не подобрать
-		bool same = !m_pcToken.isEmpty() && token.size() == m_pcToken.size();
-		int diff = 0;
-		for (int i = 0; same && i < token.size(); ++i)
-			diff |= token[i].unicode() ^ m_pcToken[i].unicode();
-		if (!same || diff != 0)
+		if (!sameToken(token, m_pcToken))
 			throw Deny{403, "no access"};
 		dev = QStringLiteral("pc:") + c.req.peerIp;
-		m_pcDevs.insert(dev);
+		relay = m_pcRelay;
+		if (!relay)
+			m_pcDevs.insert(dev);
 	}
 	c.setNoDelay();
 	c.setSendBuffer(262144);
 	c.setTimeout(10000);
-	auto viewer = m_stream->attach(dev, true);
-	const auto alive = [this, &token] {
+	const auto alive = [this, &token, relay] {
 		QMutexLocker l(&m_pcM);
-		return m_pcToken == token;
+		return m_pcToken == token && m_pcRelay == relay; // сменился показ (свой экран / экран ученика) - переподключиться
 	};
+	if (relay)
+	{
+		// экран ученика: кадры из m_relay; пока источник не подключился - пустые кадры, окно ждёт
+		auto viewer = m_relay.attach();
+		if (c.startResponse(200, "application/x-caspian-frames"))
+		{
+			QByteArray chunk;
+			static const QByteArray beat = QByteArray("\0\0", 2) + QByteArray(12, '\0');
+			while (viewer->pop(chunk, 2000) && alive())
+			{
+				if (!c.send(chunk.isEmpty() ? beat : chunk))
+					break;
+			}
+		}
+		m_relay.detach(viewer);
+		return;
+	}
+	auto viewer = m_stream->attach(dev, true);
 	if (c.startResponse(200, "application/x-caspian-frames"))
 	{
 		const auto now = [] { return QDateTime::currentMSecsSinceEpoch() / 1000.0; };
@@ -522,6 +548,74 @@ void HostServer::pcStream(Http::Conn& c)
 		}
 	}
 	m_stream->detach(viewer);
+}
+
+// сравнение без раннего выхода: по времени ответа ключ не подобрать
+bool HostServer::sameToken(const QString& a, const QString& b)
+{
+	bool same = !b.isEmpty() && a.size() == b.size();
+	int diff = 0;
+	for (int i = 0; same && i < a.size(); ++i)
+		diff |= a[i].unicode() ^ b[i].unicode();
+	return same && diff == 0;
+}
+
+void HostServer::pcRelay(Http::Conn& c)
+{
+	m_host->checkIp(c.req.peerIp);
+	QString token;
+	for (const auto& part : c.req.query.split('&'))
+	{
+		if (part.startsWith("t="))
+			token = part.mid(2);
+	}
+	int gen = 0;
+	{
+		QMutexLocker l(&m_pcM);
+		if (!m_pcRelay || !sameToken(token, m_relayToken))
+			throw Deny{403, "no access"};
+		gen = ++m_relayGen; // источник один: прежний (переподключение) отваливается
+	}
+	m_relay.reset();
+	log(QStringLiteral("экран ученика %1 подключён").arg(c.req.peerIp));
+	c.setTimeout(15000);
+	if (!c.startResponse(200, "text/plain"))
+		return;
+	const auto alive = [this, gen] {
+		QMutexLocker l(&m_pcM);
+		return m_pcRelay && m_relayGen == gen;
+	};
+	QByteArray buf;
+	char tmp[65536];
+	bool bad = false;
+	while (alive())
+	{
+		const int n = c.readSome(tmp, sizeof(tmp));
+		if (n <= 0)
+			break;
+		buf.append(tmp, n);
+		qsizetype off = 0;
+		while (buf.size() - off >= 14)
+		{
+			const auto* h = reinterpret_cast<const uchar*>(buf.constData() + off);
+			const quint32 len = quint32(h[2]) | quint32(h[3]) << 8 | quint32(h[4]) << 16 | quint32(h[5]) << 24;
+			if (len > 16 * 1024 * 1024 || h[0] > 2)
+			{
+				bad = true;
+				break;
+			}
+			if (buf.size() - off < 14 + qsizetype(len))
+				break;
+			if (h[0] == 1 && len > 0)
+				m_relay.frame(buf.mid(off, 14 + len), (h[1] & 1) != 0);
+			off += 14 + qsizetype(len);
+		}
+		buf.remove(0, off);
+		if (bad)
+			break;
+	}
+	log(bad ? QStringLiteral("экран ученика %1: испорченный поток, отключён").arg(c.req.peerIp)
+			: QStringLiteral("экран ученика %1 отключился").arg(c.req.peerIp));
 }
 
 // ---- локальный интерфейс (Master / окно): 127.0.0.1, токен в X-Token ----
@@ -689,24 +783,40 @@ void HostServer::local(Http::Conn& c)
 			return ok({{"results", m_caster->stop(body.value("dev_id").toString())}});
 		if (p == "/api/pc/start")
 		{
-			QString token;
+			// relay: true - показ экрана ученика (источник присылает его на /pcrelay), иначе - экран этого ПК
+			const bool relay = body.value("relay").toBool();
+			QString token, relayToken;
+			bool switched = false;
 			{
 				QMutexLocker l(&m_pcM);
-				if (m_pcToken.isEmpty())
-				{
+				const auto randomHex = [] {
 					QByteArray random(16, 0);
 					for (auto& b : random)
 						b = char(QRandomGenerator::system()->bounded(256));
-					m_pcToken = QString::fromLatin1(random.toHex());
-				}
+					return QString::fromLatin1(random.toHex());
+				};
+				if (m_pcToken.isEmpty())
+					m_pcToken = randomHex();
+				switched = m_pcRelay != relay;
+				m_pcRelay = relay;
+				if (relay && m_relayToken.isEmpty())
+					m_relayToken = randomHex();
+				if (!relay)
+					m_relayToken.clear();
 				token = m_pcToken;
+				relayToken = m_relayToken;
 				m_pcRenewed = QDateTime::currentMSecsSinceEpoch(); // повтор /api/pc/start продлевает показ
 			}
+			if (switched)
+				log(relay ? QStringLiteral("показ на ПК: экран ученика") : QStringLiteral("показ на ПК: экран этого ПК"));
 			QJsonArray addresses;
 			for (const auto& a : QNetworkInterface::allAddresses())
 				if (a.protocol() == QAbstractSocket::IPv4Protocol && !a.isLoopback() && !a.isLinkLocal())
 					addresses.append(a.toString());
-			return ok({{"token", token}, {"port", m_port}, {"addresses", addresses}});
+			QJsonObject answer{{"token", token}, {"port", m_port}, {"addresses", addresses}};
+			if (relay)
+				answer["relay"] = relayToken;
+			return ok(answer);
 		}
 		if (p == "/api/pc/stop")
 		{
@@ -719,7 +829,9 @@ void HostServer::local(Http::Conn& c)
 			int viewers = 0;
 			for (const auto& d : m_stream->viewerDevices())
 				viewers += d.startsWith("pc:") ? 1 : 0;
-			return c.json(jsonBytes({{"active", !m_pcToken.isEmpty()}, {"viewers", viewers}}));
+			viewers += m_relay.viewers();
+			const bool source = m_pcRelay && Relay::now() - m_relay.lastFrame() < 5;
+			return c.json(jsonBytes({{"active", !m_pcToken.isEmpty()}, {"viewers", viewers}, {"relay", m_pcRelay}, {"source", source}}));
 		}
 		if (p == "/api/stream/pause")
 		{

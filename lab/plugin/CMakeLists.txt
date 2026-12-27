@@ -27,19 +27,24 @@ configure_file(${VEYON_SOURCE}/cmake/modules/VeyonPluginBuildVersion.cpp.in buil
 
 # окно «Запустить экзамен» — в общем виде с остальными командами
 set(DIALOG ${VEYON_SOURCE}/master/src)
-add_library(lab MODULE LabPlugin.cpp LabPlugin.h ScreenCastView.cpp ScreenCastView.h AndroidDevicesPage.cpp AndroidDevicesPage.h ${VEYON_SOURCE}/master/src/AndroidDevices.h ManagementAccess.cpp ManagementAccess.h TaskWindows.cpp TaskWindows.h ExamGuard.cpp ExamGuard.h BlockDialog.cpp BlockDialog.h LessonBlock.cpp LessonBlock.h
+set(CAST_HOST ${CMAKE_CURRENT_SOURCE_DIR}/../boards/host/src) # захват экрана и кодер H.264 caspian-host
+add_library(lab MODULE LabPlugin.cpp LabPlugin.h ScreenCastView.cpp ScreenCastView.h ScreenCastSource.cpp ScreenCastSource.h ${CAST_HOST}/Capture.cpp ${CAST_HOST}/MfEncoders.cpp AndroidDevicesPage.cpp AndroidDevicesPage.h ${VEYON_SOURCE}/master/src/AndroidDevices.h ManagementAccess.cpp ManagementAccess.h TaskWindows.cpp TaskWindows.h ExamGuard.cpp ExamGuard.h BlockDialog.cpp BlockDialog.h LessonBlock.cpp LessonBlock.h
 	${DIALOG}/ProgramPicker.cpp ${DIALOG}/ProgramPicker.h Recorder.h lab.qrc ${CMAKE_CURRENT_BINARY_DIR}/build-version.cpp
 	${DIALOG}/CommandDialog.cpp ${DIALOG}/CommandDialog.h ${DIALOG}/MapTheme.cpp
 	# тема Configurator и шрифты для неё
 	ConfiguratorTheme.cpp ConfiguratorTheme.h ${VEYON_SOURCE}/master/resources/fonts.qrc
 	${VEYON_SOURCE}/lab/brand/brand.qrc)
 set_target_properties(lab PROPERTIES PREFIX "")
-target_include_directories(lab PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${DIALOG} ${VEYON_SOURCE}/core/src ${QCA_INCLUDE_DIR})
-target_link_libraries(lab PRIVATE Qt6::Widgets Qt6::Network ${VEYON_DIR}/veyon-core.dll userenv mfplat mfuuid wmcodecdspuuid strmiids ole32)
+target_include_directories(lab PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${DIALOG} ${CAST_HOST} ${VEYON_SOURCE}/core/src ${QCA_INCLUDE_DIR})
+target_link_libraries(lab PRIVATE Qt6::Widgets Qt6::Network ${VEYON_DIR}/veyon-core.dll userenv mfplat mfuuid mf wmcodecdspuuid strmiids ole32 uuid d3d11 dxgi gdi32 user32)
 
 # проверка проигрывателя трансляции на ПК без Veyon (caspian-host /pcstream)
 add_executable(castview_test castview_test.cpp ScreenCastView.cpp ScreenCastView.h)
 target_link_libraries(castview_test PRIVATE Qt6::Widgets Qt6::Network mfplat mfuuid wmcodecdspuuid strmiids ole32)
+# источник «Показать экран ученика» без Veyon: castsource_test <адрес> <порт> <ключ источника> [секунд]
+add_executable(castsource_test castsource_test.cpp ScreenCastSource.cpp ScreenCastSource.h ${CAST_HOST}/Capture.cpp ${CAST_HOST}/MfEncoders.cpp)
+target_include_directories(castsource_test PRIVATE ${CAST_HOST})
+target_link_libraries(castsource_test PRIVATE Qt6::Network mfplat mfuuid mf wmcodecdspuuid strmiids ole32 uuid d3d11 dxgi gdi32 user32)
 
 # «Панель управления»: тот же DLL на ПК преподавателя и учеников
 set(PANEL ${VEYON_SOURCE}/plugins/remotesettings)

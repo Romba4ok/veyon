@@ -1,6 +1,7 @@
 #include "Stream.h"
 
 #include "AudioCapture.h"
+#include "HwProbe.h"
 #include "MfEncoders.h"
 
 #include <QDateTime>
@@ -370,18 +371,16 @@ void Stream::videoLoop(int gen)
 		qint64 encFails = 0;
 		double unused = 0;                   // с какого времени ступень никто не смотрит (0 - смотрят)
 		int frames = 0;
+		int sinceOpen = 0;                   // кадров с открытия кодера (первые могут идти дольше)
 		double tConv = 0, tEnc = 0;
 	};
 	Capture::Grabber grab;
 	std::unique_ptr<Lane> lanes[4];
 	qint64 grabFails = 0;
 	int skipped = 0, grabs = 0;
-	static const bool wantHardware = qEnvironmentVariableIsSet("CASPIAN_HARDWARE_H264");
 	static const bool profile = qEnvironmentVariableIsSet("CASPIAN_PROFILE"); // в журнал раз в 4 с: сколько мс на кадр тратит захват, пересчёт цвета и кодер
 	double tGrab = 0, tLog = mono();
 	const auto ms = [] { return double(qpcNow()) * 1000.0 / double(qpcFreq()); };
-	if (wantHardware && !m_hardwareFailed)
-		m_software = false;
 	bool dead = false;
 	while (m_running && m_generation == gen && !dead)
 	{
@@ -467,6 +466,7 @@ void Stream::videoLoop(int gen)
 					m_log(QStringLiteral("кодер H.264: %1, %2×%3, качество «%4»").arg(lane.enc.hardware() ? QStringLiteral("видеокарты") : QStringLiteral("программный")).arg(dw).arg(dh).arg(LevelNames[level]));
 				lane.reopenQuiet = false;
 				lane.sinceKey = 0;
+				lane.sinceOpen = 0;
 				lane.w = dw;
 				lane.h = dh;
 				lane.nv12.assign(size_t(dw) * dh * 3 / 2, 0);
@@ -507,6 +507,18 @@ void Stream::videoLoop(int gen)
 				m_log("кодер H.264 отказал на кадре");
 			lane.tEnc += ms() - e0;
 			++lane.frames;
+			// кодер видеокарты задумался больше чем на секунду: картинка встала бы у всех - дальше программный
+			if (lane.enc.hardware() && ++lane.sinceOpen > 5 && ms() - e0 > 1000)
+			{
+				m_log(QStringLiteral("кодер видеокарты отвечал %1 мс, перехожу на программный").arg(ms() - e0, 0, 'f', 0));
+				m_software = true;
+				m_hardwareFailed = true;
+				HwProbe::markFailed(m_dir, QStringLiteral("во время трансляции отвечал дольше секунды"));
+				for (auto& other : lanes)
+					if (other)
+						other->w = 0;
+				continue;
+			}
 			// программный кодер Windows просьбу о ключевом кадре не слушает, а период ключевых считает в кадрах:
 			// на неподвижном экране (кадр раз в 0,4 с) ключевой выходил раз в ~10 с, и доска после потери кадра
 			// столько ждала картинку. Тогда кодер открывается заново: первый кадр нового - ключевой (выходит не сразу,
@@ -525,6 +537,7 @@ void Stream::videoLoop(int gen)
 					m_log("кодер видеокарты не отдаёт кадры, перехожу на программный");
 					m_software = true;
 					m_hardwareFailed = true;
+					HwProbe::markFailed(m_dir, QStringLiteral("во время трансляции не отдавал кадры"));
 					for (auto& other : lanes)
 						if (other)
 							other->w = 0; // открыть заново

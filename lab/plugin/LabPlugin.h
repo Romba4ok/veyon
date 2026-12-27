@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "ScreenCastSource.h"
+
+#include <memory>
 #include <QPointer>
 
 #include "ConfigurationPagePluginInterface.h"
@@ -114,7 +117,8 @@ private:
 	void startExam(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers);
 	void stopExam();
 	void showBlock(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers);
-	void startRecording(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers);
+	// ask=false (запись вместе с экзаменом): без окна выбора, с сохранёнными качеством и папкой
+	void startRecording(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers, bool ask = true);
 	void stopRecording();
 	void install(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers, bool updateVeyon);
 	void console(VeyonMasterInterface& master, const ComputerControlInterfaceList& computers);
@@ -132,6 +136,11 @@ private:
 	QString m_castToken;
 	void startCast(const FeatureMessage& message);
 	void stopCast(bool quit = true);
+	// «Показать экран ученика»: этот ПК шлёт свой экран на ПК преподавателя (ScreenCastSource)
+	std::unique_ptr<ScreenCastSource> m_source;
+	void startSource(const FeatureMessage& message);
+	void stopSource(bool quit = true);
+	void quitIfIdle();
 
 	Recorder* m_recorder = nullptr;
 	ComputerControlInterfaceList m_recorded; // в живом режиме на время записи

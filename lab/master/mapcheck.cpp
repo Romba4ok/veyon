@@ -3302,6 +3302,9 @@ int main(int argc, char** argv)
 	VeyonCore::setupApplicationParameters();
 	// общая схема кабинетов (SharedPlan) - в папке проверки, а не в %ProgramData% этого ПК
 	qputenv("LAB_SHARED_DIR", "user");
+	// пробные записи экранов (экзамен включает запись) - во временную папку, не в «Видео» этого ПК и без следа в реестре
+	static QTemporaryDir recordings;
+	qputenv("LAB_RECORDINGS_DIR", recordings.path().toLocal8Bit());
 	// своя ветка реестра: каталог и ключи этого ПК проверка видеть не должна — BuiltinDirectory
 	// перечитывает реестр и подменил бы тестовые компьютеры настоящими
 	QCoreApplication::setApplicationName(QStringLiteral("VeyonMapCheck"));

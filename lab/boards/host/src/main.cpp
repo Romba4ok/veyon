@@ -4,6 +4,7 @@
 // но порты и экран держит только та, чей сеанс сейчас на экране; остальные ждут и подхватывают показ, когда сеанс переключится.
 #include "Capture.h"
 #include "HostServer.h"
+#include "HwProbe.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -68,6 +69,8 @@ int main(int argc, char** argv)
 {
 	Capture::makeDpiAware();
 	QCoreApplication app(argc, argv);
+	if (argc > 1 && QString(argv[1]) == "--probe-hw")
+		return HwProbe::run();
 	int first = 8765, udp = 41234;
 	for (int i = 1; i + 1 < argc; ++i)
 	{
@@ -84,6 +87,7 @@ int main(int argc, char** argv)
 	if (!single || GetLastError() == ERROR_ALREADY_EXISTS)
 		return 0; // в этом сеансе копия уже работает: второй запуск молча выходит
 	HostServer server(dir, sharedDir(dir));
+	HwProbe::decide(dir, [&server](const QString& t) { server.note(t); }, [&server](bool on) { server.setHardware(on); });
 	QTimer timer;
 	const auto check = [&] {
 		const bool active = sessionActive(dir);
