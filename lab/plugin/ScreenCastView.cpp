@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <QCloseEvent>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QPainter>
 #include <QScreen>
 #include <QTcpSocket>
+#include <QThread>
 
 #include <windows.h>
 #include <codecapi.h>
@@ -32,15 +34,17 @@ void release(T*& p)
 	}
 }
 
+}
+
 
 // Декодер H.264 Windows (CLSID_CMSH264DecoderMFT): Annex B на входе, NV12 на выходе
-class H264Decoder
+class ScreenCastDecoder
 {
 public:
 	// кадр NV12: плоскость Y (pitch на строку, rows строк с выравниванием), за ней UV; показывать width x height
 	using Out = std::function<void(const uchar* nv12, int pitch, int rows, int width, int height)>;
 
-	~H264Decoder()
+	~ScreenCastDecoder()
 	{
 		if (m_t)
 		{
@@ -226,6 +230,10 @@ private:
 };
 
 
+namespace
+{
+
+
 // NV12 (BT.601, узкий диапазон - так его делает caspian-host) в RGB32
 QImage toImage(const uchar* nv12, int pitch, int rows, int width, int height)
 {
@@ -324,118 +332,44 @@ void ScreenCastView::run()
 	const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
 	MFStartup(MF_VERSION, MFSTARTUP_LITE);
 	{
-		H264Decoder decoder;
+		ScreenCastDecoder decoder;
 		QString error;
-		QTcpSocket socket;
-		bool connected = false;
 		if (decoder.open(&error) == false)
 		{
 			fail(error);
 		}
 		else
 		{
-			for (const auto& host : m_hosts)
-			{
-				socket.connectToHost(host, quint16(m_port));
-				if (socket.waitForConnected(3000))
-				{
-					connected = true;
-					break;
-				}
-				socket.abort();
-			}
-			if (connected == false)
-			{
-				fail(QStringLiteral("нет связи с ПК преподавателя"));
-			}
-		}
-		if (connected)
-		{
-			socket.setSocketOption(QAbstractSocket::LowDelayOption, 1);
-			socket.setReadBufferSize(0);
-			socket.write("GET /pcstream?t=" + m_token.toLatin1() + " HTTP/1.0\r\nHost: " + socket.peerName().toLatin1() + "\r\n\r\n");
-			socket.flush();
-			QByteArray buffer;
-			bool header = true;
-			int idle = 0;
+			// ПК преподавателя обрывает поток, когда меняет этому ученику качество (сеть не успевает или снова успевает):
+			// тогда подключаемся заново, декодер тот же - он сам перестроится на новый размер кадра.
+			// Конец показа - отказ 403 (ключ уже недействителен) или 10 с без связи
+			QElapsedTimer lost;
+			bool streamed = false;
 			while (m_stop == false)
 			{
-				if (socket.bytesAvailable() == 0)
+				const auto result = session(decoder, streamed);
+				if (result == Finished || m_stop)
 				{
-					if (socket.state() != QAbstractSocket::ConnectedState && socket.bytesAvailable() == 0)
-					{
-						break;
-					}
-					if (socket.waitForReadyRead(500) == false)
-					{
-						// поток шлёт пустой кадр каждые 2 с: 15 с тишины - связи нет
-						if ((idle += 500) >= 15000 || socket.state() != QAbstractSocket::ConnectedState)
-						{
-							fail(QStringLiteral("поток прервался"));
-							break;
-						}
-						continue;
-					}
-				}
-				idle = 0;
-				buffer += socket.readAll();
-				if (header)
-				{
-					const auto end = buffer.indexOf("\r\n\r\n");
-					if (end < 0)
-					{
-						if (buffer.size() > 8192)
-						{
-							break;
-						}
-						continue;
-					}
-					if (buffer.startsWith("HTTP/1.0 200") == false && buffer.startsWith("HTTP/1.1 200") == false)
-					{
-						fail(buffer.startsWith("HTTP/1.0 403") ? QStringLiteral("показ уже остановлен") : QStringLiteral("ПК преподавателя отказал"));
-						break;
-					}
-					buffer.remove(0, end + 4);
-					header = false;
-				}
-				// кадры: type u8, flags u8, длина u32, время мкс u64 (little-endian), данные
-				qsizetype offset = 0;
-				bool broken = false;
-				while (buffer.size() - offset >= 14)
-				{
-					const auto head = reinterpret_cast<const uchar*>(buffer.constData() + offset);
-					const quint32 length = quint32(head[2]) | quint32(head[3]) << 8 | quint32(head[4]) << 16 | quint32(head[5]) << 24;
-					if (length > 32 * 1024 * 1024)
-					{
-						broken = true;
-						break;
-					}
-					if (buffer.size() - offset < 14 + qsizetype(length))
-					{
-						break;
-					}
-					qint64 microseconds = 0;
-					for (int i = 0; i < 8; ++i)
-					{
-						microseconds |= qint64(head[6 + i]) << (8 * i);
-					}
-					if (head[0] == 1 && length > 0)
-					{
-						decoder.decode(buffer.mid(offset + 14, length), microseconds,
-									   [this](const uchar* nv12, int pitch, int rows, int width, int height) {
-										   showFrame(toImage(nv12, pitch, rows, width, height));
-									   });
-					}
-					offset += 14 + qsizetype(length);
-				}
-				buffer.remove(0, offset);
-				if (broken)
-				{
-					fail(QStringLiteral("повреждённый поток"));
 					break;
 				}
+				if (streamed == false)
+				{
+					break; // первое подключение не удалось - текст ошибки уже записан
+				}
+				if (result == Again || lost.isValid() == false)
+				{
+					lost.start(); // поток шёл и оборвался: 10 с отсчитываются от этого обрыва
+				}
+				else if (lost.elapsed() > 10000)
+				{
+					fail(QStringLiteral("поток прервался"));
+					break;
+				}
+				for (int i = 0; i < 5 && m_stop == false; ++i)
+				{
+					QThread::msleep(100);
+				}
 			}
-			socket.abort();
 		}
 	}
 	MFShutdown();
@@ -450,6 +384,134 @@ void ScreenCastView::run()
 			Q_EMIT finished();
 		}, Qt::QueuedConnection);
 	}
+}
+
+
+ScreenCastView::Result ScreenCastView::session(ScreenCastDecoder& decoder, bool& streamed)
+{
+	const auto fail = [this](const QString& text) {
+		QMutexLocker locker(&m_m);
+		m_error = text;
+	};
+	QTcpSocket socket;
+	bool connected = false;
+	for (const auto& host : m_hosts)
+	{
+		socket.connectToHost(host, quint16(m_port));
+		if (socket.waitForConnected(3000))
+		{
+			connected = true;
+			break;
+		}
+		socket.abort();
+		if (m_stop)
+		{
+			return Finished;
+		}
+	}
+	if (connected == false)
+	{
+		fail(QStringLiteral("нет связи с ПК преподавателя"));
+		return Lost;
+	}
+	socket.setSocketOption(QAbstractSocket::LowDelayOption, 1);
+	socket.setReadBufferSize(0);
+	socket.write("GET /pcstream?t=" + m_token.toLatin1() + " HTTP/1.0\r\nHost: " + socket.peerName().toLatin1() + "\r\n\r\n");
+	socket.flush();
+	QByteArray buffer;
+	bool header = true;
+	int idle = 0;
+	Result result = Lost;
+	while (m_stop == false)
+	{
+		if (socket.bytesAvailable() == 0)
+		{
+			if (socket.state() != QAbstractSocket::ConnectedState && socket.bytesAvailable() == 0)
+			{
+				result = header ? Lost : Again;
+				break;
+			}
+			if (socket.waitForReadyRead(500) == false)
+			{
+				// поток шлёт пустой кадр каждые 2 с: 15 с тишины - связи нет
+				if ((idle += 500) >= 15000)
+				{
+					fail(QStringLiteral("поток прервался"));
+					result = Finished;
+					break;
+				}
+				if (socket.state() != QAbstractSocket::ConnectedState)
+				{
+					result = header ? Lost : Again;
+					break;
+				}
+				continue;
+			}
+		}
+		idle = 0;
+		buffer += socket.readAll();
+		if (header)
+		{
+			const auto end = buffer.indexOf("\r\n\r\n");
+			if (end < 0)
+			{
+				if (buffer.size() > 8192)
+				{
+					result = Finished;
+					break;
+				}
+				continue;
+			}
+			if (buffer.startsWith("HTTP/1.0 200") == false && buffer.startsWith("HTTP/1.1 200") == false)
+			{
+				fail(buffer.startsWith("HTTP/1.0 403") ? QStringLiteral("показ уже остановлен") : QStringLiteral("ПК преподавателя отказал"));
+				result = Finished;
+				break;
+			}
+			buffer.remove(0, end + 4);
+			header = false;
+			streamed = true;
+		}
+		// кадры: type u8, flags u8, длина u32, время мкс u64 (little-endian), данные
+		qsizetype offset = 0;
+		bool broken = false;
+		while (buffer.size() - offset >= 14)
+		{
+			const auto head = reinterpret_cast<const uchar*>(buffer.constData() + offset);
+			const quint32 length = quint32(head[2]) | quint32(head[3]) << 8 | quint32(head[4]) << 16 | quint32(head[5]) << 24;
+			if (length > 32 * 1024 * 1024)
+			{
+				broken = true;
+				break;
+			}
+			if (buffer.size() - offset < 14 + qsizetype(length))
+			{
+				break;
+			}
+			qint64 microseconds = 0;
+			for (int i = 0; i < 8; ++i)
+			{
+				microseconds |= qint64(head[6 + i]) << (8 * i);
+			}
+			if (head[0] == 1 && length > 0)
+			{
+				decoder.decode(buffer.mid(offset + 14, length), microseconds,
+							   [this](const uchar* nv12, int pitch, int rows, int width, int height) {
+								   showFrame(toImage(nv12, pitch, rows, width, height));
+							   });
+			}
+			offset += 14 + qsizetype(length);
+		}
+		buffer.remove(0, offset);
+		if (broken)
+		{
+			fail(QStringLiteral("повреждённый поток"));
+			result = Again;
+			break;
+		}
+	}
+	socket.abort();
+	return m_stop ? Finished : result;
 }
 
 

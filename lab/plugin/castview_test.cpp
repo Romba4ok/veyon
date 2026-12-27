@@ -25,10 +25,19 @@ int main(int argc, char** argv)
 	QElapsedTimer timer;
 	timer.start();
 	qint64 first = -1;
+	QSize size;
 	QObject::connect(&view, &ScreenCastView::frameShown, [&]() {
 		if (first < 0)
 		{
 			first = timer.elapsed();
+		}
+		// смена размера кадра - смена качества (поток переподключился)
+		const auto now = view.picture().size();
+		if (now != size)
+		{
+			size = now;
+			std::printf("size %dx%d at %lld ms\n", size.width(), size.height(), timer.elapsed());
+			std::fflush(stdout);
 		}
 	});
 	QObject::connect(&view, &ScreenCastView::finished, &app, &QApplication::quit);

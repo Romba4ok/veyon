@@ -3,7 +3,8 @@
 // Поток отдаёт caspian-host.exe на ПК преподавателя (GET /pcstream?t=<ключ>, кадры как у /stream2, PROTOCOL.md),
 // ключ и адреса присылает Master по каналу Veyon. Декодирует штатный декодер Windows (Media Foundation),
 // поэтому ffmpeg на ученическом ПК не нужен. Окно закрывается само, когда поток кончился (преподаватель
-// остановил показ или пропала связь): блокировка ввода на весь экран не может остаться навсегда.
+// остановил показ или 10 с нет связи): блокировка ввода на весь экран не может остаться навсегда.
+// Если ПК преподавателя оборвал поток (сменил этому ученику качество), окно подключается заново.
 
 #pragma once
 
@@ -14,6 +15,8 @@
 
 #include <atomic>
 #include <thread>
+
+class ScreenCastDecoder;
 
 class ScreenCastView : public QWidget
 {
@@ -42,7 +45,9 @@ protected:
 	void closeEvent(QCloseEvent* event) override;
 
 private:
+	enum Result { Again, Lost, Finished }; // поток шёл и оборвался / не подключились / показ кончился
 	void run();
+	Result session(ScreenCastDecoder& decoder, bool& streamed);
 	void showFrame(const QImage& image);
 
 	const QStringList m_hosts;

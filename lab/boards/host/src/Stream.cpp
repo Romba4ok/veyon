@@ -106,17 +106,17 @@ void Stream::push(Viewer& v, const QByteArray* item)
 		const int i = Ts::keyAt(data);
 		if (i < 0)
 			return;
-		data = m_psi + data.mid(i);
+		data = m_psi[v.level] + data.mid(i);
 		v.skip = false;
 	}
-	const qint64 limit = qint64(Levels[m_level].kbps) * 1000 / 8 * 3 / 2; // около полутора секунд потока
+	const qint64 limit = qint64(Levels[v.level].kbps) * 1000 / 8 * 3 / 2; // около полутора секунд потока
 	if (v.size + data.size() > limit)
 	{
 		v.q.clear();
 		v.size = 0;
 		v.skip = true;
-		m_drops.push_back(mono());
-		logDrop();
+		v.drops.push_back(mono());
+		logDrop(v.dev);
 		return;
 	}
 	v.size += data.size();
@@ -124,7 +124,7 @@ void Stream::push(Viewer& v, const QByteArray* item)
 	v.cv.wakeOne();
 }
 
-void Stream::feed(const QByteArray& ts)
+void Stream::feed(int level, const QByteArray& ts)
 {
 	for (int i = 0; i + Ts::Packet <= ts.size(); i += Ts::Packet)
 	{
@@ -133,10 +133,11 @@ void Stream::feed(const QByteArray& ts)
 		{
 			// последние PAT и PMT: без них декодер не поймёт поток, начатый с середины
 			QMutexLocker l(&m_lock);
+			QByteArray& psi = m_psi[level];
 			if (pid == 0)
-				m_psi = QByteArray(ts.constData() + i, Ts::Packet) + (m_psi.size() > Ts::Packet ? m_psi.mid(Ts::Packet) : QByteArray());
+				psi = QByteArray(ts.constData() + i, Ts::Packet) + (psi.size() > Ts::Packet ? psi.mid(Ts::Packet) : QByteArray());
 			else
-				m_psi = m_psi.left(Ts::Packet) + QByteArray(ts.constData() + i, Ts::Packet);
+				psi = psi.left(Ts::Packet) + QByteArray(ts.constData() + i, Ts::Packet);
 		}
 	}
 	if (m_paused)
@@ -147,12 +148,12 @@ void Stream::feed(const QByteArray& ts)
 		list = m_viewers;
 	}
 	for (auto& v : list)
-		if (!v->raw)
+		if (!v->raw && v->level == level)
 			push(*v, &ts);
 }
 
 // Кадр /stream2: 14 байт заголовка (type u8, flags u8 [бит 0 - ключевой], длина u32, время мкс u64, всё little-endian) и данные.
-void Stream::feedRaw(int type, bool key, qint64 pts100, const QByteArray& payload)
+void Stream::feedRaw(int level, int type, bool key, qint64 pts100, const QByteArray& payload)
 {
 	if (m_paused)
 		return;
@@ -160,7 +161,7 @@ void Stream::feedRaw(int type, bool key, qint64 pts100, const QByteArray& payloa
 	{
 		QMutexLocker l(&m_lock);
 		for (auto& v : m_viewers)
-			if (v->raw)
+			if (v->raw && (level < 0 || v->level == level))
 				list.push_back(v);
 	}
 	if (list.empty())
@@ -204,9 +205,9 @@ void Stream::pushRaw(Viewer& v, const QByteArray& frame, int type, bool key)
 		v.qt.clear();
 		v.size = 0;
 		v.skip = true;
-		m_needKey = true; // следующий ключевой кадр сразу, не через секунду
-		m_drops.push_back(mono());
-		logDrop();
+		m_needKey[v.level] = true; // следующий ключевой кадр сразу, не через секунду
+		v.drops.push_back(mono());
+		logDrop(v.dev);
 		return;
 	}
 	v.size += frame.size();
@@ -216,7 +217,7 @@ void Stream::pushRaw(Viewer& v, const QByteArray& frame, int type, bool key)
 }
 
 // одинаковые строки о сбросе - не чаще раза в 5 с, со счётом пропущенных
-void Stream::logDrop()
+void Stream::logDrop(const QString& dev)
 {
 	static std::atomic<double> last{0};
 	static std::atomic<int> skipped{0};
@@ -228,7 +229,7 @@ void Stream::logDrop()
 	}
 	last = t;
 	const int n = skipped.exchange(0);
-	m_log(QStringLiteral("зритель не успевает принимать (сеть/Wi-Fi), сброс до ключевого кадра") + (n ? QStringLiteral(" (ещё %1 раз за 5 с)").arg(n) : QString()));
+	m_log(QStringLiteral("зритель %1 не успевает принимать (сеть/Wi-Fi), сброс до ключевого кадра").arg(dev) + (n ? QStringLiteral(" (ещё %1 раз за 5 с)").arg(n) : QString()));
 }
 
 std::shared_ptr<Stream::Viewer> Stream::attach(const QString& dev, bool raw)
@@ -252,8 +253,9 @@ std::shared_ptr<Stream::Viewer> Stream::attach(const QString& dev, bool raw)
 	if (at.joinable())
 		at.join();
 	QMutexLocker l(&m_lock);
+	v->level = m_fixed >= 0 ? std::clamp(m_fixed.load(), 0, 3) : m_devs[dev].level;
 	m_viewers.push_back(v);
-	m_needKey = true; // новому зрителю не ждать до секунды: кодер выдаст ключевой кадр сразу
+	m_needKey[v->level] = true; // новому зрителю не ждать до секунды: кодер выдаст ключевой кадр сразу
 	if (!m_running)
 		start();
 	return v;
@@ -312,7 +314,7 @@ void Stream::start()
 	m_t0 = c.QuadPart;
 	m_video = std::thread([this, gen] { videoLoop(gen); });
 	m_audio = std::thread([this, gen] { audioLoop(gen); });
-	m_log(QStringLiteral("трансляция началась, качество %1").arg(LevelNames[m_level]));
+	m_log(QStringLiteral("трансляция началась"));
 }
 
 void Stream::stop()
@@ -338,135 +340,215 @@ static qint64 qpcFreq()
 	return f;
 }
 
+// какие ступени кто-то смотрит; ts - среди них есть зрители MPEG-TS (им нужен свой мультиплексор со звуком)
+void Stream::usedLevels(bool used[4], bool ts[4]) const
+{
+	for (int i = 0; i < 4; ++i)
+		used[i] = ts[i] = false;
+	QMutexLocker l(&m_lock);
+	for (const auto& v : m_viewers)
+	{
+		used[v->level] = true;
+		if (!v->raw)
+			ts[v->level] = true;
+	}
+}
+
+// Один захват на всех, кодер - на каждую ступень, которую смотрят. Ступень без зрителей закрывается сразу.
 void Stream::videoLoop(int gen)
 {
+	struct Lane
+	{
+		Mf::H264Encoder enc;
+		std::vector<uchar> nv12;
+		int w = 0, h = 0, fails = 0;
+		int sinceKey = 0;                    // кадров подано кодеру после последнего ключевого на выходе
+		double next = 0, lastEncode = 0, lastKey = 0;
+		double keyAsked = 0, reopenAt = 0;   // когда попросили ключевой кадр (0 - он уже пришёл) и когда последний раз открывали кодер ради него
+		bool reopenQuiet = false;            // кодер открывается заново ради ключевого кадра: в журнал не писать
+		bool dirty = true;                   // картинка менялась после последнего кадра этой ступени
+		qint64 encFails = 0;
+		double unused = 0;                   // с какого времени ступень никто не смотрит (0 - смотрят)
+		int frames = 0;
+		double tConv = 0, tEnc = 0;
+	};
 	Capture::Grabber grab;
-	Mf::H264Encoder enc;
-	const Level lv = Levels[m_level];
-	std::vector<uchar> nv12;
-	int encW = 0, encH = 0, fails = 0;
-	const double period = 1.0 / lv.fps;
-	double next = mono();
-	qint64 frameNo = 0, grabFails = 0, encFails = 0;
-	int sinceKey = 0; // кадров подано кодеру после последнего ключевого на выходе
-	double lastEncode = 0, lastKey = 0;
-	bool reopenQuiet = false; // кодер открывается заново ради ключевого кадра: в журнал не писать
-	double keyAsked = 0, reopenAt = 0; // когда попросили ключевой кадр (0 - он уже пришёл) и когда последний раз открывали кодер ради него
-	int skipped = 0;
+	std::unique_ptr<Lane> lanes[4];
+	qint64 grabFails = 0;
+	int skipped = 0, grabs = 0;
 	static const bool wantHardware = qEnvironmentVariableIsSet("CASPIAN_HARDWARE_H264");
 	static const bool profile = qEnvironmentVariableIsSet("CASPIAN_PROFILE"); // в журнал раз в 4 с: сколько мс на кадр тратит захват, пересчёт цвета и кодер
-	double tGrab = 0, tConv = 0, tEnc = 0, tLog = mono();
-	int nFrames = 0;
+	double tGrab = 0, tLog = mono();
 	const auto ms = [] { return double(qpcNow()) * 1000.0 / double(qpcFreq()); };
 	if (wantHardware && !m_hardwareFailed)
 		m_software = false;
-	while (m_running && m_generation == gen)
+	bool dead = false;
+	while (m_running && m_generation == gen && !dead)
 	{
+		bool used[4], ts[4];
+		usedLevels(used, ts);
+		const double now = mono();
+		double due = 1e300;
+		for (int level = 0; level < 4; ++level)
+		{
+			if (!used[level])
+			{
+				// зритель переподключается (сменил ступень, мигнула сеть) - кодер держим 5 с, открывать его заново дорого
+				if (lanes[level] && lanes[level]->unused == 0)
+					lanes[level]->unused = now;
+				else if (lanes[level] && now - lanes[level]->unused > 5)
+				{
+					m_log(QStringLiteral("качество «%1» больше никто не смотрит, кодер закрыт").arg(LevelNames[level]));
+					lanes[level].reset();
+				}
+				continue;
+			}
+			if (!lanes[level])
+			{
+				lanes[level] = std::make_unique<Lane>();
+				lanes[level]->next = now;
+			}
+			lanes[level]->unused = 0;
+			due = std::min(due, lanes[level]->next);
+		}
+		if (due > 1e299)
+		{
+			Sleep(20); // зрители ушли, конвейер вот-вот остановят
+			continue;
+		}
+		if (due > now)
+		{
+			Sleep(DWORD(std::max(1.0, (due - now) * 1000)));
+			continue;
+		}
 		const auto src = Capture::loadSource(m_dir + "/source.json");
 		const auto rect = Capture::sourceRect(src);
 		const double a0 = ms();
 		const bool grabbed = grab.grab(rect, src.cursor);
 		tGrab += ms() - a0;
+		++grabs;
 		if (!grabbed && grabFails++ % 50 == 0)
 			m_log(QStringLiteral("захват экрана не удался (%1×%2 в %3,%4), ошибка Windows %5").arg(rect.w).arg(rect.h).arg(rect.x).arg(rect.y).arg(GetLastError()));
-		if (grabbed)
+		const bool changed = grabbed && grab.changed();
+		for (int level = 0; level < 4 && !dead; ++level)
 		{
+			if (!lanes[level])
+				continue;
+			Lane& lane = *lanes[level];
+			if (changed)
+				lane.dirty = true;
+			if (lane.next > now || lane.unused > 0)
+				continue;
+			const Level lv = Levels[level];
+			lane.next += 1.0 / lv.fps;
+			if (lane.next < mono() - 0.5)
+				lane.next = mono(); // отстали больше чем на полсекунды: не догонять пачкой кадров
+			if (!grabbed)
+				continue;
 			int dw = std::min(lv.width, rect.w) & ~1;
 			int dh = int(qint64(rect.h) * dw / std::max(rect.w, 1)) & ~1;
 			dw = std::max(dw, 64);
 			dh = std::max(dh, 64);
-			if (dw != encW || dh != encH)
+			if (dw != lane.w || dh != lane.h)
 			{
 				QString err;
 				const double o0 = ms();
-				if (!enc.open(dw, dh, lv.fps, lv.kbps, lv.fps, &err, !m_software))
+				if (!lane.enc.open(dw, dh, lv.fps, lv.kbps, lv.fps, &err, !m_software))
 				{
 					m_log("кодер H.264 не запустился: " + err);
-					if (++fails > 3)
-						break;
-					Sleep(500);
+					if (++lane.fails > 3)
+						dead = true;
+					lane.next = mono() + 0.5;
 					continue;
 				}
-				if (reopenQuiet && ms() - o0 > 150)
+				if (lane.reopenQuiet && ms() - o0 > 150)
 					m_log(QStringLiteral("кодер открывался ради ключевого кадра %1 мс").arg(ms() - o0, 0, 'f', 0));
-				if (!reopenQuiet)
-					m_log(QStringLiteral("кодер H.264: %1, %2×%3").arg(enc.hardware() ? QStringLiteral("видеокарты") : QStringLiteral("программный")).arg(dw).arg(dh));
-				reopenQuiet = false;
-				sinceKey = 0;
-				encW = dw;
-				encH = dh;
-				nv12.assign(size_t(dw) * dh * 3 / 2, 0);
-				m_needKey = true;
+				if (!lane.reopenQuiet)
+					m_log(QStringLiteral("кодер H.264: %1, %2×%3, качество «%4»").arg(lane.enc.hardware() ? QStringLiteral("видеокарты") : QStringLiteral("программный")).arg(dw).arg(dh).arg(LevelNames[level]));
+				lane.reopenQuiet = false;
+				lane.sinceKey = 0;
+				lane.w = dw;
+				lane.h = dh;
+				lane.nv12.assign(size_t(dw) * dh * 3 / 2, 0);
+				m_needKey[level] = true;
 			}
-			const double c0 = ms();
 			// картинка и курсор не менялись (слайд, текст): пересчёт цвета и кодер не нужны. Раз в 0,4 с кадр всё же уходит (жизнь потока),
 			// ключевой - не реже раза в 1,2 с (новому зрителю и после сброса очереди)
 			const double tNow = mono();
-			if (!grab.changed() && encW == dw && encH == dh && !m_needKey && tNow - lastEncode < 0.4 && tNow - lastKey < 1.2)
-				++skipped;
-			else
+			if (!lane.dirty && !m_needKey[level] && tNow - lane.lastEncode < 0.4 && tNow - lane.lastKey < 1.2)
 			{
-				lastEncode = tNow;
-				Capture::toNv12(grab.bgra(), grab.width(), grab.height(), encW, encH, nv12.data());
-				tConv += ms() - c0;
-				const qint64 pts100 = (qpcNow() - m_t0) * 10'000'000 / qpcFreq();
-				const bool key = m_needKey.exchange(false) || tNow - lastKey >= 1.2;
-				if (key && keyAsked == 0)
-					keyAsked = tNow;
-				const auto ready = [this, &sinceKey, &lastKey, &keyAsked](const QByteArray& f, bool k, qint64 t) {
-					if (k)
-					{
-						keyAsked = 0;
-						sinceKey = 0;
-						lastKey = mono();
-					}
-					feed(m_mux.video(f, t * 9 / 1000, k));
-				feedRaw(1, k, t, f);
-				};
-				const double e0 = ms();
-				if (!enc.encode(nv12.data(), pts100, key, ready) && encFails++ % 50 == 0)
-					m_log("кодер H.264 отказал на кадре");
-				tEnc += ms() - e0;
-				++nFrames;
-				// программный кодер Windows просьбу о ключевом кадре не слушает, а период ключевых считает в кадрах:
-				// на неподвижном экране (кадр раз в 0,4 с) ключевой выходил раз в ~10 с, и доска после потери кадра
-				// столько ждала картинку. Тогда кодер открывается заново: первый кадр нового - ключевой (выходит не сразу,
-				// поэтому не чаще раза в 1,5 с)
-				if (keyAsked > 0 && !enc.hardware() && tNow - keyAsked > 0.5 && tNow - reopenAt > 1.5)
-				{
-					encW = 0;
-					reopenQuiet = true;
-					reopenAt = tNow;
-				}
-				// кодер видеокарты бывает открывается и молчит; без ключевых кадров доска не получает вообще ничего
-				if (++sinceKey == lv.fps * 2) // два периода ключевых кадров
-				{
-					if (enc.hardware())
-					{
-						m_log("кодер видеокарты не отдаёт кадры, перехожу на программный");
-						m_software = true;
-						m_hardwareFailed = true;
-						encW = 0; // открыть заново
-					}
-					else
-						m_log("кодер H.264 не отдаёт кадры");
-				}
+				++skipped;
+				continue;
 			}
-			++frameNo;
+			lane.dirty = false;
+			lane.lastEncode = tNow;
+			const double c0 = ms();
+			Capture::toNv12(grab.bgra(), grab.width(), grab.height(), lane.w, lane.h, lane.nv12.data());
+			lane.tConv += ms() - c0;
+			const qint64 pts100 = (qpcNow() - m_t0) * 10'000'000 / qpcFreq();
+			const bool key = m_needKey[level].exchange(false) || tNow - lane.lastKey >= 1.2;
+			if (key && lane.keyAsked == 0)
+				lane.keyAsked = tNow;
+			const auto ready = [this, &lane, level](const QByteArray& f, bool k, qint64 t) {
+				if (k)
+				{
+					lane.keyAsked = 0;
+					lane.sinceKey = 0;
+					lane.lastKey = mono();
+				}
+				bool u[4], hasTs[4];
+				usedLevels(u, hasTs);
+				if (hasTs[level])
+					feed(level, m_mux[level].video(f, t * 9 / 1000, k));
+				feedRaw(level, 1, k, t, f);
+			};
+			const double e0 = ms();
+			if (!lane.enc.encode(lane.nv12.data(), pts100, key, ready) && lane.encFails++ % 50 == 0)
+				m_log("кодер H.264 отказал на кадре");
+			lane.tEnc += ms() - e0;
+			++lane.frames;
+			// программный кодер Windows просьбу о ключевом кадре не слушает, а период ключевых считает в кадрах:
+			// на неподвижном экране (кадр раз в 0,4 с) ключевой выходил раз в ~10 с, и доска после потери кадра
+			// столько ждала картинку. Тогда кодер открывается заново: первый кадр нового - ключевой (выходит не сразу,
+			// поэтому не чаще раза в 1,5 с)
+			if (lane.keyAsked > 0 && !lane.enc.hardware() && tNow - lane.keyAsked > 0.5 && tNow - lane.reopenAt > 1.5)
+			{
+				lane.w = 0;
+				lane.reopenQuiet = true;
+				lane.reopenAt = tNow;
+			}
+			// кодер видеокарты бывает открывается и молчит; без ключевых кадров доска не получает вообще ничего
+			if (++lane.sinceKey == lv.fps * 2) // два периода ключевых кадров
+			{
+				if (lane.enc.hardware())
+				{
+					m_log("кодер видеокарты не отдаёт кадры, перехожу на программный");
+					m_software = true;
+					m_hardwareFailed = true;
+					for (auto& other : lanes)
+						if (other)
+							other->w = 0; // открыть заново
+				}
+				else
+					m_log("кодер H.264 не отдаёт кадры");
+			}
 		}
-		if (profile && mono() - tLog >= 4 && nFrames + skipped > 0)
+		if (profile && mono() - tLog >= 4 && grabs > 0)
 		{
-			m_log(QStringLiteral("[профиль] захват %6; кодировано кадров %1 (пропущено без изменений %7) за %2 с; на кадр, мс: захват %3, цвет %4, кодер %5").arg(nFrames).arg(mono() - tLog, 0, 'f', 1).arg(tGrab / (nFrames + skipped), 0, 'f', 1).arg(tConv / std::max(nFrames, 1), 0, 'f', 1).arg(tEnc / std::max(nFrames, 1), 0, 'f', 1).arg(grab.usesDxgi() ? QStringLiteral("DXGI") : QStringLiteral("GDI")).arg(skipped));
-			tGrab = tConv = tEnc = 0;
-			nFrames = skipped = 0;
+			QString parts;
+			for (int level = 0; level < 4; ++level)
+				if (lanes[level])
+				{
+					Lane& lane = *lanes[level];
+					parts += QStringLiteral("; «%1»: кадров %2, цвет %3, кодер %4").arg(LevelNames[level]).arg(lane.frames).arg(lane.tConv / std::max(lane.frames, 1), 0, 'f', 1).arg(lane.tEnc / std::max(lane.frames, 1), 0, 'f', 1);
+					lane.frames = 0;
+					lane.tConv = lane.tEnc = 0;
+				}
+			m_log(QStringLiteral("[профиль] захват %1, %2 раз за %3 с, на захват %4 мс (пропущено без изменений %5)%6").arg(grab.usesDxgi() ? QStringLiteral("DXGI") : QStringLiteral("GDI")).arg(grabs).arg(mono() - tLog, 0, 'f', 1).arg(tGrab / grabs, 0, 'f', 1).arg(skipped).arg(parts));
+			tGrab = 0;
+			grabs = skipped = 0;
 			tLog = mono();
 		}
-		next += period;
-		const double wait = next - mono();
-		if (wait > 0)
-			Sleep(DWORD(wait * 1000));
-		else if (wait < -0.5)
-			next = mono(); // отстали больше чем на полсекунды: не догонять пачкой кадров
 	}
 	if (m_generation == gen)
 	{
@@ -563,8 +645,12 @@ void Stream::audioLoop(int gen)
 			aac.encode(pcm, pts100, [this](const QByteArray& f, qint64 t) {
 				if (!m_paused)
 				{
-					feed(m_mux.audio(f, t * 9 / 1000));
-					feedRaw(2, false, t, f);
+					bool used[4], ts[4];
+					usedLevels(used, ts);
+					for (int level = 0; level < 4; ++level)
+						if (ts[level])
+							feed(level, m_mux[level].audio(f, t * 9 / 1000));
+					feedRaw(-1, 2, false, t, f);
 				}
 			});
 		}
@@ -574,62 +660,112 @@ void Stream::audioLoop(int gen)
 		Audio::unmutePc(muteFlag);
 }
 
-// ---- подстройка качества (как adapt() в pc/server.py) ----
+// ---- подстройка качества: у каждого устройства своя (правила как adapt() в pc/server.py) ----
 
-void Stream::restartLevel(int level)
+int Stream::level() const
 {
-	std::thread vt, at;
+	QMutexLocker l(&m_lock);
+	if (m_fixed >= 0)
+		return std::clamp(m_fixed.load(), 0, 3);
+	int best = -1;
+	for (const auto& v : m_viewers)
+		if (best < 0 || v->level < best)
+			best = v->level;
+	return std::max(best, 0);
+}
+
+int Stream::levelOf(const QString& dev) const
+{
+	QMutexLocker l(&m_lock);
+	if (m_fixed >= 0)
+		return std::clamp(m_fixed.load(), 0, 3);
+	const auto it = m_devs.find(dev);
+	return it == m_devs.end() ? 0 : it->second.level;
+}
+
+void Stream::setFixedLevel(int level)
+{
+	if (m_fixed.exchange(level) == level)
+		return;
+	closeLevelChanged();
+}
+
+// зрители переподключатся и получат поток своей новой ступени; остальные не замечают ничего
+void Stream::closeLevelChanged()
+{
+	std::vector<std::shared_ptr<Viewer>> hit;
 	{
 		QMutexLocker l(&m_lock);
-		m_log(QStringLiteral("качество: %1 -> %2").arg(LevelNames[m_level.load()], LevelNames[level]));
-		m_level = level;
-		m_changed = mono();
-		m_drops.clear();
-		stop();
-		vt = std::move(m_video);
-		at = std::move(m_audio);
 		for (auto& v : m_viewers)
-			push(*v, nullptr); // зрители переподключатся и получат поток с новыми настройками
+		{
+			const int want = m_fixed >= 0 ? std::clamp(m_fixed.load(), 0, 3) : m_devs[v->dev].level;
+			if (v->level != want)
+				hit.push_back(v);
+		}
 	}
-	if (vt.joinable())
-		vt.join();
-	if (at.joinable())
-		at.join();
+	for (auto& v : hit)
+		push(*v, nullptr);
 }
 
 void Stream::tick()
 {
 	const double now = mono();
-	int next = -1;
+	bool changed = false;
 	{
 		QMutexLocker l(&m_lock);
+		// сбросы очередей зрителей - в историю их устройства
+		for (auto& v : m_viewers)
+		{
+			QMutexLocker vl(&v->m);
+			auto& d = m_devs[v->dev].drops;
+			d.insert(d.end(), v->drops.begin(), v->drops.end());
+			v->drops.clear();
+		}
 		if (!m_running || m_viewers.empty() || m_fixed >= 0)
 		{
-			m_drops.clear();
+			for (auto& [dev, st] : m_devs)
+				st.drops.clear();
 			return;
 		}
-		std::vector<double> recent;
-		for (double t : m_drops)
-			if (now - t < 20)
-				recent.push_back(t);
-		m_drops = recent;
-		const int level = m_level;
-		if (m_changed == 0)
-			m_changed = now;
-		if (recent.size() >= 3 && level < 3)
+		for (auto& [dev, st] : m_devs)
 		{
-			next = level + 1;
-			if (now - m_lastUp < 60)
-				m_upAfter = std::min(m_upAfter * 2, 600.0);
-		}
-		else if (level > 0 && now - std::max(m_changed, recent.empty() ? 0.0 : recent.back()) > m_upAfter)
-		{
-			next = level - 1;
-			m_lastUp = now;
-			if (next == 0)
-				m_upAfter = 60;
+			bool watching = false;
+			for (const auto& v : m_viewers)
+				if (v->dev == dev)
+					watching = true;
+			std::vector<double> recent;
+			for (double t : st.drops)
+				if (now - t < 20)
+					recent.push_back(t);
+			st.drops = recent;
+			if (!watching)
+				continue;
+			if (st.changed == 0)
+				st.changed = now;
+			int next = -1;
+			if (recent.size() >= 3 && st.level < 3)
+			{
+				next = st.level + 1;
+				if (now - st.lastUp < 60)
+					st.upAfter = std::min(st.upAfter * 2, 600.0);
+			}
+			else if (st.level > 0 && now - std::max(st.changed, recent.empty() ? 0.0 : recent.back()) > st.upAfter)
+			{
+				next = st.level - 1;
+				st.lastUp = now;
+				if (next == 0)
+					st.upAfter = 60;
+			}
+			if (next >= 0)
+			{
+				m_log(QStringLiteral("качество для %1: %2 -> %3").arg(dev, LevelNames[st.level], LevelNames[next]));
+				st.level = next;
+				st.changed = now;
+				st.drops.clear();
+				changed = true;
+			}
 		}
 	}
-	if (next >= 0)
-		restartLevel(next);
+	if (changed)
+		closeLevelChanged();
 }

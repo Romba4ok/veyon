@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Пишет экраны в mp4: по одному процессу ffmpeg на компьютер, кадр каждые 2 секунды.
+// Пишет экраны в mp4: по одному процессу ffmpeg на компьютер, 10 кадров в секунду (настоящее видео, а не кадр раз в 2 с).
+// Кадр сжимается в JPEG в фоновых потоках и только когда картинка (или секунда в подписи) поменялась;
+// в остальные моменты ffmpeg получает тот же кадр ещё раз, так длина видео совпадает с реальным временем.
 #pragma once
 
 #include <QBuffer>
@@ -8,8 +10,11 @@
 #include <QElapsedTimer>
 #include <QImage>
 #include <QPainter>
+#include <QPointer>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 
 #include <functional>
@@ -21,14 +26,16 @@ class Recorder : public QObject
 public:
 	using Source = std::function<QImage()>;
 
-	static constexpr int FrameIntervalMs = 2000;
+	static constexpr int FramesPerSecond = 10;
+	static constexpr int FrameIntervalMs = 1000 / FramesPerSecond;
 
 	Recorder(const QString& ffmpeg, const QString& folder, QObject* parent = nullptr) :
 		QObject(parent),
 		m_ffmpeg(ffmpeg),
 		m_folder(folder)
 	{
-		connect(&m_timer, &QTimer::timeout, this, [this]() { writeNextFrame(); });
+		m_pool.setMaxThreadCount(std::max(1, QThread::idealThreadCount() - 1)); // одно ядро остаётся окну Master
+		connect(&m_timer, &QTimer::timeout, this, [this]() { tick(); });
 	}
 
 	~Recorder() override
@@ -62,10 +69,12 @@ public:
 		channel->process.start(m_ffmpeg, {
 			QStringLiteral("-hide_banner"), QStringLiteral("-loglevel"), QStringLiteral("error"),
 			QStringLiteral("-f"), QStringLiteral("image2pipe"), QStringLiteral("-c:v"), QStringLiteral("mjpeg"),
-			QStringLiteral("-framerate"), QStringLiteral("1000/%1").arg(FrameIntervalMs), QStringLiteral("-i"), QStringLiteral("-"),
+			QStringLiteral("-framerate"), QString::number(FramesPerSecond), QStringLiteral("-i"), QStringLiteral("-"),
 			QStringLiteral("-c:v"), QStringLiteral("libx264"), QStringLiteral("-preset"), QStringLiteral("veryfast"),
-			QStringLiteral("-crf"), QStringLiteral("30"), QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
-			QStringLiteral("-g"), QStringLiteral("10"), QStringLiteral("-bf"), QStringLiteral("0"),QStringLiteral("-movflags"), QStringLiteral("+frag_keyframe+empty_moov"),
+			QStringLiteral("-tune"), QStringLiteral("stillimage"),
+			QStringLiteral("-crf"), QStringLiteral("28"), QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+			QStringLiteral("-g"), QString::number(FramesPerSecond * 5), QStringLiteral("-bf"), QStringLiteral("0"),
+			QStringLiteral("-movflags"), QStringLiteral("+frag_keyframe+empty_moov"),
 			path });
 		if (channel->process.waitForStarted() == false)
 		{
@@ -81,14 +90,15 @@ public:
 		if (m_channels.empty() == false)
 		{
 			m_elapsed.start();
-			// компьютеры обрабатываются по очереди, чтобы интерфейс Master не подвисал
-			m_timer.start(FrameIntervalMs / count());
+			m_timer.start(FrameIntervalMs);
 		}
 	}
 
 	void stop()
 	{
 		m_timer.stop();
+		++m_generation; // готовые кадры, которые ещё в очереди, больше не нужны
+		m_pool.waitForDone();
 		for (auto& channel : m_channels)
 		{
 			channel->process.closeWriteChannel();
@@ -125,9 +135,13 @@ private:
 		Source source;
 		QProcess process;
 		qint64 frames = 0;
+		QByteArray jpeg;       // последний готовый кадр
+		qint64 imageKey = -1;  // какая картинка в нём (QImage::cacheKey)
+		qint64 second = -1;    // какая секунда в подписи
+		bool busy = false;     // кадр сжимается в фоне
 	};
 
-	static QByteArray renderFrame(const QString& name, const QImage& screen)
+	static QByteArray renderFrame(const QString& name, const QImage& screen, const QDateTime& time)
 	{
 		QImage canvas(1280, 720, QImage::Format_RGB32);
 		canvas.fill(Qt::black);
@@ -144,7 +158,7 @@ private:
 			painter.drawImage((canvas.width() - scaled.width()) / 2, (canvas.height() - scaled.height()) / 2, scaled);
 		}
 
-		const auto label = name + QStringLiteral("  ") + QDateTime::currentDateTime().toString(QStringLiteral("dd.MM.yyyy HH:mm:ss"));
+		const auto label = name + QStringLiteral("  ") + time.toString(QStringLiteral("dd.MM.yyyy HH:mm:ss"));
 		const auto box = painter.fontMetrics().boundingRect(label).adjusted(-6, -3, 6, 3);
 		const QRect target(4, 4, box.width(), box.height());
 		painter.fillRect(target, QColor(0, 0, 0, 180));
@@ -155,27 +169,53 @@ private:
 		QByteArray data;
 		QBuffer buffer(&data);
 		buffer.open(QIODevice::WriteOnly);
-		canvas.save(&buffer, "JPG", 80);
+		canvas.save(&buffer, "JPG", 85);
 		return data;
 	}
 
-	void writeNextFrame()
+	void tick()
 	{
-		auto& channel = *m_channels[m_next++ % m_channels.size()];
-		// не копить память, если ffmpeg или диск не успевают
-		if (channel.process.state() != QProcess::Running || channel.process.bytesToWrite() > 8 * 1024 * 1024)
-		{
-			return;
-		}
-
-		// если таймер отставал, кадр повторяется, чтобы длина видео совпадала с реальным временем
+		const auto now = QDateTime::currentDateTime();
+		const auto second = now.toSecsSinceEpoch();
+		// сколько кадров должно быть в каждом видео к этому моменту
 		const auto due = m_elapsed.elapsed() / FrameIntervalMs + 1;
-		const auto frame = renderFrame(channel.name, channel.source());
-		do
+		for (auto& owned : m_channels)
 		{
-			channel.process.write(frame);
+			auto& channel = *owned;
+			if (channel.process.state() != QProcess::Running)
+			{
+				continue;
+			}
+			const auto image = channel.source();
+			if (channel.busy == false && (image.cacheKey() != channel.imageKey || second != channel.second || channel.jpeg.isEmpty()))
+			{
+				channel.busy = true;
+				channel.imageKey = image.cacheKey();
+				channel.second = second;
+				const auto generation = m_generation;
+				auto* target = &channel;
+				QPointer<Recorder> self(this);
+				m_pool.start([self, target, generation, name = channel.name, image, now]() {
+					auto jpeg = renderFrame(name, image, now);
+					if (self)
+					{
+						QMetaObject::invokeMethod(self, [self, target, generation, jpeg]() {
+							if (self && self->m_generation == generation)
+							{
+								target->jpeg = jpeg;
+								target->busy = false;
+							}
+						}, Qt::QueuedConnection);
+					}
+				});
+			}
+			// не копить память, если ffmpeg или диск не успевают
+			while (channel.jpeg.isEmpty() == false && channel.frames < due && channel.process.bytesToWrite() <= 16 * 1024 * 1024)
+			{
+				channel.process.write(channel.jpeg);
+				++channel.frames;
+			}
 		}
-		while (++channel.frames < due && channel.process.bytesToWrite() <= 8 * 1024 * 1024);
 	}
 
 	const QString m_ffmpeg;
@@ -183,5 +223,6 @@ private:
 	std::vector<std::unique_ptr<Channel>> m_channels;
 	QTimer m_timer;
 	QElapsedTimer m_elapsed;
-	size_t m_next = 0;
+	QThreadPool m_pool;
+	int m_generation = 0;
 };

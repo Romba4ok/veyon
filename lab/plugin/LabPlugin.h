@@ -134,6 +134,7 @@ private:
 	void stopCast(bool quit = true);
 
 	Recorder* m_recorder = nullptr;
+	ComputerControlInterfaceList m_recorded; // в живом режиме на время записи
 	QPointer<QDialog> m_recordingDialog;
 
 	// на ПК преподавателя

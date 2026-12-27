@@ -961,7 +961,17 @@ void LabPlugin::startRecording(VeyonMasterInterface& master, const ComputerContr
 	m_recorder = new Recorder(ffmpeg, folder, this);
 	for (const auto& computer : computers)
 	{
-		if (m_recorder->add(computer->computerName(), [computer]() { return computer->framebuffer(); }) == false)
+		// живой режим, как в удалённом просмотре: в мониторинге картинка обновляется раз в секунду, видео вышло бы рывками.
+		// Другие окна (просмотр, демонстрация) могут вернуть прежний режим - поэтому проверка на каждом кадре
+		const auto source = [computer]() {
+			if (computer->updateMode() != ComputerControlInterface::UpdateMode::Live)
+			{
+				computer->setUpdateMode(ComputerControlInterface::UpdateMode::Live);
+			}
+			return computer->framebuffer();
+		};
+		m_recorded.append(computer);
+		if (m_recorder->add(computer->computerName(), source) == false)
 		{
 			QMessageBox::critical(master.mainWindow(), m_recordFeature.displayName(),
 								  QStringLiteral("Запись не начата: ffmpeg не запускается."));
@@ -999,7 +1009,7 @@ void LabPlugin::startRecording(VeyonMasterInterface& master, const ComputerContr
 
 	auto timer = new QTimer(m_recordingDialog);
 	connect(timer, &QTimer::timeout, m_recordingDialog, updateLabel);
-	timer->start(Recorder::FrameIntervalMs);
+	timer->start(2000);
 
 	connect(openButton, &QPushButton::clicked, m_recorder, [folder]() { QDesktopServices::openUrl(QUrl::fromLocalFile(folder)); });
 	connect(status->actionButton(), &QPushButton::clicked, this, [this]() { stopRecording(); });
@@ -1020,6 +1030,14 @@ void LabPlugin::stopRecording()
 		m_recorder->stop();
 		m_recorder->deleteLater();
 		m_recorder = nullptr;
+		for (const auto& computer : std::as_const(m_recorded))
+		{
+			if (computer->updateMode() == ComputerControlInterface::UpdateMode::Live)
+			{
+				computer->setUpdateMode(ComputerControlInterface::UpdateMode::Monitoring);
+			}
+		}
+		m_recorded.clear();
 	}
 	if (m_recordingDialog)
 	{
