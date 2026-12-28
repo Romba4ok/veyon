@@ -9,6 +9,7 @@
 #include <chrono>
 #include <d3d11.h>
 #include <dwmapi.h>
+#include <shobjidl.h>
 #include <dxgi1_2.h>
 
 #ifndef PW_RENDERFULLCONTENT
@@ -237,9 +238,18 @@ QString exeName(HWND h)
 
 QVector<WindowInfo> shareableWindows()
 {
-	QVector<WindowInfo> out;
+	struct Ctx
+	{
+		QVector<WindowInfo> out;
+		IVirtualDesktopManager* desktops = nullptr;
+	} ctx;
+	// окно, скрытое оболочкой (DWM_CLOAKED_SHELL), - на другом виртуальном рабочем столе или спящее приложение UWP;
+	// у спящего рабочего стола нет
+	const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+	CoCreateInstance(CLSID_VirtualDesktopManager, nullptr, CLSCTX_ALL, IID_IVirtualDesktopManager, reinterpret_cast<void**>(&ctx.desktops));
 	EnumWindows(
 		[](HWND h, LPARAM lp) -> BOOL {
+			auto& ctx = *reinterpret_cast<Ctx*>(lp);
 			if (!IsWindowVisible(h) || GetWindow(h, GW_OWNER))
 				return TRUE;
 			if (GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)
@@ -251,6 +261,12 @@ QVector<WindowInfo> shareableWindows()
 				cloaked = 0;
 			if (cloaked != 0 && cloaked != 2 /* DWM_CLOAKED_SHELL */)
 				return TRUE;
+			if (cloaked == 2)
+			{
+				GUID desk{};
+				if (!ctx.desktops || FAILED(ctx.desktops->GetWindowDesktopId(h, &desk)) || desk == GUID{})
+					return TRUE;
+			}
 			DWORD pid = 0;
 			GetWindowThreadProcessId(h, &pid);
 			if (pid == GetCurrentProcessId())
@@ -258,7 +274,10 @@ QVector<WindowInfo> shareableWindows()
 			wchar_t cls[64];
 			GetClassNameW(h, cls, 64);
 			const QString c = QString::fromWCharArray(cls);
-			if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd")
+			// внутреннее окно приложения UWP (показывается его рамка ApplicationFrameWindow) и панель ввода Windows
+			if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd" || c == "Windows.UI.Core.CoreWindow")
+				return TRUE;
+			if (exeName(h).compare("TextInputHost.exe", Qt::CaseInsensitive) == 0)
 				return TRUE;
 			wchar_t title[256];
 			const int n = GetWindowTextW(h, title, 256);
@@ -276,11 +295,15 @@ QVector<WindowInfo> shareableWindows()
 			}
 			if (r.w < 120 || r.h < 80)
 				return TRUE;
-			reinterpret_cast<QVector<WindowInfo>*>(lp)->append({h, QString::fromWCharArray(title, n), exeName(h), r, minimized, cloaked == 2});
+			ctx.out.append({h, QString::fromWCharArray(title, n), exeName(h), r, minimized, cloaked == 2});
 			return TRUE;
 		},
-		reinterpret_cast<LPARAM>(&out));
-	return out;
+		reinterpret_cast<LPARAM>(&ctx));
+	if (ctx.desktops)
+		ctx.desktops->Release();
+	if (SUCCEEDED(com))
+		CoUninitialize();
+	return ctx.out;
 }
 
 QByteArray monitorThumb(const Monitor& m, int maxW)
