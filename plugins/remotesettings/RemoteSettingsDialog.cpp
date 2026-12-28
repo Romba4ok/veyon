@@ -4402,35 +4402,44 @@ void RemoteSettingsDialog::closeEvent(QCloseEvent* event)
 
 
 
-// способы тихого запуска: имя в списке, расширение файла, параметры, пояснение под списком; «Свои ключи» вводятся вручную
+// способы запуска установщика: имя в списке, расширение файла (пусто - любое), параметры, пояснение под списком,
+// visible - окна установщика на экране вошедшего пользователя (иначе без окон, в фоне); «Свои параметры» вводятся вручную.
+// Порядок не менять: номера 0, 1, ShareInnoMode, ShareUpdateMode и последний (свои параметры) использует остальной код
 struct ShareMode {
 	const char* title;
 	const char* extension;
 	QStringList args;
 	const char* about;
+	bool visible = false;
 };
 
 static const QList<ShareMode>& shareModes()
 {
 	static const QList<ShareMode> modes{
 		{"Файл .msi — установить без окон", ".msi", {"/qn", "/norestart"},
-		 "Для установщиков .msi. Подходит почти всегда: программа ставится без окон и вопросов, ПК не перезагружается."},
-		{"Файл .exe — без окон, ключ /S (чаще всего)", ".exe", {"/S"},
-		 "Подходит большинству программ: 7-Zip, VLC, Notepad++, Firefox, Python и другим. Выбирается сам. "
-		 "Если на ПК программа не появилась — попробуйте /quiet или /silent."},
-		{"Файл .exe — без окон, ключ /quiet (программы Microsoft)", ".exe", {"/quiet", "/norestart"},
-		 "Для установщиков Microsoft и многих корпоративных программ: Visual C++, .NET, Teams, SQL и другие."},
-		{"Файл .exe — без окон, ключ /silent", ".exe", {"/silent", "/norestart"},
-		 "Для установщиков, которые не понимают /S и /quiet (часто InstallShield и старые программы)."},
-		{"Microsoft Office — по файлу configuration.xml", ".exe", {"/configure", "configuration.xml"},
-		 "Для Office Deployment Tool: в выбранной папке должны лежать setup.exe и configuration.xml. Скачивание Office займёт время."},
-		{"Файл .exe Inno Setup — без окон", ".exe", {"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"},
-		 "Для установщиков Inno Setup (определяется сам по файлу): без окон и вопросов, ПК не перезагружается."},
+		 "Подходит почти для всех установщиков .msi: программа ставится сама, без окон и вопросов. ПК не перезагружается."},
+		{"Программа .exe — установить без окон (подходит чаще всего)", ".exe", {"/S"},
+		 "Подходит большинству программ: 7-Zip, VLC, Notepad++, Firefox, Python и другим. Если программа не появилась на ПК, "
+		 "выберите «от Microsoft» или «запасной способ»."},
+		{"Программа .exe от Microsoft — установить без окон", ".exe", {"/quiet", "/norestart"},
+		 "Для программ Microsoft и многих других: Visual C++, .NET, Teams, SQL Server."},
+		{"Программа .exe — без окон, запасной способ", ".exe", {"/silent", "/norestart"},
+		 "Если первые два способа не сработали: так понимают тихую установку многие старые программы."},
+		{"Microsoft Office — по файлу настройки configuration.xml", ".exe", {"/configure", "configuration.xml"},
+		 "В выбранной папке должны лежать setup.exe и configuration.xml (Office Deployment Tool). Скачивание Office займёт время."},
+		{"Программа на Inno Setup — установить без окон", ".exe", {"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"},
+		 "Выбирается сам, если установщик сделан на Inno Setup: ставится без окон и вопросов, ПК не перезагружается."},
 		{"Обновление Veyon CCU — без окон", ".exe", {"/S", "/UPDATEONLY"},
 		 "Обновляет Veyon CCU там, где он уже стоит. ПК без Veyon пропускаются."},
-		{"Свои ключи запуска (для опытных)", "", {},
-		 "Впишите ключи тихой установки из инструкции к программе. Если ключи неверные, установщик может ждать нажатия на ПК, "
-		 "где его никто не видит, — тогда установка закончится по времени."},
+		{"Программа на Inno Setup — с окном установки на экране ПК", ".exe", {"/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"},
+		 "Ставится сама, без вопросов, но на экране ПК видно окно с ходом установки. На ПК должен быть выполнен вход.", true},
+		{"Любая программа — обычная установка с окнами на экране ПК", "", {},
+		 "На экране ПК открывается обычное окно установки, как при двойном щелчке по файлу, но с правами администратора: "
+		 "«Далее» нажимает студент или вы через «Управление». На ПК должен быть выполнен вход. Не оставляйте окно без присмотра — "
+		 "у него права администратора.", true},
+		{"Свои параметры запуска (для опытных)", "", {},
+		 "Впишите параметры тихой установки из инструкции к программе. Если они неверные, установщик может ждать нажатия "
+		 "на ПК, где его никто не видит, — тогда установка закончится по времени."},
 	};
 	return modes;
 }
@@ -4794,7 +4803,7 @@ void RemoteSettingsDialog::startShareInstall()
 		}
 		const QJsonObject params{{QStringLiteral("servers"), servers}, {QStringLiteral("share"), info.share}, {QStringLiteral("user"), info.user},
 								 {QStringLiteral("file"), m_shareFile}, {QStringLiteral("args"), list}, {QStringLiteral("sha256"), hash},
-								 {QStringLiteral("detach"), m_shareUpdate}};
+								 {QStringLiteral("detach"), m_shareUpdate}, {QStringLiteral("visible"), shareModes().at(m_shareMode).visible}};
 		for (const auto& item : online)
 		{
 			m_manager.installFromShare(item, params, info.password, batch);

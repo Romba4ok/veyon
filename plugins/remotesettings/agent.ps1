@@ -1605,6 +1605,68 @@ function Unprotect-Secret([string]$data) {
 	finally { $rsa.PersistKeyInCsp = $false; $rsa.Clear() }
 }
 
+# установка «с окнами»: процесс от SYSTEM, но на экране вошедшего пользователя (сеанс консоли) - окна установщика видны,
+# «Далее» нажимает ученик или преподаватель через «Управление»; запроса UAC нет. Возвращает код выхода установщика
+function Invoke-InUserSession([string]$app, [string]$commandLine, [int]$timeoutMs) {
+	if (-not ([Management.Automation.PSTypeName]'VeyonCcuUserSession').Type) {
+		Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class VeyonCcuUserSession {
+	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+	struct STARTUPINFO { public int cb; public string lpReserved; public string lpDesktop; public string lpTitle; public int dwX, dwY, dwXSize, dwYSize,
+		dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags; public short wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError; }
+	[StructLayout(LayoutKind.Sequential)]
+	struct PROCESS_INFORMATION { public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId; }
+	[DllImport("kernel32.dll")] static extern uint WTSGetActiveConsoleSessionId();
+	[DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+	[DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+	[DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
+	[DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
+	[DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr h, uint code);
+	[DllImport("wtsapi32.dll", SetLastError = true)] static extern bool WTSQueryUserToken(uint session, out IntPtr token);
+	[DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, uint access, out IntPtr t);
+	[DllImport("advapi32.dll", SetLastError = true)] static extern bool DuplicateTokenEx(IntPtr t, uint access, IntPtr attrs, int level, int type, out IntPtr dup);
+	[DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr t, int cls, ref uint info, int len);
+	[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+	static extern bool CreateProcessAsUser(IntPtr t, string app, StringBuilder cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string dir,
+		ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+	// -1 и текст ошибки: никто не вошёл или Windows не дала запустить; -2: не закончилась за отведённое время (процесс завершён)
+	public static int Run(string app, string commandLine, string dir, int timeoutMs, out string error) {
+		error = "";
+		uint session = WTSGetActiveConsoleSessionId();
+		IntPtr user;
+		if (session == 0xFFFFFFFF || !WTSQueryUserToken(session, out user)) { error = "на ПК никто не вошёл: окна установки некому показать"; return -1; }
+		CloseHandle(user);
+		IntPtr own, token;
+		if (!OpenProcessToken(GetCurrentProcess(), 0x000F01FF, out own)) { error = "нет доступа к токену службы: " + Marshal.GetLastWin32Error(); return -1; }
+		bool dup = DuplicateTokenEx(own, 0x02000000, IntPtr.Zero, 2, 1, out token);
+		CloseHandle(own);
+		if (!dup) { error = "токен не скопирован: " + Marshal.GetLastWin32Error(); return -1; }
+		try {
+			if (!SetTokenInformation(token, 12, ref session, 4)) { error = "сеанс пользователя не назначен: " + Marshal.GetLastWin32Error(); return -1; }
+			var si = new STARTUPINFO(); si.cb = Marshal.SizeOf(typeof(STARTUPINFO)); si.lpDesktop = "winsta0\\default";
+			PROCESS_INFORMATION pi;
+			if (!CreateProcessAsUser(token, app, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero, false, 0x00000010, IntPtr.Zero, dir, ref si, out pi)) {
+				error = "установщик не запустился на экране пользователя: " + Marshal.GetLastWin32Error(); return -1; }
+			CloseHandle(pi.hThread);
+			try {
+				if (WaitForSingleObject(pi.hProcess, (uint)timeoutMs) != 0) { TerminateProcess(pi.hProcess, 1); return -2; }
+				uint code; GetExitCodeProcess(pi.hProcess, out code); return (int)code;
+			} finally { CloseHandle(pi.hProcess); }
+		} finally { CloseHandle(token); }
+	}
+}
+'@
+	}
+	$failure = ''
+	$code = [VeyonCcuUserSession]::Run($app, $commandLine, $env:SystemRoot, $timeoutMs, [ref]$failure)
+	if ($code -eq -1) { throw $failure }
+	if ($code -eq -2) { throw 'установка не завершилась за 55 минут: окно установки на ПК закрыто' }
+	$code
+}
+
 function Install-FromShare($request) {
 	$servers = @($request.servers | ForEach-Object { "$_" })
 	if (-not $servers.Count -or ($servers | Where-Object { $_ -notmatch '^[\w.-]{1,63}$' })) { throw 'неверный адрес компьютера преподавателя' }
@@ -1662,6 +1724,13 @@ function Install-FromShare($request) {
 		}
 		if ($item.Extension -eq '.msi') { $exe = Join-Path $env:SystemRoot 'System32\msiexec.exe'; $list = @('/i', "`"$path`"") + $arguments }
 		else { $exe = $path; $list = $arguments }
+		if ($request.visible -eq $true) {
+			# с окнами на экране ученика; ответ - когда установщик закроется (кнопкой «Готово» или «Отмена»)
+			$line = (@("`"$exe`"") + ($list | ForEach-Object { if ("$_" -match '\s' -and "$_" -notmatch '^".*"$') { "`"$_`"" } else { "$_" } })) -join ' '
+			$code = Invoke-InUserSession $exe $line (55 * 60 * 1000)
+			if ($code -notin 0, 3010, 1641) { throw ('установщик закрыт с кодом {0} (если нажали «Отмена» — программа не установлена)' -f $code) }
+			return @{ ok = $true; reboot = ($code -in 3010, 1641) }
+		}
 		# рабочая папка — сама папка установщика (рядом конфигурация Office); если Windows не принимает сетевой путь, запуск из системной папки
 		try { $p = Start-Process -FilePath $exe -ArgumentList $list -WorkingDirectory $remote -WindowStyle Hidden -PassThru }
 		catch { $p = Start-Process -FilePath $exe -ArgumentList $list -WorkingDirectory $env:SystemRoot -WindowStyle Hidden -PassThru }
@@ -1832,7 +1901,7 @@ try {
 		if ($script:desktopChanged) { try { Update-Desktop } catch { $answer.warning = "рабочий стол обновится после входа: $($_.Exception.Message)" } }
 	} elseif ($Request.op -eq 'key') {
 		# caps: что умеет этот ПК; Master не отправляет обновление Veyon («detach») тому, кто не умеет, иначе он повесил бы очередь
-		$answer = @{ key = [Convert]::ToBase64String((Open-PasswordKey).ExportCspBlob($false)); caps = @('detach') }
+		$answer = @{ key = [Convert]::ToBase64String((Open-PasswordKey).ExportCspBlob($false)); caps = @('detach', 'visible') }
 	} elseif ($Request.op -eq 'password') {
 		Set-AccountPassword $Request
 		$answer = @{ ok = $true }

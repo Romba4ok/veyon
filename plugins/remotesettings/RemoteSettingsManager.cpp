@@ -560,6 +560,13 @@ void RemoteSettingsManager::receive(const ComputerControlInterface::Pointer& com
 	{
 		error = QStringLiteral("на ПК старая версия панели: обновление Veyon из папки он не умеет. Обновите его установщиком один раз");
 	}
+	// установка «с окнами»: старый агент запустил бы установщик невидимым, и тот ждал бы нажатия до конца срока
+	if (error.isEmpty() && request.body.value(QStringLiteral("op")).toString() == QStringLiteral("key") &&
+		request.body.value(QStringLiteral("then")).toString() == QStringLiteral("install") && request.body.value(QStringLiteral("visible")).toBool() &&
+		answer.value(QStringLiteral("caps")).toArray().contains(QStringLiteral("visible")) == false)
+	{
+		error = QStringLiteral("на ПК старая версия Veyon CCU: установку с окнами он не умеет. Сначала «Обновить Veyon»");
+	}
 	if (error.isEmpty() && request.body.value(QStringLiteral("op")).toString() == QStringLiteral("key"))
 	{
 		const auto data = encryptFor(QByteArray::fromBase64(answer.value(QStringLiteral("key")).toString().toLatin1()),

@@ -2831,7 +2831,8 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 		const auto shareStart = dialog->findChild<QPushButton*>(QStringLiteral("shareStart"));
 		check(shareStart != nullptr && shareStart->isEnabled() == false, "установка из папки: без папки «Установить» недоступно");
 		const auto shareMode = dialog->findChild<QComboBox*>(QStringLiteral("shareMode"));
-		check(shareMode && shareMode->count() == 7, "установка из папки: семь способов, включая Inno Setup (без «Обновления Veyon»)");
+		check(shareMode && shareMode->count() == 9 && shareMode->findText(QStringLiteral("Любая программа — обычная установка с окнами на экране ПК")) >= 0,
+			  "установка из папки: девять способов, включая Inno Setup и установку с окнами (без «Обновления Veyon»)");
 		check(dialog->findChild<QPushButton*>(QStringLiteral("shareStop")) && dialog->findChild<QPushButton*>(QStringLiteral("shareStop"))->isHidden(),
 			  "кнопка «Закрыть доступ» видна только когда папка открыта");
 		check(dialog->findChild<QWidget*>(QStringLiteral("shareFolder")) != nullptr, "установка из папки: есть выбор папки");
