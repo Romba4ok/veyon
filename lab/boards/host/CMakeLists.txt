@@ -9,7 +9,7 @@ find_package(Qt6 REQUIRED COMPONENTS Core Network)
 
 add_library(mfenc STATIC src/MfEncoders.cpp src/MfEncoders.h src/TsMux.cpp src/TsMux.h src/Capture.cpp src/Capture.h src/AudioCapture.cpp src/AudioCapture.h src/Stream.cpp src/Stream.h)
 target_include_directories(mfenc PUBLIC src)
-target_link_libraries(mfenc PUBLIC Qt6::Core avrt gdi32 user32 d3d11 dxgi mfplat mfuuid mf wmcodecdspuuid strmiids ole32 uuid)
+target_link_libraries(mfenc PUBLIC Qt6::Core avrt gdi32 user32 dwmapi d3d11 dxgi mfplat mfuuid mf wmcodecdspuuid strmiids ole32 uuid)
 
 add_library(hostcore STATIC src/HostCrypto.cpp src/HostCrypto.h src/HostCore.cpp src/HostCore.h src/InputCtl.cpp src/InputCtl.h src/AdoptKey.cpp src/AdoptKey.h)
 target_include_directories(hostcore PUBLIC src)

@@ -39,6 +39,7 @@
 #include "FloorCanvas.h"
 #include "MapTheme.h"
 #include "MapWidget.h"
+#include "CastSourcePicker.h"
 #include "OwnComputers.h"
 #include "RoomCanvas.h"
 #include "UserConfig.h"
@@ -1025,6 +1026,10 @@ QWidget* MapWidget::createRoomPage()
 			return;
 		}
 		const bool live = m_boardCast->property("live").toBool();
+		if (live == false && CastSourcePicker::pick(window()) == false)
+		{
+			return;
+		}
 		const auto body = live ? QJsonDocument(QJsonObject{{QStringLiteral("dev_id"), id}}).toJson(QJsonDocument::Compact)
 							   : QJsonDocument(QJsonObject{{QStringLiteral("dev_ids"), QJsonArray{id}}}).toJson(QJsonDocument::Compact);
 		m_boardCast->setEnabled(false);

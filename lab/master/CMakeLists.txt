@@ -64,6 +64,8 @@ foreach(PLUGIN desktopservices textmessage filetransfer powercontrol usersession
 	endif()
 	# «Демонстрация» читает кадры по протоколу VNC
 	if(PLUGIN STREQUAL "demo")
+		# выбор, что показывать (экран или окно) перед «Показать мой экран»
+		target_sources(demo PRIVATE ${SOURCE}/master/src/CastSourcePicker.cpp ${SOURCE}/master/src/CastSourcePicker.h ${SOURCE}/master/src/MapTheme.cpp)
 		# rfbproto.h нужен только для описаний типов: настройки сборки LibVNCServer достаточно минимальных
 		file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/rfbstub/rfb)
 		file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/rfbstub/rfb/rfbconfig.h

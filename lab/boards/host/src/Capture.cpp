@@ -8,7 +8,12 @@
 #include <thread>
 #include <chrono>
 #include <d3d11.h>
+#include <dwmapi.h>
 #include <dxgi1_2.h>
+
+#ifndef PW_RENDERFULLCONTENT
+#define PW_RENDERFULLCONTENT 0x00000002 // окна с DirectComposition (браузеры, Office) - иначе чёрный кадр
+#endif
 
 namespace Capture
 {
@@ -58,8 +63,41 @@ Source loadSource(const QString& file)
 	s.w = o.value("w").toInt(1280);
 	s.h = o.value("h").toInt(720);
 	s.window = o.value("window").toString();
+	s.hwnd = quintptr(o.value("hwnd").toString().toULongLong());
 	s.cursor = o.value("cursor").toBool(true);
 	return s;
+}
+
+bool saveSource(const QString& file, const Source& s)
+{
+	QJsonObject o{{"mode", s.mode == Source::AreaMode ? "area" : s.mode == Source::WindowMode ? "window" : "monitor"},
+				  {"monitor", s.monitor}, {"x", s.x}, {"y", s.y}, {"w", s.w}, {"h", s.h}, {"window", s.window},
+				  {"hwnd", QString::number(qulonglong(s.hwnd))}, {"cursor", s.cursor}};
+	QFile f(file + ".tmp");
+	if (!f.open(QIODevice::WriteOnly) || f.write(QJsonDocument(o).toJson()) < 0)
+		return false;
+	f.close();
+	// подмена одним шагом: поток видео читает файл на каждом кадре и не должен застать его наполовину записанным
+	return MoveFileExW(reinterpret_cast<LPCWSTR>((file + ".tmp").utf16()), reinterpret_cast<LPCWSTR>(file.utf16()), MOVEFILE_REPLACE_EXISTING) != 0;
+}
+
+Rect windowRect(HWND h)
+{
+	RECT r{};
+	// DWMWA_EXTENDED_FRAME_BOUNDS: без невидимых полей для растягивания (иначе по краям картинки - полосы рабочего стола)
+	if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r)) || r.right <= r.left)
+		GetWindowRect(h, &r);
+	return {int(r.left), int(r.top), int(r.right - r.left), int(r.bottom - r.top)};
+}
+
+HWND sourceWindow(const Source& s)
+{
+	if (s.mode != Source::WindowMode)
+		return nullptr;
+	HWND h = reinterpret_cast<HWND>(s.hwnd);
+	if (!h || !IsWindow(h))
+		h = s.window.isEmpty() ? nullptr : FindWindowW(nullptr, reinterpret_cast<LPCWSTR>(s.window.utf16()));
+	return h && IsWindow(h) ? h : nullptr;
 }
 
 Rect sourceRect(const Source& s)
@@ -70,15 +108,172 @@ Rect sourceRect(const Source& s)
 		return {m.x + s.x, m.y + s.y, s.w & ~1, s.h & ~1};
 	if (s.mode == Source::WindowMode)
 	{
-		if (HWND h = FindWindowW(nullptr, reinterpret_cast<LPCWSTR>(s.window.utf16())))
+		if (HWND h = sourceWindow(s); h && !IsIconic(h))
 		{
-			RECT r;
-			if (GetWindowRect(h, &r) && r.right > r.left && r.bottom > r.top)
-				return {r.left, r.top, (r.right - r.left) & ~1, (r.bottom - r.top) & ~1};
+			const Rect r = windowRect(h);
+			if (r.w > 1 && r.h > 1)
+				return {r.x, r.y, r.w & ~1, r.h & ~1};
 		}
 		return {ms[0].x, ms[0].y, ms[0].w & ~1, ms[0].h & ~1};
 	}
 	return {m.x, m.y, m.w & ~1, m.h & ~1};
+}
+
+// ---- список окон и миниатюры ----
+
+namespace
+{
+// DIB-картинка BGRA сверху вниз со своим DC
+struct Dib
+{
+	HDC dc = nullptr;
+	HBITMAP bmp = nullptr, old = nullptr;
+	uchar* bits = nullptr;
+	int w = 0, h = 0;
+	Dib(int width, int height)
+	{
+		HDC screen = GetDC(nullptr);
+		dc = CreateCompatibleDC(screen);
+		BITMAPINFO bi{};
+		bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+		bi.bmiHeader.biWidth = width;
+		bi.bmiHeader.biHeight = -height;
+		bi.bmiHeader.biPlanes = 1;
+		bi.bmiHeader.biBitCount = 32;
+		bi.bmiHeader.biCompression = BI_RGB;
+		void* p = nullptr;
+		bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &p, nullptr, 0);
+		ReleaseDC(nullptr, screen);
+		if (bmp)
+		{
+			old = static_cast<HBITMAP>(SelectObject(dc, bmp));
+			bits = static_cast<uchar*>(p);
+			w = width;
+			h = height;
+		}
+	}
+	~Dib()
+	{
+		if (old)
+			SelectObject(dc, old);
+		if (bmp)
+			DeleteObject(bmp);
+		if (dc)
+			DeleteDC(dc);
+	}
+	Dib(const Dib&) = delete;
+	Dib& operator=(const Dib&) = delete;
+};
+
+// BGRA (часть sx,sy,sw,sh картинки шириной stride точек) -> BMP 24 бита, не шире maxW
+QByteArray toBmp(const uchar* bgra, int stride, int sx, int sy, int sw, int sh, int maxW)
+{
+	if (sw < 2 || sh < 2)
+		return {};
+	const int tw = std::min(maxW, sw), th = std::max(1, int(qint64(sh) * tw / sw));
+	const int row = (tw * 3 + 3) & ~3;
+	QByteArray out(54 + row * th, '\0');
+	auto put32 = [&](int at, quint32 v) { memcpy(out.data() + at, &v, 4); };
+	auto put16 = [&](int at, quint16 v) { memcpy(out.data() + at, &v, 2); };
+	out[0] = 'B';
+	out[1] = 'M';
+	put32(2, quint32(out.size()));
+	put32(10, 54);
+	put32(14, 40);
+	put32(18, quint32(tw));
+	put32(22, quint32(th)); // снизу вверх
+	put16(26, 1);
+	put16(28, 24);
+	put32(34, quint32(row * th));
+	for (int y = 0; y < th; ++y)
+	{
+		const uchar* src = bgra + (size_t(sy + qint64(y) * sh / th) * stride + sx) * 4;
+		uchar* dst = reinterpret_cast<uchar*>(out.data()) + 54 + size_t(th - 1 - y) * row;
+		for (int x = 0; x < tw; ++x)
+		{
+			const uchar* p = src + size_t(qint64(x) * sw / tw) * 4;
+			dst[x * 3] = p[0];
+			dst[x * 3 + 1] = p[1];
+			dst[x * 3 + 2] = p[2];
+		}
+	}
+	return out;
+}
+
+QString exeName(HWND h)
+{
+	DWORD pid = 0;
+	GetWindowThreadProcessId(h, &pid);
+	QString name;
+	if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid))
+	{
+		wchar_t path[MAX_PATH];
+		DWORD n = MAX_PATH;
+		if (QueryFullProcessImageNameW(p, 0, path, &n))
+			name = QString::fromWCharArray(path, int(n)).section('\\', -1);
+		CloseHandle(p);
+	}
+	return name;
+}
+}
+
+QVector<WindowInfo> shareableWindows()
+{
+	QVector<WindowInfo> out;
+	EnumWindows(
+		[](HWND h, LPARAM lp) -> BOOL {
+			if (!IsWindowVisible(h) || IsIconic(h) || GetWindow(h, GW_OWNER))
+				return TRUE;
+			if (GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)
+				return TRUE;
+			int cloaked = 0; // окна других виртуальных рабочих столов и приостановленные приложения UWP
+			if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof cloaked)) && cloaked)
+				return TRUE;
+			DWORD pid = 0;
+			GetWindowThreadProcessId(h, &pid);
+			if (pid == GetCurrentProcessId())
+				return TRUE;
+			wchar_t cls[64];
+			GetClassNameW(h, cls, 64);
+			const QString c = QString::fromWCharArray(cls);
+			if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd")
+				return TRUE;
+			wchar_t title[256];
+			const int n = GetWindowTextW(h, title, 256);
+			if (n <= 0)
+				return TRUE;
+			const Rect r = windowRect(h);
+			if (r.w < 120 || r.h < 80)
+				return TRUE;
+			reinterpret_cast<QVector<WindowInfo>*>(lp)->append({h, QString::fromWCharArray(title, n), exeName(h), r});
+			return TRUE;
+		},
+		reinterpret_cast<LPARAM>(&out));
+	return out;
+}
+
+QByteArray monitorThumb(const Monitor& m, int maxW)
+{
+	Dib d(m.w, m.h);
+	if (!d.bits)
+		return {};
+	HDC screen = GetDC(nullptr);
+	const bool ok = BitBlt(d.dc, 0, 0, m.w, m.h, screen, m.x, m.y, SRCCOPY | CAPTUREBLT);
+	ReleaseDC(nullptr, screen);
+	return ok ? toBmp(d.bits, d.w, 0, 0, d.w, d.h, maxW) : QByteArray();
+}
+
+QByteArray windowThumb(HWND h, int maxW)
+{
+	RECT wr{};
+	if (!GetWindowRect(h, &wr) || wr.right - wr.left < 2 || wr.bottom - wr.top < 2)
+		return {};
+	Dib d(wr.right - wr.left, wr.bottom - wr.top);
+	if (!d.bits || !PrintWindow(h, d.dc, PW_RENDERFULLCONTENT))
+		return {};
+	const Rect f = windowRect(h);
+	const int sx = std::clamp(f.x - int(wr.left), 0, d.w - 1), sy = std::clamp(f.y - int(wr.top), 0, d.h - 1);
+	return toBmp(d.bits, d.w, sx, sy, std::min(f.w, d.w - sx), std::min(f.h, d.h - sy), maxW);
 }
 
 
@@ -249,6 +444,12 @@ Grabber::Grabber()
 Grabber::~Grabber()
 {
 	m_dx.reset();
+	if (m_winOld)
+		SelectObject(m_winDc, m_winOld);
+	if (m_winBmp)
+		DeleteObject(m_winBmp);
+	if (m_winDc)
+		DeleteDC(m_winDc);
 	if (m_old)
 		SelectObject(m_mem, m_old);
 	if (m_bmp)
@@ -338,6 +539,95 @@ bool Grabber::grab(const Rect& r, bool cursor)
 				DeleteObject(ii.hbmColor);
 		}
 	}
+	return true;
+}
+
+bool Grabber::grabWindow(HWND h, bool cursor)
+{
+	// окно закрыто или свёрнуто: остаётся последний кадр (на весь экран переключаться нельзя - показали бы лишнее)
+	if (!h || !IsWindow(h) || IsIconic(h))
+	{
+		if (!m_bmp)
+		{
+			ensure(1280, 720);
+			if (!m_bits)
+				return false;
+			memset(m_bits, 0, size_t(m_w) * m_h * 4);
+			m_changed = true;
+			return true;
+		}
+		m_changed = false;
+		return true;
+	}
+	RECT wr{};
+	if (!GetWindowRect(h, &wr))
+		return false;
+	const int ww = wr.right - wr.left, wh = wr.bottom - wr.top;
+	if (ww < 2 || wh < 2)
+		return false;
+	if (!m_winBmp || ww != m_winW || wh != m_winH)
+	{
+		if (!m_winDc)
+			m_winDc = CreateCompatibleDC(m_screen);
+		if (m_winOld)
+			SelectObject(m_winDc, m_winOld);
+		if (m_winBmp)
+			DeleteObject(m_winBmp);
+		BITMAPINFO bi{};
+		bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+		bi.bmiHeader.biWidth = ww;
+		bi.bmiHeader.biHeight = -wh;
+		bi.bmiHeader.biPlanes = 1;
+		bi.bmiHeader.biBitCount = 32;
+		bi.bmiHeader.biCompression = BI_RGB;
+		void* bits = nullptr;
+		m_winBmp = CreateDIBSection(m_screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+		if (!m_winBmp)
+		{
+			m_winOld = nullptr;
+			m_winW = m_winH = 0;
+			return false;
+		}
+		m_winOld = static_cast<HBITMAP>(SelectObject(m_winDc, m_winBmp));
+		m_winBits = static_cast<uchar*>(bits);
+		m_winW = ww;
+		m_winH = wh;
+	}
+	if (!PrintWindow(h, m_winDc, PW_RENDERFULLCONTENT))
+		return false;
+	// видимая рамка внутри прямоугольника окна (без невидимых полей)
+	const Rect f = windowRect(h);
+	const int sx = std::clamp(f.x - int(wr.left), 0, ww - 2), sy = std::clamp(f.y - int(wr.top), 0, wh - 2);
+	const int cw = std::min(f.w, ww - sx) & ~1, ch = std::min(f.h, wh - sy) & ~1;
+	if (cw < 2 || ch < 2)
+		return false;
+	ensure(cw, ch);
+	if (!m_bmp)
+		return false;
+	for (int y = 0; y < ch; ++y)
+		memcpy(m_bits + size_t(y) * cw * 4, m_winBits + (size_t(y + sy) * ww + sx) * 4, size_t(cw) * 4);
+	CURSORINFO ci{sizeof ci};
+	if (cursor && GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.ptScreenPos.x >= f.x && ci.ptScreenPos.y >= f.y &&
+		ci.ptScreenPos.x < f.x + cw && ci.ptScreenPos.y < f.y + ch && WindowFromPoint(ci.ptScreenPos) &&
+		GetAncestor(WindowFromPoint(ci.ptScreenPos), GA_ROOT) == h)
+	{
+		ICONINFO ii{};
+		if (GetIconInfo(ci.hCursor, &ii))
+		{
+			DrawIconEx(m_mem, ci.ptScreenPos.x - f.x - int(ii.xHotspot), ci.ptScreenPos.y - f.y - int(ii.yHotspot), ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
+			if (ii.hbmMask)
+				DeleteObject(ii.hbmMask);
+			if (ii.hbmColor)
+				DeleteObject(ii.hbmColor);
+		}
+	}
+	// PrintWindow не знает, менялось ли окно: сравниваем с прошлым кадром (1080p - около миллисекунды)
+	const size_t n = size_t(cw) * ch * 4;
+	m_changed = m_prev.size() != n || memcmp(m_prev.data(), m_bits, n) != 0;
+	if (m_changed)
+		m_prev.assign(m_bits, m_bits + n);
+	m_lastX = f.x;
+	m_lastY = f.y;
 	return true;
 }
 

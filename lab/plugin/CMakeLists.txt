@@ -36,7 +36,7 @@ add_library(lab MODULE LabPlugin.cpp LabPlugin.h ScreenCastView.cpp ScreenCastVi
 	${VEYON_SOURCE}/lab/brand/brand.qrc)
 set_target_properties(lab PROPERTIES PREFIX "")
 target_include_directories(lab PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${DIALOG} ${CAST_HOST} ${VEYON_SOURCE}/core/src ${QCA_INCLUDE_DIR})
-target_link_libraries(lab PRIVATE Qt6::Widgets Qt6::Network ${VEYON_DIR}/veyon-core.dll userenv mfplat mfuuid mf wmcodecdspuuid strmiids ole32 uuid d3d11 dxgi gdi32 user32)
+target_link_libraries(lab PRIVATE Qt6::Widgets Qt6::Network ${VEYON_DIR}/veyon-core.dll userenv mfplat mfuuid mf wmcodecdspuuid strmiids ole32 uuid d3d11 dxgi gdi32 user32 dwmapi)
 
 # проверка проигрывателя трансляции на ПК без Veyon (caspian-host /pcstream)
 add_executable(castview_test castview_test.cpp ScreenCastView.cpp ScreenCastView.h)
@@ -44,7 +44,7 @@ target_link_libraries(castview_test PRIVATE Qt6::Widgets Qt6::Network mfplat mfu
 # источник «Показать экран ученика» без Veyon: castsource_test <адрес> <порт> <ключ источника> [секунд]
 add_executable(castsource_test castsource_test.cpp ScreenCastSource.cpp ScreenCastSource.h ${CAST_HOST}/Capture.cpp ${CAST_HOST}/MfEncoders.cpp)
 target_include_directories(castsource_test PRIVATE ${CAST_HOST})
-target_link_libraries(castsource_test PRIVATE Qt6::Network mfplat mfuuid mf wmcodecdspuuid strmiids ole32 uuid d3d11 dxgi gdi32 user32)
+target_link_libraries(castsource_test PRIVATE Qt6::Network mfplat mfuuid mf wmcodecdspuuid strmiids ole32 uuid d3d11 dxgi gdi32 user32 dwmapi)
 
 # «Панель управления»: тот же DLL на ПК преподавателя и учеников
 set(PANEL ${VEYON_SOURCE}/plugins/remotesettings)

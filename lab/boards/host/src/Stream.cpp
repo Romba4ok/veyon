@@ -421,9 +421,18 @@ void Stream::videoLoop(int gen)
 			continue;
 		}
 		const auto src = Capture::loadSource(m_dir + "/source.json");
-		const auto rect = Capture::sourceRect(src);
+		auto rect = Capture::sourceRect(src);
 		const double a0 = ms();
-		const bool grabbed = grab.grab(rect, src.cursor);
+		bool grabbed = false;
+		if (src.mode == Capture::Source::WindowMode)
+		{
+			// одно окно, даже перекрытое; закрыто или свёрнуто - последний кадр, а не весь экран
+			grabbed = grab.grabWindow(Capture::sourceWindow(src), src.cursor);
+			rect.w = grab.width();
+			rect.h = grab.height();
+		}
+		else
+			grabbed = grab.grab(rect, src.cursor);
 		tGrab += ms() - a0;
 		++grabs;
 		if (!grabbed && grabFails++ % 50 == 0)

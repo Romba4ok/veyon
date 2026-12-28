@@ -24,6 +24,7 @@
 #include <QVBoxLayout>
 
 #include "BoardCastDialog.h"
+#include "CastSourcePicker.h"
 #include "BoardAdopt.h"
 #include "BoardConnectDialog.h"
 #include "BoardRegistry.h"
@@ -1001,6 +1002,11 @@ QStringList BoardCastPanel::checked() const
 void BoardCastPanel::start(const QStringList& boards)
 {
 	if (boards.isEmpty())
+	{
+		return;
+	}
+	// что показывать: весь экран или одно окно; выбор общий для досок и ученических ПК
+	if (CastSourcePicker::pick(window()) == false)
 	{
 		return;
 	}

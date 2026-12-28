@@ -833,6 +833,52 @@ void HostServer::local(Http::Conn& c)
 			const bool source = m_pcRelay && Relay::now() - m_relay.lastFrame() < 5;
 			return c.json(jsonBytes({{"active", !m_pcToken.isEmpty()}, {"viewers", viewers}, {"relay", m_pcRelay}, {"source", source}}));
 		}
+		if (p == "/api/sources")
+		{
+			// что можно показать (экраны и окна с миниатюрами) и что выбрано сейчас: окно выбора в Master, как в Discord
+			const int thumbW = std::clamp(body.value("thumb").toInt(320), 64, 640);
+			const auto src = Capture::loadSource(m_dir + "/source.json");
+			QJsonArray monitors, windows;
+			const auto ms = Capture::monitors();
+			for (int i = 0; i < ms.size(); ++i)
+				monitors.append(QJsonObject{{"index", i}, {"w", ms[i].w}, {"h", ms[i].h}, {"primary", ms[i].primary},
+											{"thumb", QString::fromLatin1(Capture::monitorThumb(ms[i], thumbW).toBase64())}});
+			for (const auto& w : Capture::shareableWindows())
+				windows.append(QJsonObject{{"hwnd", QString::number(qulonglong(quintptr(w.hwnd)))}, {"title", w.title}, {"exe", w.exe},
+										   {"w", w.rect.w}, {"h", w.rect.h},
+										   {"thumb", QString::fromLatin1(Capture::windowThumb(w.hwnd, thumbW).toBase64())}});
+			HWND chosen = Capture::sourceWindow(src);
+			QJsonObject current{{"mode", src.mode == Capture::Source::WindowMode ? "window" : src.mode == Capture::Source::AreaMode ? "area" : "monitor"},
+								{"monitor", src.monitor}, {"title", src.window},
+								{"hwnd", QString::number(qulonglong(quintptr(chosen)))}, {"text", m_stream->sourceText()}};
+			return ok({{"current", current}, {"monitors", monitors}, {"windows", windows}});
+		}
+		if (p == "/api/source")
+		{
+			// {mode:"monitor", monitor:n} или {mode:"window", hwnd, title}; поток видео подхватывает со следующего кадра
+			auto src = Capture::loadSource(m_dir + "/source.json");
+			const QString mode = body.value("mode").toString();
+			if (mode == "monitor")
+			{
+				src.mode = Capture::Source::MonitorMode;
+				src.monitor = std::clamp(body.value("monitor").toInt(0), 0, int(Capture::monitors().size()) - 1);
+			}
+			else if (mode == "window")
+			{
+				const auto hwnd = quintptr(body.value("hwnd").toString().toULongLong());
+				if (!hwnd || !IsWindow(reinterpret_cast<HWND>(hwnd)))
+					return c.json(jsonBytes({{"ok", false}, {"error", "Окно уже закрыто"}}));
+				src.mode = Capture::Source::WindowMode;
+				src.hwnd = hwnd;
+				src.window = body.value("title").toString().left(255);
+			}
+			else
+				return c.json(jsonBytes({{"ok", false}, {"error", "bad mode"}}));
+			if (!Capture::saveSource(m_dir + "/source.json", src))
+				return c.json(jsonBytes({{"ok", false}, {"error", "не удалось сохранить source.json"}}));
+			log(QStringLiteral("источник показа: %1").arg(m_stream->sourceText()));
+			return ok({{"text", m_stream->sourceText()}});
+		}
 		if (p == "/api/stream/pause")
 		{
 			m_stream->setPaused(body.value("on").toBool(true));

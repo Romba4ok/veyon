@@ -7,6 +7,7 @@
 #include <QString>
 #include <QVector>
 #include <memory>
+#include <vector>
 
 #include <windows.h>
 
@@ -21,14 +22,27 @@ struct Source
 {
 	enum Mode { MonitorMode, AreaMode, WindowMode } mode = MonitorMode;
 	int monitor = 0, x = 0, y = 0, w = 1280, h = 720;
-	QString window;
+	QString window;		// заголовок окна (запасной поиск, если окно пересоздано)
+	quintptr hwnd = 0;	// выбранное окно
 	bool cursor = true;
 };
 Source loadSource(const QString& file); // %APPDATA%\CaspianScreen\source.json (тот же формат, что у Python-версии)
+bool saveSource(const QString& file, const Source& s);
 
 struct Rect { int x = 0, y = 0, w = 0, h = 0; };
 // прямоугольник источника в пикселях виртуального экрана; окно не нашлось — основной монитор
 Rect sourceRect(const Source& s);
+// окно источника (режим «окно»): по дескриптору, иначе по заголовку; nullptr — нет или свёрнуто
+HWND sourceWindow(const Source& s);
+// видимая рамка окна без невидимых полей Windows 10/11
+Rect windowRect(HWND h);
+
+// окна, которые можно показать (как список «Окна» в Discord): видимые, с заголовком, не свёрнутые, не свои
+struct WindowInfo { HWND hwnd; QString title, exe; Rect rect; };
+QVector<WindowInfo> shareableWindows();
+// миниатюра шириной до maxW в формате BMP (24 бита); пусто — не получилось
+QByteArray monitorThumb(const Monitor& m, int maxW);
+QByteArray windowThumb(HWND h, int maxW);
 
 class Grabber
 {
@@ -39,6 +53,8 @@ public:
 	Grabber& operator=(const Grabber&) = delete;
 	// снимает прямоугольник r; true — кадр лежит в bgra()
 	bool grab(const Rect& r, bool cursor);
+	// снимает одно окно, даже перекрытое другими (PrintWindow, PW_RENDERFULLCONTENT); размер кадра - размер окна
+	bool grabWindow(HWND h, bool cursor);
 	const uchar* bgra() const { return m_bits; }
 	int width() const { return m_w; }
 	int height() const { return m_h; }
@@ -60,6 +76,11 @@ private:
 	qint64 m_dxRetryAt = 0;
 	bool m_dxOff = false;
 	qint64 m_lastCursor = -1;
+	std::vector<uchar> m_prev; // прошлый кадр окна: PrintWindow не говорит, менялась ли картинка
+	HDC m_winDc = nullptr;
+	HBITMAP m_winBmp = nullptr, m_winOld = nullptr;
+	uchar* m_winBits = nullptr;
+	int m_winW = 0, m_winH = 0;
 	int m_lastW = 0, m_lastH = 0, m_lastX = 0, m_lastY = 0;
 };
 

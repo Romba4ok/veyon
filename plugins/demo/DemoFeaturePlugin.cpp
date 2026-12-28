@@ -12,6 +12,7 @@
 #include <QScreen>
 
 #include "AuthenticationCredentials.h"
+#include "CastSourcePicker.h"
 #include "Computer.h"
 #include "ComputerControlInterface.h"
 #include "CryptoCore.h"
@@ -357,6 +358,13 @@ bool DemoFeaturePlugin::startFeature(VeyonMasterInterface& master, const Feature
 {
 	if (feature == m_shareOwnScreenWindowFeature || feature == m_shareOwnScreenFullScreenFeature)
 	{
+		// что показывать: весь экран или одно окно (как в Discord); при смене «в окне / на весь экран» во время показа не спрашиваем.
+		// Отмена - показ не начинается
+		if (m_cast == false && qEnvironmentVariableIsSet("VEYON_CCU_VNC_DEMO") == false &&
+			CastSourcePicker::pick(master.mainWindow()) == false)
+		{
+			return true;
+		}
 		// lab: видеопоток через caspian-host - плавно и без нагрузки VNC; нет программы трансляции - как раньше
 		if (startCast(feature == m_shareOwnScreenFullScreenFeature, computerControlInterfaces))
 		{

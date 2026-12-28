@@ -1,6 +1,7 @@
 // Проверка карты кабинетов на настоящих классах Veyon Master.
 // Запускать из папки с официальным Veyon 4.11.6:
 //   mapcheck create  <папка настроек> <картинка плана> <папка снимков>
+//   mapcheck castsource <папка> - <папка снимков>   (окно «Что показывать»; нужен caspian-host, его window.url в %APPDATA%)
 //   mapcheck restore <папка настроек> -               <папка снимков>   (отдельным запуском)
 //   mapcheck template <папка настроек> -              <папка снимков>   (другой ПК: схемы из шаблона)
 // Каталог компьютеров задаётся только в памяти, реестр и настройки пользователя не меняются.
@@ -32,6 +33,7 @@
 #include "FeatureMessage.h"
 #include "AndroidDevices.h"
 #include "AndroidDevicesPage.h"
+#include "CastSourcePicker.h"
 #include "FileBrowserDialog.h"
 #include "FileOps.h"
 #include <QApplication>
@@ -68,6 +70,7 @@
 #include <QJsonObject>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QTabWidget>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
@@ -3262,6 +3265,52 @@ static int checkAndroidPage(const QString& shots)
 	return 0;
 }
 
+// окно «Что показывать» против настоящего caspian-host (его window.url - в %APPDATA% проверки): снимки обеих вкладок,
+// выбор первого окна, caspian-host должен его принять
+static int checkCastSource(const QString& shots)
+{
+	qputenv("MAPCHECK_SOURCE_PICKER", "1");
+	if (CastSourcePicker::hostCall(QStringLiteral("/api/sources")).value(QStringLiteral("ok")).toBool() == false)
+		return 51; // caspian-host не запущен или старый
+	int step = 0;
+	QTimer timer;
+	QObject::connect(&timer, &QTimer::timeout, [&]() {
+		auto dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+		if (dialog == nullptr)
+			return;
+		auto tabs = dialog->findChild<QTabWidget*>(QStringLiteral("castSourceTabs"));
+		auto windows = dialog->findChild<QListWidget*>(QStringLiteral("castWindows"));
+		auto go = dialog->findChild<QPushButton*>(QStringLiteral("castSourceGo"));
+		if (tabs == nullptr || windows == nullptr || go == nullptr)
+		{
+			dialog->reject();
+			return;
+		}
+		if (step == 0)
+		{
+			tabs->setCurrentIndex(0);
+			dialog->grab().save(shots + QStringLiteral("/cast-source-screens.png"));
+			tabs->setCurrentIndex(1);
+		}
+		else if (step == 1)
+		{
+			dialog->grab().save(shots + QStringLiteral("/cast-source-windows.png"));
+			windows->setCurrentRow(0);
+			go->click();
+		}
+		++step;
+	});
+	timer.start(400);
+	if (CastSourcePicker::pick(nullptr) == false)
+		return 52;
+	timer.stop();
+	if (step < 2)
+		return 53; // окно не показалось - выбор прошёл без него
+	if (CastSourcePicker::currentText().startsWith(QStringLiteral("Окно")) == false)
+		return 54;
+	return 0;
+}
+
 int main(int argc, char** argv)
 {
 	// проверка «Android-устройств» подставляет этот exe вместо adb: пишет свои аргументы в журнал и отвечает как adb
@@ -3352,6 +3401,10 @@ int main(int argc, char** argv)
 	if (args[1] == QStringLiteral("androidpage"))
 	{
 		return checkAndroidPage(shots);
+	}
+	if (args[1] == QStringLiteral("castsource"))
+	{
+		return checkCastSource(shots);
 	}
 	std::unique_ptr<FakeVnc> server;
 	if (viewer || demo || collect)
