@@ -298,8 +298,11 @@ BoardCastPanel::BoardCastPanel(const QStringList& boards, bool page, QWidget* pa
 			target->setToolTip(tip);
 			MapTheme::setPicture(target, icon);
 		};
-		tool(m_start, MapTheme::Icon::Cast, QStringLiteral("Показать экран этого ПК на отмеченных досках"));
-		tool(m_stop, MapTheme::Icon::Close, QStringLiteral("Остановить показ на отмеченных, без отметок - на всех"));
+		// «Демонстрация» только на доски: выбрать экран или окно; ученическим ПК не показывается
+		m_start->setText(QStringLiteral("Демонстрация"));
+		m_stop->setText(QStringLiteral("Остановить демонстрацию"));
+		tool(m_start, MapTheme::Icon::Cast, QStringLiteral("Выбрать экран или окно и показать на досках: на отмеченных, без отметок — на всех в кабинете. Ученикам не показывается"));
+		tool(m_stop, MapTheme::Icon::Close, QStringLiteral("Остановить показ на отмеченных досках, без отметок — на всех"));
 		tool(m_update, MapTheme::Icon::Download, QString());
 		auto wake = button(QStringLiteral("Включить"), "castWake", "outline");
 		tool(wake, MapTheme::Icon::Power, QStringLiteral("Включить отмеченные доски по сети (Wake-on-LAN, если это разрешено в настройках доски)"));
@@ -363,7 +366,7 @@ BoardCastPanel::BoardCastPanel(const QStringList& boards, bool page, QWidget* pa
 		rows->addLayout(actions);
 	}
 
-	connect(m_start, &QPushButton::clicked, this, [this]() { start(checked()); });
+	connect(m_start, &QPushButton::clicked, this, [this]() { start(checked().isEmpty() ? shown() : checked()); });
 	connect(m_update, &QPushButton::clicked, this, [this]() { updateApp(checked()); });
 	connect(m_stop, &QPushButton::clicked, this, [this]() {
 		// отмеченные с идущим показом, без отметок — все
@@ -985,6 +988,21 @@ void BoardCastPanel::chooseRoom(const QString& id, QWidget* anchor)
 }
 
 
+QStringList BoardCastPanel::shown() const
+{
+	// доски кабинета, которые видны сейчас (поиск и выбранный кабинет учтены) и к которым можно отправить показ
+	QStringList result;
+	for (auto it = m_rows.cbegin(); it != m_rows.cend(); ++it)
+	{
+		if (it->widget && matches(*it) && it->check->isEnabled())
+		{
+			result << it.key();
+		}
+	}
+	return result;
+}
+
+
 QStringList BoardCastPanel::checked() const
 {
 	QStringList result;
@@ -1077,7 +1095,7 @@ void BoardCastPanel::command(const QString& path, const QByteArray& body)
 
 void BoardCastPanel::updateButtons()
 {
-	m_start->setEnabled(m_busy == false && checked().isEmpty() == false);
+	m_start->setEnabled(m_busy == false && (checked().isEmpty() == false || shown().isEmpty() == false));
 	m_stop->setEnabled(m_busy == false && m_active.isEmpty() == false);
 	m_update->setVisible(m_updateBuild > 0);
 	const auto selected = checked();

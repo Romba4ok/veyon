@@ -69,6 +69,7 @@ private:
 	void updateApp(const QStringList& boards); // «Обновить приложение»: доски сами скачивают APK с этого ПК
 	void updateButtons();
 	QStringList checked() const;
+	QStringList shown() const;
 	void relayout();						// фильтр по кабинету и поиску, плитки или список, заголовки кабинетов
 	void refreshTree();						// слева, как в «Компьютерах»: кабинеты и доски в них с отметками
 	bool matches(const Row& row) const;
