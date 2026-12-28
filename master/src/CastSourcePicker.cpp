@@ -170,7 +170,15 @@ bool run(QWidget* parent, const QString& action, CastSourcePicker::Choice* choic
 		{
 			const auto w = value.toObject();
 			const auto name = w.value(QStringLiteral("title")).toString();
-			const auto exe = w.value(QStringLiteral("exe")).toString().section(QLatin1Char('.'), 0, 0);
+			auto exe = w.value(QStringLiteral("exe")).toString().section(QLatin1Char('.'), 0, 0);
+			if (w.value(QStringLiteral("minimized")).toBool())
+			{
+				exe += QStringLiteral(" · свёрнуто"); // при выборе развернётся
+			}
+			else if (w.value(QStringLiteral("other_desktop")).toBool())
+			{
+				exe += QStringLiteral(" · другой рабочий стол");
+			}
 			auto item = addTile(windows, tile(w.value(QStringLiteral("thumb")).toString()), exe.isEmpty() ? name : name + QStringLiteral("\n") + exe,
 								{{QStringLiteral("mode"), QStringLiteral("window")}, {QStringLiteral("hwnd"), w.value(QStringLiteral("hwnd")).toString()},
 								 {QStringLiteral("title"), name}});

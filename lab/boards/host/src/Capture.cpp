@@ -240,12 +240,16 @@ QVector<WindowInfo> shareableWindows()
 	QVector<WindowInfo> out;
 	EnumWindows(
 		[](HWND h, LPARAM lp) -> BOOL {
-			if (!IsWindowVisible(h) || IsIconic(h) || GetWindow(h, GW_OWNER))
+			if (!IsWindowVisible(h) || GetWindow(h, GW_OWNER))
 				return TRUE;
 			if (GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)
 				return TRUE;
-			int cloaked = 0; // окна других виртуальных рабочих столов и приостановленные приложения UWP
-			if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof cloaked)) && cloaked)
+			// скрытые DWM: окна других виртуальных рабочих столов (DWM_CLOAKED_SHELL) показываем,
+			// приостановленные и служебные окна приложений UWP (DWM_CLOAKED_APP, унаследованное) - нет
+			DWORD cloaked = 0;
+			if (FAILED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof cloaked)))
+				cloaked = 0;
+			if (cloaked != 0 && cloaked != 2 /* DWM_CLOAKED_SHELL */)
 				return TRUE;
 			DWORD pid = 0;
 			GetWindowThreadProcessId(h, &pid);
@@ -260,10 +264,19 @@ QVector<WindowInfo> shareableWindows()
 			const int n = GetWindowTextW(h, title, 256);
 			if (n <= 0)
 				return TRUE;
-			const Rect r = windowRect(h);
+			const bool minimized = IsIconic(h);
+			Rect r = windowRect(h);
+			if (minimized)
+			{
+				// у свёрнутого окна рамка - заглушка у края экрана; размер - каким окно развернётся
+				WINDOWPLACEMENT wp{sizeof wp};
+				if (GetWindowPlacement(h, &wp))
+					r = {int(wp.rcNormalPosition.left), int(wp.rcNormalPosition.top), int(wp.rcNormalPosition.right - wp.rcNormalPosition.left),
+						 int(wp.rcNormalPosition.bottom - wp.rcNormalPosition.top)};
+			}
 			if (r.w < 120 || r.h < 80)
 				return TRUE;
-			reinterpret_cast<QVector<WindowInfo>*>(lp)->append({h, QString::fromWCharArray(title, n), exeName(h), r});
+			reinterpret_cast<QVector<WindowInfo>*>(lp)->append({h, QString::fromWCharArray(title, n), exeName(h), r, minimized, cloaked == 2});
 			return TRUE;
 		},
 		reinterpret_cast<LPARAM>(&out));
@@ -283,6 +296,8 @@ QByteArray monitorThumb(const Monitor& m, int maxW)
 
 QByteArray windowThumb(HWND h, int maxW)
 {
+	if (IsIconic(h))
+		return {}; // свёрнутое окно не рисуется: в окне выбора - значок вместо картинки
 	RECT wr{};
 	if (!GetWindowRect(h, &wr) || wr.right - wr.left < 2 || wr.bottom - wr.top < 2)
 		return {};

@@ -41,7 +41,7 @@ Rect windowRect(HWND h);
 Rect sourceInputRect(const Source& s);
 
 // окна, которые можно показать (как список «Окна» в Discord): видимые, с заголовком, не свёрнутые, не свои
-struct WindowInfo { HWND hwnd; QString title, exe; Rect rect; };
+struct WindowInfo { HWND hwnd; QString title, exe; Rect rect; bool minimized = false, otherDesktop = false; };
 QVector<WindowInfo> shareableWindows();
 // миниатюра шириной до maxW в формате BMP (24 бита); пусто — не получилось
 QByteArray monitorThumb(const Monitor& m, int maxW);

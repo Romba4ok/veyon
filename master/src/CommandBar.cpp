@@ -682,7 +682,17 @@ QAction* CommandBar::addFeature(QMenu* menu, const Feature& item)
 	if (item.name() == QLatin1String("Demo"))
 	{
 		auto action = menu->addAction(featureIcon(item), active ? activeTitle(item) : QStringLiteral("Демонстрация…"), this, [this, item]() {
-			VeyonCore::featureManager().startFeature(m_data.master(), item, targets());
+			const auto computers = targets();
+			VeyonCore::featureManager().startFeature(m_data.master(), item, computers);
+			// FeatureManager назначил «Демонстрацию» режимом этих ПК; ученики при видеопотоке её не сообщают, и Master
+			// «восстанавливал» бы режим повторным запуском - а повтор здесь означает «остановить». Показом ведает demo.dll
+			for (const auto& computer : computers)
+			{
+				if (computer->designatedModeFeature() == item.uid())
+				{
+					computer->setDesignatedModeFeature(Feature::Uid());
+				}
+			}
 			refresh();
 		});
 		action->setToolTip(active ? QStringLiteral("Закончить показ на всех ПК")
