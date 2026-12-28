@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2017-2026 Tobias Junghans <tobydox@veyon.io>
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <QApplication>
 #include <QEventLoop>
 #include <QFile>
 #include <QJsonArray>
@@ -227,6 +228,7 @@ bool DemoFeaturePlugin::startCast(bool fullscreen, const ComputerControlInterfac
 					   {QString::number(ScreenCast::Fullscreen), fullscreen}};
 	m_castComputers = targets;
 	m_cast = true;
+	qApp->setProperty("labCastActive", true); // панель команд: «Остановить демонстрацию»
 	renewCast();
 	if (m_castTimer == nullptr)
 	{
@@ -275,6 +277,7 @@ void DemoFeaturePlugin::renewCast()
 void DemoFeaturePlugin::stopCast(const ComputerControlInterfaceList& computers)
 {
 	m_cast = false;
+	qApp->setProperty("labCastActive", false);
 	if (m_castTimer)
 	{
 		m_castTimer->stop();
@@ -356,11 +359,54 @@ bool DemoFeaturePlugin::controlFeature(Feature::Uid featureUid,
 bool DemoFeaturePlugin::startFeature(VeyonMasterInterface& master, const Feature& feature,
 									 const ComputerControlInterfaceList& computerControlInterfaces)
 {
+	if (feature == m_demoFeature)
+	{
+		// lab: «Демонстрация» одной кнопкой (без подпунктов): идёт показ - остановить, иначе окно выбора
+		const auto vncDemo = std::any_of(computerControlInterfaces.begin(), computerControlInterfaces.end(), [this](const auto& computer) {
+			return computer->activeFeatures().contains(m_demoClientFullScreenFeature.uid()) ||
+				   computer->activeFeatures().contains(m_demoClientWindowFeature.uid());
+		});
+		if (m_cast || vncDemo)
+		{
+			return stopFeature(master, m_demoFeature, computerControlInterfaces);
+		}
+		// вкладка «Экран ученика»: ПК на связи, кроме своего
+		auto others = computerControlInterfaces;
+		removeOwnComputers(others);
+		ComputerControlInterfaceList online;
+		QVector<CastSourcePicker::Student> students;
+		for (const auto& computer : std::as_const(others))
+		{
+			if (computer->state() == ComputerControlInterface::State::Connected)
+			{
+				online.append(computer);
+				const auto user = computer->userFullName().isEmpty() ? computer->userLoginName() : computer->userFullName();
+				students.append({user.isEmpty() ? computer->computer().displayName()
+												: computer->computer().displayName() + QStringLiteral(" · ") + user,
+								 computer->framebuffer().scaled(480, 270, Qt::KeepAspectRatio, Qt::SmoothTransformation)});
+			}
+		}
+		if (CastSourcePicker::pickDemo(master.mainWindow(), m_choice, students) == false)
+		{
+			return true;
+		}
+		m_picked = true;
+		if (m_choice.student >= 0 && m_choice.student < online.size())
+		{
+			m_pickedSource = online[m_choice.student];
+			return startFeature(master, m_choice.fullscreen ? m_shareUserScreenFullScreenFeature : m_shareUserScreenWindowFeature,
+								computerControlInterfaces);
+		}
+		return startFeature(master, m_choice.fullscreen ? m_shareOwnScreenFullScreenFeature : m_shareOwnScreenWindowFeature,
+							computerControlInterfaces);
+	}
+
 	if (feature == m_shareOwnScreenWindowFeature || feature == m_shareOwnScreenFullScreenFeature)
 	{
-		// что показывать: весь экран или одно окно (как в Discord); при смене «в окне / на весь экран» во время показа не спрашиваем.
-		// Отмена - показ не начинается
-		if (m_cast == false && qEnvironmentVariableIsSet("VEYON_CCU_VNC_DEMO") == false &&
+		// что показывать: весь экран или одно окно (как в Discord); уже выбрано в окне «Демонстрации» или при смене
+		// «в окне / на весь экран» во время показа - не спрашиваем. Отмена - показ не начинается
+		const auto picked = std::exchange(m_picked, false);
+		if (picked == false && m_cast == false && qEnvironmentVariableIsSet("VEYON_CCU_VNC_DEMO") == false &&
 			CastSourcePicker::pick(master.mainWindow()) == false)
 		{
 			return true;
@@ -384,7 +430,11 @@ bool DemoFeaturePlugin::startFeature(VeyonMasterInterface& master, const Feature
 
 	if (feature == m_shareUserScreenWindowFeature || feature == m_shareUserScreenFullScreenFeature)
 	{
-		const auto selectedComputerControlInterfaces = master.selectedComputerControlInterfaces();
+		// источник выбран в окне «Демонстрации» или, как раньше, выделением одного ПК
+		m_picked = false;
+		const auto selectedComputerControlInterfaces = m_pickedSource ? ComputerControlInterfaceList{m_pickedSource}
+																	  : master.selectedComputerControlInterfaces();
+		m_pickedSource.reset();
 		if (selectedComputerControlInterfaces.size() < 1)
 		{
 			QMessageBox::critical(master.mainWindow(), feature.name(),

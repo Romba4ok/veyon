@@ -379,7 +379,7 @@ void HostServer::ctl(Http::Conn& c)
 			log(QStringLiteral("[control] событий ввода применено %1, отброшено %2").arg(m_input.applied()).arg(m_input.dropped()));
 			m_input.close();
 		});
-		const auto r = Capture::sourceRect(Capture::loadSource(m_dir + "/source.json"));
+		const auto r = Capture::sourceInputRect(Capture::loadSource(m_dir + "/source.json"));
 		if (!m_input.open({double(r.x), double(r.y), double(r.w), double(r.h)}))
 		{
 			m_host->ctlEnd(d, session, "ошибка запуска");

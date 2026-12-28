@@ -71,6 +71,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QTabWidget>
+#include <QRadioButton>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
@@ -1538,27 +1539,9 @@ static void checkComputersPage(VeyonMaster& master, MainWindow* window, const st
 
 	auto powerDown = command(page, QStringLiteral("PowerDown"));
 	check(powerDown && powerDown->menu() && powerDown->menu()->actions().size() > 1, "варианты выключения сохранены");
-	QStringList variants;
+	// «Демонстрация» - одна команда без подпунктов: что и как показывать, спрашивает её окно
 	auto demo = command(page, QStringLiteral("Demo"));
-	if (demo && demo->menu())
-	{
-		for (auto action : demo->menu()->actions())
-		{
-			variants.append(action->objectName());
-		}
-	}
-	QStringList expected;
-	for (const auto& feature : master.features())
-	{
-		if (feature.name() == QStringLiteral("Demo"))
-		{
-			for (const auto& sub : master.subFeatures(feature.uid()))
-			{
-				expected.append(sub.name());
-			}
-		}
-	}
-	check(expected.isEmpty() == false && variants == expected, "«Демонстрация» предлагает варианты Veyon");
+	check(demo && demo->menu() == nullptr && demo->text() == QStringLiteral("Демонстрация…"), "«Демонстрация» - одна команда, без подпунктов");
 
 	// клавиатура: Enter открывает меню, Esc закрывает
 	for (const auto key : {Qt::Key_Space, Qt::Key_Return, Qt::Key_Down})
@@ -3308,6 +3291,48 @@ static int checkCastSource(const QString& shots)
 		return 53; // окно не показалось - выбор прошёл без него
 	if (CastSourcePicker::currentText().startsWith(QStringLiteral("Окно")) == false)
 		return 54;
+
+	// окно «Демонстрации»: режим и вкладка «Экран ученика»; выбираем второго ученика «в окне»
+	QImage blue(480, 270, QImage::Format_RGB32), green(480, 270, QImage::Format_RGB32);
+	blue.fill(QColor(30, 90, 200));
+	green.fill(QColor(40, 160, 80));
+	const QVector<CastSourcePicker::Student> students{{QStringLiteral("604-pk-01 · Student"), blue}, {QStringLiteral("604-pk-02"), green}};
+	step = 0;
+	QObject::disconnect(&timer, nullptr, nullptr, nullptr);
+	QObject::connect(&timer, &QTimer::timeout, [&]() {
+		auto dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+		if (dialog == nullptr)
+			return;
+		auto tabs = dialog->findChild<QTabWidget*>(QStringLiteral("castSourceTabs"));
+		auto list = dialog->findChild<QListWidget*>(QStringLiteral("castStudents"));
+		auto window = dialog->findChild<QRadioButton*>(QStringLiteral("castWindowMode"));
+		auto go = dialog->findChild<QPushButton*>(QStringLiteral("castSourceGo"));
+		if (tabs == nullptr || list == nullptr || window == nullptr || go == nullptr || tabs->count() != 3)
+		{
+			dialog->reject();
+			return;
+		}
+		if (step == 0)
+		{
+			dialog->grab().save(shots + QStringLiteral("/cast-demo.png"));
+			tabs->setCurrentWidget(list);
+		}
+		else if (step == 1)
+		{
+			list->setCurrentRow(1);
+			window->setChecked(true);
+			dialog->grab().save(shots + QStringLiteral("/cast-demo-student.png"));
+			go->click();
+		}
+		++step;
+	});
+	timer.start(400);
+	CastSourcePicker::Choice choice;
+	if (CastSourcePicker::pickDemo(nullptr, choice, students) == false)
+		return 55;
+	timer.stop();
+	if (step < 2 || choice.student != 1 || choice.fullscreen)
+		return 56;
 	return 0;
 }
 

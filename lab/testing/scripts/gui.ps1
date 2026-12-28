@@ -211,16 +211,20 @@ function Get-StudentView([string]$Name) {
 	Start-Sleep -Seconds 1
 }
 
-# демонстрация: пункт подменю по objectName (ShareOwnScreenFullScreen, ShareOwnScreenWindow, …)
+# демонстрация: «Урок → Демонстрация…», в окне выбора - режим и «Показать» (свой экран, источник - прошлый выбор);
+# Mode как прежде: *FullScreen - на весь экран, иначе в окне. Без окна выбора (нет caspian-host и VNC) - сразу показ
 function Invoke-Demo([string]$Mode) {
 	Invoke-Element -Id 'groupLesson' -Window (Get-Main); Start-Sleep -Milliseconds 800
 	$item = Get-Elements (Get-Popup) | Where-Object Id -eq 'Demo' | Select-Object -First 1
-	Invoke-Click $item.X $item.Y; Start-Sleep -Milliseconds 900
-	foreach ($w in Get-Windows | Where-Object Title -ne 'Veyon CCU') {
-		$sub = Get-Elements $w | Where-Object Id -eq $Mode | Select-Object -First 1
-		if ($sub) { Invoke-Click $sub.X $sub.Y; Start-Sleep -Seconds 1; return }
-	}
-	throw "нет пункта $Mode"
+	if (-not $item) { throw 'нет команды «Демонстрация»' }
+	Invoke-Click $item.X $item.Y
+	$picker = $null
+	for ($i = 0; $i -lt 20 -and -not $picker; $i++) { Start-Sleep -Milliseconds 500; $picker = Get-Windows | Where-Object Title -eq 'Демонстрация' | Select-Object -First 1 }
+	if (-not $picker) { return }
+	Start-Sleep 1
+	Invoke-Element -Id $(if ($Mode -match 'FullScreen') { 'castFullscreen' } else { 'castWindowMode' }) -Window $picker
+	Invoke-Element -Id 'castSourceGo' -Window $picker
+	Start-Sleep -Seconds 1
 }
 
 # кадр экрана тестового ПК штатной кнопкой «Сделать снимок» (полное разрешение)

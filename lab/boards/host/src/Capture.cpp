@@ -119,6 +119,24 @@ Rect sourceRect(const Source& s)
 	return {m.x, m.y, m.w & ~1, m.h & ~1};
 }
 
+Rect sourceInputRect(const Source& s)
+{
+	HWND h = sourceWindow(s);
+	if (!h || IsIconic(h))
+		return sourceRect(s);
+	// та же раскладка, что в Grabber::grabWindow
+	MONITORINFO mi{sizeof mi};
+	if (!GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY), &mi))
+		return sourceRect(s);
+	const int canvasW = int(mi.rcMonitor.right - mi.rcMonitor.left) & ~1, canvasH = int(mi.rcMonitor.bottom - mi.rcMonitor.top) & ~1;
+	const Rect f = windowRect(h);
+	if (f.w < 2 || f.h < 2)
+		return sourceRect(s);
+	const double scale = std::min({double(canvasW) / f.w, double(canvasH) / f.h, 2.0});
+	const double dx = (canvasW - int(f.w * scale)) / 2, dy = (canvasH - int(f.h * scale)) / 2;
+	return {int(f.x - dx / scale), int(f.y - dy / scale), int(canvasW / scale), int(canvasH / scale)};
+}
+
 // ---- список окон и миниатюры ----
 
 namespace
@@ -544,27 +562,42 @@ bool Grabber::grab(const Rect& r, bool cursor)
 
 bool Grabber::grabWindow(HWND h, bool cursor)
 {
-	// окно закрыто или свёрнуто: остаётся последний кадр (на весь экран переключаться нельзя - показали бы лишнее)
-	if (!h || !IsWindow(h) || IsIconic(h))
+	// Кадр всегда одного размера - монитор, на котором окно выбрали; окно вписано в него с чёрными полями.
+	// Иначе каждое изменение размера окна (развернуть, свернуть, анимация сворачивания) открывало бы новый кодер,
+	// а у учеников растягивался бы на весь экран промежуточный кадр 146×64.
+	if (h != m_canvasFor || m_canvasW == 0)
 	{
-		if (!m_bmp)
+		MONITORINFO mi{sizeof mi};
+		const bool known = h && GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY), &mi);
+		m_canvasW = known ? int(mi.rcMonitor.right - mi.rcMonitor.left) & ~1 : 1920;
+		m_canvasH = known ? int(mi.rcMonitor.bottom - mi.rcMonitor.top) & ~1 : 1080;
+		m_canvasFor = h;
+		m_prev.clear();
+	}
+	const auto keepLast = [this]() {
+		// закрыто, свёрнуто или в промежуточном размере: остаётся последний кадр (весь экран не показываем)
+		if (!m_bmp || m_w != m_canvasW || m_h != m_canvasH)
 		{
-			ensure(1280, 720);
+			ensure(m_canvasW, m_canvasH);
 			if (!m_bits)
 				return false;
 			memset(m_bits, 0, size_t(m_w) * m_h * 4);
+			m_prev.clear();
 			m_changed = true;
 			return true;
 		}
 		m_changed = false;
 		return true;
-	}
+	};
+	if (!h || !IsWindow(h) || IsIconic(h) || !IsWindowVisible(h))
+		return keepLast();
 	RECT wr{};
-	if (!GetWindowRect(h, &wr))
-		return false;
+	if (!GetWindowRect(h, &wr) || wr.left <= -30000 || wr.top <= -30000)
+		return keepLast();
 	const int ww = wr.right - wr.left, wh = wr.bottom - wr.top;
-	if (ww < 2 || wh < 2)
-		return false;
+	const Rect f = windowRect(h);
+	if (ww < 2 || wh < 2 || f.w < 200 || f.h < 120)
+		return keepLast(); // анимация сворачивания или окно-заглушка
 	if (!m_winBmp || ww != m_winW || wh != m_winH)
 	{
 		if (!m_winDc)
@@ -594,18 +627,28 @@ bool Grabber::grabWindow(HWND h, bool cursor)
 		m_winH = wh;
 	}
 	if (!PrintWindow(h, m_winDc, PW_RENDERFULLCONTENT))
-		return false;
+		return keepLast();
 	// видимая рамка внутри прямоугольника окна (без невидимых полей)
-	const Rect f = windowRect(h);
 	const int sx = std::clamp(f.x - int(wr.left), 0, ww - 2), sy = std::clamp(f.y - int(wr.top), 0, wh - 2);
-	const int cw = std::min(f.w, ww - sx) & ~1, ch = std::min(f.h, wh - sy) & ~1;
+	const int cw = std::min(f.w, ww - sx), ch = std::min(f.h, wh - sy);
 	if (cw < 2 || ch < 2)
-		return false;
-	ensure(cw, ch);
+		return keepLast();
+	ensure(m_canvasW, m_canvasH);
 	if (!m_bmp)
 		return false;
-	for (int y = 0; y < ch; ++y)
-		memcpy(m_bits + size_t(y) * cw * 4, m_winBits + (size_t(y + sy) * ww + sx) * 4, size_t(cw) * 4);
+	// вписать в кадр: уменьшить, если не помещается; маленькое окно не растягивать больше чем вдвое
+	const double scale = std::min({double(m_canvasW) / cw, double(m_canvasH) / ch, 2.0});
+	const int dw = std::max(2, int(cw * scale)), dh = std::max(2, int(ch * scale));
+	const int dx = (m_canvasW - dw) / 2, dy = (m_canvasH - dh) / 2;
+	PatBlt(m_mem, 0, 0, m_canvasW, m_canvasH, BLACKNESS);
+	if (dw == cw && dh == ch)
+		BitBlt(m_mem, dx, dy, cw, ch, m_winDc, sx, sy, SRCCOPY);
+	else
+	{
+		SetStretchBltMode(m_mem, HALFTONE);
+		SetBrushOrgEx(m_mem, 0, 0, nullptr);
+		StretchBlt(m_mem, dx, dy, dw, dh, m_winDc, sx, sy, cw, ch, SRCCOPY);
+	}
 	CURSORINFO ci{sizeof ci};
 	if (cursor && GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.ptScreenPos.x >= f.x && ci.ptScreenPos.y >= f.y &&
 		ci.ptScreenPos.x < f.x + cw && ci.ptScreenPos.y < f.y + ch && WindowFromPoint(ci.ptScreenPos) &&
@@ -614,15 +657,17 @@ bool Grabber::grabWindow(HWND h, bool cursor)
 		ICONINFO ii{};
 		if (GetIconInfo(ci.hCursor, &ii))
 		{
-			DrawIconEx(m_mem, ci.ptScreenPos.x - f.x - int(ii.xHotspot), ci.ptScreenPos.y - f.y - int(ii.yHotspot), ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
+			DrawIconEx(m_mem, dx + int((ci.ptScreenPos.x - f.x) * scale) - int(ii.xHotspot), dy + int((ci.ptScreenPos.y - f.y) * scale) - int(ii.yHotspot),
+					   ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
 			if (ii.hbmMask)
 				DeleteObject(ii.hbmMask);
 			if (ii.hbmColor)
 				DeleteObject(ii.hbmColor);
 		}
 	}
+	GdiFlush();
 	// PrintWindow не знает, менялось ли окно: сравниваем с прошлым кадром (1080p - около миллисекунды)
-	const size_t n = size_t(cw) * ch * 4;
+	const size_t n = size_t(m_canvasW) * m_canvasH * 4;
 	m_changed = m_prev.size() != n || memcmp(m_prev.data(), m_bits, n) != 0;
 	if (m_changed)
 		m_prev.assign(m_bits, m_bits + n);
@@ -630,7 +675,6 @@ bool Grabber::grabWindow(HWND h, bool cursor)
 	m_lastY = f.y;
 	return true;
 }
-
 static void convertRows(const uchar* bgra, int srcW, int srcH, int dstW, int dstH, uchar* nv12, int y0, int y1)
 {
 	uchar* yPlane = nv12;

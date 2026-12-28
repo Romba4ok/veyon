@@ -36,6 +36,9 @@ Rect sourceRect(const Source& s);
 HWND sourceWindow(const Source& s);
 // видимая рамка окна без невидимых полей Windows 10/11
 Rect windowRect(HWND h);
+// область экрана, которой соответствует весь кадр (для касаний с доски): в режиме окна - с учётом полей вокруг окна
+// (может выходить за экран), иначе sourceRect
+Rect sourceInputRect(const Source& s);
 
 // окна, которые можно показать (как список «Окна» в Discord): видимые, с заголовком, не свёрнутые, не свои
 struct WindowInfo { HWND hwnd; QString title, exe; Rect rect; };
@@ -53,7 +56,8 @@ public:
 	Grabber& operator=(const Grabber&) = delete;
 	// снимает прямоугольник r; true — кадр лежит в bgra()
 	bool grab(const Rect& r, bool cursor);
-	// снимает одно окно, даже перекрытое другими (PrintWindow, PW_RENDERFULLCONTENT); размер кадра - размер окна
+	// снимает одно окно, даже перекрытое другими (PrintWindow, PW_RENDERFULLCONTENT), вписанным в кадр размером
+	// с его монитор (размер кадра не меняется); свёрнутое или закрытое - последний кадр
 	bool grabWindow(HWND h, bool cursor);
 	const uchar* bgra() const { return m_bits; }
 	int width() const { return m_w; }
@@ -81,6 +85,8 @@ private:
 	HBITMAP m_winBmp = nullptr, m_winOld = nullptr;
 	uchar* m_winBits = nullptr;
 	int m_winW = 0, m_winH = 0;
+	HWND m_canvasFor = nullptr; // окно, для которого выбран размер кадра
+	int m_canvasW = 0, m_canvasH = 0;
 	int m_lastW = 0, m_lastH = 0, m_lastX = 0, m_lastY = 0;
 };
 

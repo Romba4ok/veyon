@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QEvent>
 #include <QHBoxLayout>
@@ -507,6 +508,11 @@ Feature CommandBar::feature(const QString& name) const
 
 bool CommandBar::isActive(const Feature& item) const
 {
+	// показ видеопотоком (caspian-host) ученики не сообщают как «Демонстрацию»: о нём знает demo.dll на этом ПК
+	if (item.name() == QLatin1String("Demo") && qApp->property("labCastActive").toBool())
+	{
+		return true;
+	}
 	const auto selected = m_source.selected();
 	if (selected.isEmpty() == false || m_source.followsMasterMode == false)
 	{
@@ -670,6 +676,20 @@ void CommandBar::addSubFeatures(QMenu* menu, const Feature& parentFeature)
 QAction* CommandBar::addFeature(QMenu* menu, const Feature& item)
 {
 	const auto active = item.displayNameActive().isEmpty() == false && isActive(item);
+
+	// «Демонстрация» без подпунктов: окно выбора (экран, окно или экран ученика; на весь экран или в окне) открывает
+	// сама demo.dll, повторное нажатие останавливает. Мимо общего режима Master: отмена выбора не оставляет его «включённым»
+	if (item.name() == QLatin1String("Demo"))
+	{
+		auto action = menu->addAction(featureIcon(item), active ? activeTitle(item) : QStringLiteral("Демонстрация…"), this, [this, item]() {
+			VeyonCore::featureManager().startFeature(m_data.master(), item, targets());
+			refresh();
+		});
+		action->setToolTip(active ? QStringLiteral("Закончить показ на всех ПК")
+								  : QStringLiteral("Показать ученикам свой экран, одно окно или экран ученика"));
+		action->setObjectName(item.name());
+		return action;
+	}
 
 	if (active == false && m_data.master().subFeatures(item.uid()).isEmpty() == false)
 	{

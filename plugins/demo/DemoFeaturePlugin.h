@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "CastSourcePicker.h"
+
 #include <QGuiApplication>
 #include <QJsonObject>
 #include <QMutex>
@@ -127,6 +129,10 @@ private:
 	void renewCast();
 	static QJsonObject castHost(const QString& path, const QJsonObject& body = {});
 	bool m_cast{false};
+	// выбор в окне «Демонстрации»: прошлый (режим запоминается), источник-ученик и признак «уже выбрано»
+	CastSourcePicker::Choice m_choice{};
+	ComputerControlInterface::Pointer m_pickedSource{};
+	bool m_picked{false};
 	ComputerControlInterface::Pointer m_castSource{};
 	ComputerControlInterface::Pointer m_castLocal{};
 	QVariantMap m_sourceArguments{};
