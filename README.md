@@ -8,6 +8,18 @@
 Лицензия — GPL-2.0, как у Veyon. К Veyon Solutions проект не относится; оригинал: <https://github.com/veyon/veyon>.
 Только Windows (x64). Вся работа — в ветке `lab` (от тега `v4.11.6`).
 
+## Скачать
+
+Сборка от 28.12.2026 — релиз [v4.11.6-lab.3](https://github.com/Romba4ok/veyon/releases/tag/v4.11.6-lab.3):
+
+| Файл | Для чего |
+|---|---|
+| [**veyon-lab-4.11.6-setup-cpp.exe**](https://github.com/Romba4ok/veyon/releases/download/v4.11.6-lab.3/veyon-lab-4.11.6-setup-cpp.exe) (98 МБ) | Установщик для ПК преподавателя и учеников (Windows x64) |
+| [**CaspianScreen-arm64.apk**](https://github.com/Romba4ok/veyon/releases/download/v4.11.6-lab.3/CaspianScreen-arm64.apk) (17 МБ) | Приложение для интерактивной доски — подходит большинству досок |
+| [CaspianScreen.apk](https://github.com/Romba4ok/veyon/releases/download/v4.11.6-lab.3/CaspianScreen.apk) (16 МБ) | То же для старых 32-битных досок |
+
+Репозиторий закрытый: ссылки открываются после входа в GitHub с доступом к нему. Все версии — в [Releases](../../releases).
+
 <p>
 <img src="docs/screenshots/kabinet.png" width="49%" alt="Карта кабинетов: кабинет с компьютерами">
 <img src="docs/screenshots/computers.png" width="49%" alt="Компьютеры: сетка мониторинга и панель команд">
@@ -28,6 +40,15 @@
 | **Файлы ПК** | Смотреть папки ученика, отправлять и забирать файлы. |
 | **Навести порядок** | Закрывает программы и окна учеников, выходит из аккаунтов в браузерах, по галочке удаляет сохранённые пароли, возвращает обои. Файлы учеников не трогает. |
 
+<p>
+<img src="docs/screenshots/demo.png" width="49%" alt="Демонстрация: выбор экрана, окна или экрана ученика">
+<img src="docs/screenshots/block.png" width="49%" alt="Блокировка сайтов и программ на уроке">
+</p>
+<p>
+<img src="docs/screenshots/remote.png" width="49%" alt="Управление компьютером ученика">
+<img src="docs/screenshots/exam.png" width="49%" alt="Окно запуска экзамена">
+</p>
+
 ### Интерактивные панели
 
 | | |
@@ -35,6 +56,11 @@
 | **Раздел «Интерактивные панели»** | Дерево кабинетов с досками, плитки с экранами досок, «Демонстрация» (экран или окно — только на доски), включить, перезагрузить, выключить, «Обновить приложение». Доски заводятся в Veyon Configurator (вкладка «Android-устройства»: название, кабинет, MAC, IP) и привязываются ключом Veyon, без кодов. |
 | **Экран доски** | Посмотреть доску и управлять ею мышью с ПК. С доски можно управлять ПК (слайды, касание как мышь, клавиатура). |
 | **Приложение CaspianScreen** (APK) | Показ экрана ПК на доске со звуком. Общего поиска компьютеров в сети нет: в окне «Ключ администратора» вписывается «Компьютер кабинета» (например `Teacher-604`), и доска показывает и подключается только к нему. |
+
+<p>
+<img src="docs/screenshots/panels.png" width="49%" alt="Интерактивные панели: доски по кабинетам">
+<img src="docs/screenshots/board-app.png" width="49%" alt="Приложение CaspianScreen на доске">
+</p>
 
 ### Администрирование
 
@@ -47,7 +73,7 @@
 | **Оформление** | Бело-оранжевая тема для Master, Configurator и установщика, логотип колледжа. |
 
 <p>
-<img src="docs/screenshots/exam.png" width="49%" alt="Окно запуска экзамена">
+<img src="docs/screenshots/panel-admin.png" width="49%" alt="Панель управления: раздел «Администратор» вкладками">
 <img src="docs/screenshots/configurator.png" width="49%" alt="Veyon Configurator в том же оформлении">
 </p>
 
@@ -56,16 +82,18 @@
 
 ## Установка
 
-Готовые файлы — в [Releases](../../releases):
+Ссылки на файлы — в разделе [«Скачать»](#скачать).
 
-- `veyon-lab-4.11.6-setup-cpp.exe` — установщик «всё в одном»: официальный Veyon 4.11.6, наши модули, программа
+<img src="docs/screenshots/installer-wizard.png" width="45%" align="right" alt="Мастер установки: выбор компьютера ученика или преподавателя">
+
+- [`veyon-lab-4.11.6-setup-cpp.exe`](https://github.com/Romba4ok/veyon/releases/download/v4.11.6-lab.3/veyon-lab-4.11.6-setup-cpp.exe) — установщик «всё в одном»: официальный Veyon 4.11.6, наши модули, программа
   показа `caspian-host` и APK для досок. Запускать от администратора.
   - **Где Veyon уже есть**, он обновляется без окон; Master остаётся только там, где уже был.
   - **Где Veyon нет**, открывается мастер: компьютер ученика или преподавателя (с пояснением, что установится), папка, ход и итог.
   - Ключи: `/S` тихо, `/UPDATEONLY` только там, где Veyon уже стоит, `/MASTER` с приложением преподавателя.
     Журнал — `C:\ProgramData\Veyon-lab-setup.log`.
   - Дальше ПК обновляются кнопкой «Обновить Veyon» в Master.
-- `CaspianScreen-arm64.apk` (большинство досок) и `CaspianScreen.apk` (32-битные) — приложение для доски. Первый раз
+- [`CaspianScreen-arm64.apk`](https://github.com/Romba4ok/veyon/releases/download/v4.11.6-lab.3/CaspianScreen-arm64.apk) (большинство досок) и [`CaspianScreen.apk`](https://github.com/Romba4ok/veyon/releases/download/v4.11.6-lab.3/CaspianScreen.apk) (32-битные) — приложение для доски. Первый раз
   ставится вручную, дальше — «Обновить приложение» в «Интерактивных панелях».
 
 > **Внимание.** В установщик из Releases зашит открытый ключ преподавателя колледжа, и каждый ПК, где его запустили,
