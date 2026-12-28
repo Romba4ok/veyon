@@ -18,6 +18,7 @@
 
 #include <functional>
 
+#include "CastAudio.h"
 #include "ScreenCastView.h"
 
 
@@ -338,6 +339,7 @@ void ScreenCastView::run()
 	MFStartup(MF_VERSION, MFSTARTUP_LITE);
 	{
 		ScreenCastDecoder decoder;
+		CastAudio audio; // звук ПК преподавателя (есть только в показе его экрана, у экрана ученика звука нет)
 		QString error;
 		if (decoder.open(&error) == false)
 		{
@@ -352,7 +354,7 @@ void ScreenCastView::run()
 			bool streamed = false;
 			while (m_stop == false)
 			{
-				const auto result = session(decoder, streamed);
+				const auto result = session(decoder, audio, streamed);
 				if (result == Finished || m_stop)
 				{
 					break;
@@ -392,7 +394,7 @@ void ScreenCastView::run()
 }
 
 
-ScreenCastView::Result ScreenCastView::session(ScreenCastDecoder& decoder, bool& streamed)
+ScreenCastView::Result ScreenCastView::session(ScreenCastDecoder& decoder, CastAudio& audio, bool& streamed)
 {
 	const auto fail = [this](const QString& text) {
 		QMutexLocker locker(&m_m);
@@ -504,6 +506,13 @@ ScreenCastView::Result ScreenCastView::session(ScreenCastDecoder& decoder, bool&
 							   [this](const uchar* nv12, int pitch, int rows, int width, int height) {
 								   showFrame(toImage(nv12, pitch, rows, width, height));
 							   });
+			}
+			else if (head[0] == 3 && length > 0)
+			{
+				// звук ПК преподавателя без сжатия (кадр 2 - AAC для досок - сюда не приходит)
+				audio.feed(buffer.mid(offset + 14, length));
+				m_audioBytes = audio.decoded();
+				++m_audioFrames;
 			}
 			offset += 14 + qsizetype(length);
 		}

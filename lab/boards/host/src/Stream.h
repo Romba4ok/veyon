@@ -81,7 +81,9 @@ private:
 	struct DevState { int level = 0; std::vector<double> drops; double changed = 0, lastUp = 0, upAfter = 60; };
 	void feed(int level, const QByteArray& ts);       // зрителям MPEG-TS этой ступени
 	// кадр для зрителей /stream2 ступени level (-1 — всем, это звук): type 1 - видео (Annex B, key - ключевой), 2 - звук (ADTS); pts100 - время в 100 нс от начала трансляции
-	void feedRaw(int level, int type, bool key, qint64 pts100, const QByteArray& payload);
+	// кому кадр /stream2: всем, только доскам или только ученическим ПК (зрители «pc:», /pcstream)
+	enum class Audience { All, Boards, Pcs };
+	void feedRaw(int level, int type, bool key, qint64 pts100, const QByteArray& payload, Audience audience = Audience::All);
 	void pushRaw(Viewer& v, const QByteArray& frame, int type, bool key);
 	void logDrop(const QString& dev);
 	void usedLevels(bool used[4], bool ts[4]) const;

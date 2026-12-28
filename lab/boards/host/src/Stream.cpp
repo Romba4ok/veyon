@@ -183,7 +183,7 @@ void Stream::feed(int level, const QByteArray& ts)
 }
 
 // Кадр /stream2: 14 байт заголовка (type u8, flags u8 [бит 0 - ключевой], длина u32, время мкс u64, всё little-endian) и данные.
-void Stream::feedRaw(int level, int type, bool key, qint64 pts100, const QByteArray& payload)
+void Stream::feedRaw(int level, int type, bool key, qint64 pts100, const QByteArray& payload, Audience audience)
 {
 	if (m_paused)
 		return;
@@ -191,8 +191,12 @@ void Stream::feedRaw(int level, int type, bool key, qint64 pts100, const QByteAr
 	{
 		QMutexLocker l(&m_lock);
 		for (auto& v : m_viewers)
-			if (v->raw && (level < 0 || v->level == level))
+		{
+			const bool pc = v->dev.startsWith("pc:");
+			if (v->raw && (level < 0 || v->level == level) &&
+				(audience == Audience::All || (audience == Audience::Pcs) == pc))
 				list.push_back(v);
+		}
 	}
 	if (list.empty())
 		return;
@@ -701,9 +705,35 @@ void Stream::audioLoop(int gen)
 					for (int level = 0; level < 4; ++level)
 						if (ts[level])
 							feed(level, m_mux[level].audio(f, t * 9 / 1000));
-					feedRaw(-1, 2, false, t, f);
+					feedRaw(-1, 2, false, t, f, Audience::Boards);
 				}
 			});
+			// ученическим ПК - без сжатия, 24 кГц стерео (~0,8 Мбит/с на ПК): декодер AAC Windows в одном процессе с
+			// декодером H.264 останавливал картинку. Кадр 3: частота u32, каналы u8, 0, затем PCM s16le
+			if (!m_paused)
+			{
+				const int half = rate >= 32000 ? 2 : 1;
+				const int frames = int(pcm.size() / 4) / half;
+				QByteArray out(6 + frames * 4, '\0');
+				const quint32 outRate = quint32(rate / half);
+				for (int i = 0; i < 4; ++i)
+					out[i] = char((outRate >> (8 * i)) & 0xFF);
+				out[4] = 2;
+				const auto* in = reinterpret_cast<const qint16*>(pcm.constData());
+				auto* dst = reinterpret_cast<qint16*>(out.data() + 6);
+				for (int i = 0; i < frames; ++i)
+				{
+					int l = 0, r = 0;
+					for (int k = 0; k < half; ++k)
+					{
+						l += in[(i * half + k) * 2];
+						r += in[(i * half + k) * 2 + 1];
+					}
+					dst[i * 2] = qint16(l / half);
+					dst[i * 2 + 1] = qint16(r / half);
+				}
+				feedRaw(-1, 3, false, (produced - pcm.size() / 4) * 10'000'000 / rate, out, Audience::Pcs);
+			}
 		}
 		Sleep(10);
 	}

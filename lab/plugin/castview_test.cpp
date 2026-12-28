@@ -76,6 +76,7 @@ int main(int argc, char** argv)
 	{
 		picture.save(args.at(4));
 	}
+	std::printf("audio frames %d, %lld bytes PCM\n", view.audioFrames(), view.audioBytes());
 	std::printf("frames %d, first after %lld ms, picture %dx%d, %.1f fps, error: %s\n", frames, first, picture.width(), picture.height(),
 				first >= 0 ? frames * 1000.0 / std::max<qint64>(1, timer.elapsed() - first) : 0.0, qPrintable(error));
 	return frames > 0 ? 0 : 1;

@@ -17,6 +17,8 @@
 #include <thread>
 
 class ScreenCastDecoder;
+class CastAudio;
+class CastAudio;
 
 class ScreenCastView : public QWidget
 {
@@ -31,6 +33,15 @@ public:
 	int frames() const
 	{
 		return m_frames;
+	}
+	// раскодировано звука, байт PCM (проверка castview_test)
+	qint64 audioBytes() const
+	{
+		return m_audioBytes;
+	}
+	int audioFrames() const
+	{
+		return m_audioFrames;
 	}
 	QString error() const;
 	// последний показанный кадр (для проверки)
@@ -47,7 +58,7 @@ protected:
 private:
 	enum Result { Again, Lost, Finished }; // поток шёл и оборвался / не подключились / показ кончился
 	void run();
-	Result session(ScreenCastDecoder& decoder, bool& streamed);
+	Result session(ScreenCastDecoder& decoder, CastAudio& audio, bool& streamed);
 	void showFrame(const QImage& image);
 
 	const QStringList m_hosts;
@@ -57,6 +68,8 @@ private:
 	std::thread m_thread;
 	std::atomic<bool> m_stop{false};
 	std::atomic<int> m_frames{0};
+	std::atomic<qint64> m_audioBytes{0};
+	std::atomic<int> m_audioFrames{0};
 	mutable QMutex m_m;
 	QImage m_image;
 	QString m_error;

@@ -545,8 +545,7 @@ void HostServer::pcStream(Http::Conn& c)
 					break;
 				continue;
 			}
-			if (chunk[0] == 2)
-				continue; // звук ученическим ПК не нужен
+			// звук (кадры 2, AAC) тоже: ученический ПК играет его вместе с картинкой (lab/plugin/CastAudio.h)
 			lastData = now();
 			if (!c.send(chunk))
 				break;
