@@ -1602,7 +1602,8 @@ void MapWidget::loadBoards()
 		m_boardTimer.setInterval(5000);
 		connect(&m_boardTimer, &QTimer::timeout, this, &MapWidget::loadBoards);
 		connect(m_boardHost, &BoardHost::changed, this, [this]() {
-			if (m_boardHost->state().ready && m_boardTimer.isActive() == false)
+			// программа трансляции стала готова: состояние досок - сразу, а не через 5 с (на схеме этажа их иначе не было видно)
+			if (m_boardHost->state().ready && (m_boardTimer.isActive() == false || m_boardRows.isEmpty()))
 			{
 				m_boardTimer.start();
 				loadBoards();
@@ -1624,6 +1625,11 @@ void MapWidget::loadBoards()
 	}
 	if (isVisible() == false)
 	{
+		// окно ещё не показано (запуск Master): повторить, как только карта появится, а не через 5 с
+		if (m_boardRows.isEmpty())
+		{
+			QTimer::singleShot(500, this, &MapWidget::loadBoards);
+		}
 		return;
 	}
 	if (m_boardTimer.isActive() == false)

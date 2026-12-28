@@ -99,6 +99,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Timer? msgTimer;
 
   HostBinding? _byId(String? id) => hosts.where((h) => h.id == id).firstOrNull;
+  /// компьютер кабинета (окно «Ключ администратора»): задан - доска показывает и принимает только его
+  String get room => widget.prefs.getString(roomHostKey) ?? '';
+  bool _inRoom(HostBinding h) => isRoomHost(room, name: seen[h.id]?.name ?? h.name, addr: seen[h.id]?.addr ?? h.addr) ||
+      isRoomHost(room, name: h.name, addr: h.addr);
   String? get name => _byId(hostId)?.name;
 
   // Свёрнутое приложение теряет поверхность видео, и после возврата картинка замирает: закрываем поток и открываем заново
@@ -183,7 +187,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     Timer.periodic(const Duration(seconds: 10), (_) async {
       final id = hostId;
       if (picking || busy || id == null) return;
-      final m = (await discoverHosts()).where((p) => p.hostId == id);
+      final m = (await findHosts([for (final h in hosts) h.addr], room)).where((p) => p.hostId == id);
       if (m.isNotEmpty && m.first.addr != addr && !picking) _connect();
     });
     // /host/info раз в 15 с во время показа: heartbeat и синхронизация отзыва, блокировки и прав
@@ -256,7 +260,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     // автоподключение к последнему ПК, если у него есть такое право; иначе главный экран
     final h = _byId(widget.prefs.getString('last_host'));
     if (!picking || notice != null) return; // команда или событие уже решили, что показывать
-    if (h != null && h.autoconnect && h.canView) {
+    if (h != null && _inRoom(h) && h.autoconnect && h.canView) {
       _select(h);
     } else {
       _scan();
@@ -282,7 +286,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       case 'castRequested': // ПК просит показать его экран на доске (/h/cast)
         await _loadHosts();
         final h = _byId(id);
-        if (h == null || !mounted) return;
+        // ПК другого кабинета показ на эту доску не включит
+        if (h == null || !mounted || !_inRoom(h)) return;
         Navigator.of(context).popUntil((r) => r.isFirst);
         await _stopVideo();
         _select(h, save: false);
@@ -295,7 +300,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> _scan() async {
     if (scanning) return;
     scanning = true;
-    final l = await discoverHosts();
+    final l = await findHosts([for (final h in hosts) h.addr], room);
     scanning = false;
     if (!mounted || !picking) return;
     final now = DateTime.now();
@@ -327,7 +332,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     busy = true;
     try {
       // ищем по host_id: у ПК мог смениться IP
-      final m = (await discoverHosts()).where((p) => p.hostId == id).toList();
+      final m = (await findHosts([for (final h in hosts) h.addr], room)).where((p) => p.hostId == id).toList();
       if (m.isNotEmpty && m.first.addr != addr) {
         addr = m.first.addr;
         await HostApi.setAddr(id, addr!);
@@ -596,7 +601,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   List<HostItem> _items() {
     final last = widget.prefs.getString('last_host');
     return [
-      for (final h in hosts)
+      for (final h in hosts.where(_inRoom))
         HostItem(id: h.id, name: h.name, addr: seen[h.id]?.addr ?? h.addr, online: seen.containsKey(h.id), canControl: h.canControl, last: h.id == last),
     ]..sort((a, b) => a.last == b.last ? a.name.compareTo(b.name) : (a.last ? -1 : 1));
   }
@@ -637,7 +642,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     deviceIp: myIp,
                     onView: (it) => _select(_byId(it.id)!), // управление включится само, если ПК разрешил
                     onControl: (it) => _select(_byId(it.id)!, control: true),
-                    onAdd: () => showKeyDialog(context), // привязка только по ключу Veyon (Configurator), без кода
+                    onAdd: () async {
+                      // привязка только по ключу Veyon (Configurator), без кода; там же компьютер кабинета
+                      await showKeyDialog(context);
+                      if (mounted) setState(() {});
+                      _scan();
+                    },
                     onRemove: _remove,
                   )
                 : _stream(),
@@ -737,7 +747,8 @@ class _PairPageState extends State<PairPage> {
   Future<void> _scan() async {
     if (scanning || busy) return;
     scanning = true;
-    final l = (await discoverHosts()).where((h) => h.pairing).toList();
+    // общего поиска ПК по сети нет: компьютер кабинета вводит админ («Ключ администратора»)
+    final l = <SeenHost>[];
     scanning = false;
     if (mounted && !busy) setState(() => found = l);
   }

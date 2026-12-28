@@ -4,6 +4,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import 'host.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
 
 import 'ui.dart';
@@ -78,11 +81,43 @@ class KeyDialog extends StatefulWidget {
 class _KeyDialogState extends State<KeyDialog> {
   List<({String name, String fp})> keys = const [];
   String? error, done;
+  final roomC = TextEditingController();
+  String? roomNote;
 
   @override
   void initState() {
     super.initState();
     _reload();
+    SharedPreferences.getInstance().then((p) {
+      if (mounted) setState(() => roomC.text = p.getString(roomHostKey) ?? '');
+    });
+  }
+
+  @override
+  void dispose() {
+    roomC.dispose();
+    super.dispose();
+  }
+
+  /// компьютер кабинета: имя ПК (Teacher-604) или IP; пусто - все привязанные компьютеры
+  Future<void> _saveRoom() async {
+    final v = roomC.text.trim();
+    final ok = v.isEmpty || RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$').hasMatch(v);
+    if (!ok) {
+      setState(() => roomNote = 'Имя компьютера — латиница, цифры, точка и дефис (например Teacher-604) или IP вида 192.168.0.10');
+      return;
+    }
+    final p = await SharedPreferences.getInstance();
+    if (v.isEmpty) {
+      await p.remove(roomHostKey);
+    } else {
+      await p.setString(roomHostKey, v);
+    }
+    if (mounted) {
+      setState(() => roomNote = v.isEmpty
+          ? 'Компьютер кабинета не задан: показываются все привязанные компьютеры.'
+          : 'Сохранено: доска показывает и подключается только к «$v».');
+    }
   }
 
   Future<void> _reload() async {
@@ -159,6 +194,42 @@ class _KeyDialogState extends State<KeyDialog> {
                 if (done != null) ...[
                   const SizedBox(height: 8),
                   Text(done!, style: T.small.copyWith(color: C.successText)),
+                ],
+                const SizedBox(height: 22),
+                Text('Компьютер кабинета', style: T.h3),
+                const SizedBox(height: 4),
+                const Text(
+                  'Имя компьютера преподавателя (например Teacher-604) или его IP. Доска показывает и подключается только к нему, '
+                  'компьютеры других кабинетов в списке не появляются. Общего поиска компьютеров в сети нет.',
+                  style: T.small,
+                ),
+                const SizedBox(height: 10),
+                Row(children: [
+                  Expanded(
+                    child: TextField(
+                      key: const ValueKey('roomHost'),
+                      controller: roomC,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _saveRoom(),
+                      onChanged: (_) => setState(() => roomNote = null),
+                      style: T.body.copyWith(fontSize: 18, fontWeight: FontWeight.w500),
+                      decoration: InputDecoration(
+                        hintText: 'Teacher-604',
+                        prefixIcon: const Icon(Icons.computer_rounded, color: C.text2),
+                        filled: true,
+                        fillColor: C.bg2,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(Radii.md)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  SecondaryButton(label: 'Сохранить', onPressed: _saveRoom),
+                ]),
+                if (roomNote != null) ...[
+                  const SizedBox(height: 8),
+                  Text(roomNote!, style: T.small),
                 ],
                 const SizedBox(height: 18),
                 Wrap(alignment: WrapAlignment.end, spacing: 12, runSpacing: 12, children: [

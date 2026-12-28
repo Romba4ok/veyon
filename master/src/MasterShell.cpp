@@ -236,7 +236,7 @@ QWidget* MasterShell::createSidebar()
 		{MapSection, Icon::Monitor, QStringLiteral("Карта кабинетов")},
 		{ComputersSection, Icon::Monitor, QStringLiteral("Компьютеры")},
 		{BoardsSection, BoardHost::castOnly() ? Icon::Cast : Icon::Grid,
-		 BoardHost::castOnly() ? QStringLiteral("Трансляция") : QStringLiteral("Android-устройства")},
+		 BoardHost::castOnly() ? QStringLiteral("Интерактивные панели") : QStringLiteral("Android-устройства")},
 		{SettingsSection, Icon::Gear, QStringLiteral("Настройки")}};
 
 	for (const auto& [section, icon, title] : items)

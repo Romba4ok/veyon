@@ -117,7 +117,7 @@ BoardCastPanel::BoardCastPanel(const QStringList& boards, bool page, QWidget* pa
 	head->addWidget(mark, 0, Qt::AlignTop);
 	auto titles = new QVBoxLayout;
 	titles->setSpacing(2);
-	titles->addWidget(label(page ? QStringLiteral("Трансляция на доски") : QStringLiteral("Показать мой экран"), page ? "title" : "heading"));
+	titles->addWidget(label(page ? QStringLiteral("Интерактивные панели") : QStringLiteral("Показать мой экран"), page ? "title" : "heading"));
 	titles->addWidget(label(QStringLiteral("На отмеченных досках откроется экран этого ПК. CaspianScreen на доске должна быть открыта."), "muted"));
 	head->addLayout(titles, 1);
 	rows->addLayout(head);

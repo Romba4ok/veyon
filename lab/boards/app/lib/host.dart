@@ -1,4 +1,4 @@
-// Привязки доски к ПК (Host): обёртка над MethodChannel "caspian/host" и поиск ПК по discovery v2 (docs/PROTOCOL.md §4).
+// Привязки доски к ПК (Host): обёртка над MethodChannel "caspian/host" и проверка своих ПК запросом discovery v2 (docs/PROTOCOL.md §4).
 // Ключи, подпись и сопряжение - в Kotlin (HostLink.kt); здесь только вызовы и данные для интерфейса.
 import 'dart:async';
 import 'dart:convert';
@@ -56,31 +56,53 @@ SeenHost? parseHostReply(String text, String ip) {
   return SeenHost(p[2], name.isEmpty ? ip : name, ip, port, p[3].contains('p'));
 }
 
-/// Ищет привязанные и готовые к привязке ПК широковещательным запросом SCREENCAST2? и собирает ответы за [wait].
-Future<List<SeenHost>> discoverHosts({Duration wait = const Duration(seconds: 1)}) async {
+/// «Компьютер кабинета» (вводит админ в окне «Ключ администратора»): имя ПК, например Teacher-604, или IP.
+/// Пусто - не задан: доска показывает все свои привязки. Хранится в SharedPreferences.
+const roomHostKey = 'room_host';
+
+bool isIpv4(String s) => InternetAddress.tryParse(s.trim())?.type == InternetAddressType.IPv4;
+
+/// Привязка - это компьютер кабинета: совпадает имя (без учёта регистра) или IP. Без заданного кабинета подходит любая.
+bool isRoomHost(String room, {required String name, required String addr}) {
+  final r = room.trim().toLowerCase();
+  if (r.isEmpty) return true;
+  return name.trim().toLowerCase() == r || addr.split(':').first == r;
+}
+
+/// Ищет только свои ПК, без общего поиска по сети: прямой запрос SCREENCAST2? на последние адреса привязок и на IP кабинета.
+/// Если компьютер кабинета задан именем, запрос по имени рассылается и по сети, но принимается только ответ ПК с этим именем
+/// (Android не находит имена Windows через DNS) - другие ПК в список не попадают.
+Future<List<SeenHost>> findHosts(Iterable<String> addrs, String room, {Duration wait = const Duration(milliseconds: 900)}) async {
   RawDatagramSocket? s;
   final found = <String, SeenHost>{};
+  final ips = <String>{for (final a in addrs) a.split(':').first}..removeWhere((e) => !isIpv4(e));
+  final r = room.trim();
+  if (isIpv4(r)) ips.add(r);
+  final byName = r.isNotEmpty && !isIpv4(r) ? r.toLowerCase() : null;
   try {
     s = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
-    s.broadcastEnabled = true;
+    s.broadcastEnabled = byName != null;
     s.listen((e) {
       final d = s!.receive();
       if (e != RawSocketEvent.read || d == null) return;
       final h = parseHostReply(utf8.decode(d.data, allowMalformed: true), d.address.address);
-      if (h != null) found[h.hostId] = h;
+      if (h == null) return;
+      // свой ПК: ответил с адреса привязки или кабинета, либо это ПК с именем кабинета
+      if (ips.contains(h.host) || (byName != null && h.name.trim().toLowerCase() == byName)) found[h.hostId] = h;
     });
-    // Телефон, раздающий Wi-Fi, часто не шлёт общий broadcast в свою раздачу, поэтому добавляем a.b.c.255 по каждому интерфейсу.
-    // shortcut: маска считается /24 (раздача с телефона, домашние роутеры); для другой маски останется ввод адреса в окне сопряжения.
-    // Многие роутеры режут broadcast в Wi-Fi, а обычные пакеты пропускают, поэтому дополнительно шлём запрос на каждый адрес .1-.254.
-    final targets = <InternetAddress>[InternetAddress('255.255.255.255')];
-    final subnets = <String>{};
-    for (final i in await NetworkInterface.list(type: InternetAddressType.IPv4)) {
-      for (final a in i.addresses) {
-        final o = a.rawAddress;
-        if (o[0] == 127 || (o[0] == 169 && o[1] == 254)) continue; // loopback и "нет DHCP"
-        if (subnets.add('${o[0]}.${o[1]}.${o[2]}')) {
-          for (var h = 1; h <= 255; h++) {
-            targets.add(InternetAddress.fromRawAddress(Uint8List.fromList([o[0], o[1], o[2], h])));
+    final targets = <InternetAddress>[for (final ip in ips) InternetAddress(ip)];
+    if (byName != null) {
+      // Windows-имя в сети без DNS: тот же запрос всем, ответ берётся только от ПК с этим именем
+      targets.add(InternetAddress('255.255.255.255'));
+      final subnets = <String>{};
+      for (final i in await NetworkInterface.list(type: InternetAddressType.IPv4)) {
+        for (final a in i.addresses) {
+          final o = a.rawAddress;
+          if (o[0] == 127 || (o[0] == 169 && o[1] == 254)) continue; // loopback и "нет DHCP"
+          if (subnets.add('${o[0]}.${o[1]}.${o[2]}')) {
+            for (var h = 1; h <= 255; h++) {
+              targets.add(InternetAddress.fromRawAddress(Uint8List.fromList([o[0], o[1], o[2], h])));
+            }
           }
         }
       }
