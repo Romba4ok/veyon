@@ -118,7 +118,9 @@ private:
 				   QLabel* note, bool same);
 
 	void chooseTargets();
-	void setAdminOpen(bool open);
+	// выбран другой раздел (пункт меню или вкладка «Администратора»): прочитать и показать
+	void openCurrentCategory();
+	static bool isAdminCategory(const QString& id);
 	// remember — дописать отправленное в «Мой набор»
 	void applyChanges(bool remember);
 	void runAction(const QString& id, const QJsonObject& setting);
@@ -179,7 +181,7 @@ private:
 	QPushButton* m_revert;
 	QPushButton* m_addToSet;
 	QListWidgetItem* m_adminHeader = nullptr;
-	bool m_adminOpen = false;
+	QString m_adminCategory = QStringLiteral("accounts"); // открытая вкладка «Администратора»
 	// короткое сообщение в полосе изменений
 	QString m_note;
 	// выбранная вкладка в каждом разделе

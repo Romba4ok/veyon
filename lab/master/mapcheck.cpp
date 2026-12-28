@@ -2614,12 +2614,21 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 		}
 		return nullptr;
 	}();
-	check(adminRoot != nullptr, "в меню есть группа «Администратор»");
+	check(adminRoot != nullptr, "в меню есть пункт «Администратор»");
 	if (adminRoot)
 	{
-		Q_EMIT nav->itemClicked(adminRoot);
-		wait(200);
+		// разделы администратора - вкладки внутри пункта
+		nav->setCurrentItem(adminRoot);
+		wait(400);
+		int adminTabs = 0;
+		for (const auto id : {"accounts", "security", "updates", "storage", "services"})
+		{
+			adminTabs += dialog->findChild<QPushButton*>(QStringLiteral("adminTab.%1").arg(QLatin1String(id))) ? 1 : 0;
+		}
+		check(adminTabs == 5, "«Администратор»: пять вкладок (учётные записи, безопасность, обновления, хранилище, службы)");
 		dialog->grab().save(shots + QStringLiteral("/panel-admin-open.png"));
+		nav->setCurrentRow(0);
+		wait(200);
 	}
 	for (int row = 0; row < nav->count(); ++row)
 	{
@@ -2775,12 +2784,30 @@ static int checkPanel(VeyonMaster& master, const QString& answers, const QString
 		wait(300);
 	}
 
-	const auto open = [nav](const char* category) {
+	// раздел: пункт меню; разделы администратора - вкладки внутри пункта «Администратор»
+	const auto open = [nav, dialog](const char* category) {
+		bool found = false;
 		for (int row = 0; row < nav->count(); ++row)
 		{
 			if (nav->item(row)->data(Qt::UserRole).toString() == QLatin1String(category))
 			{
 				nav->setCurrentRow(row);
+				found = true;
+			}
+		}
+		if (found == false)
+		{
+			for (int row = 0; row < nav->count(); ++row)
+			{
+				if (nav->item(row)->data(Qt::UserRole).toString() == QLatin1String("group:admin"))
+				{
+					nav->setCurrentRow(row);
+				}
+			}
+			wait(300);
+			if (auto tab = dialog->findChild<QPushButton*>(QStringLiteral("adminTab.%1").arg(QLatin1String(category))))
+			{
+				tab->click();
 			}
 		}
 		wait(600);

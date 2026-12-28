@@ -112,27 +112,11 @@ const Category Categories[] = {
 	{"services", "Службы", Icon::Gear, "служба запуск остановить", true},
 };
 
-// роли данных пунктов меню: группа «Администратор» и принадлежность к ней
-constexpr int GroupRole = Qt::UserRole + 1;
-constexpr int GroupOpenRole = Qt::UserRole + 2;
-constexpr int AdminRole = Qt::UserRole + 3;
-
-// стрелка раскрытия справа у группы «Администратор»
+// меню разделов: обычные пункты; «Администратор» - один пункт, его разделы - вкладки внутри (renderTabs)
 class NavDelegate : public QStyledItemDelegate
 {
 public:
 	using QStyledItemDelegate::QStyledItemDelegate;
-
-	void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
-	{
-		QStyledItemDelegate::paint(painter, option, index);
-		if (index.data(GroupRole).toBool())
-		{
-			MapTheme::paintIcon(*painter,
-								index.data(GroupOpenRole).toBool() ? Icon::ChevronDown : Icon::ChevronRight,
-								QRectF(option.rect.right() - 30, option.rect.center().y() - 8, 16, 16), MapTheme::TextSecondary);
-		}
-	}
 };
 
 // вкладки внутри раздела: какие группы настроек и таблицы на какой вкладке; всё, чего нет в списке, видно всегда
@@ -653,24 +637,24 @@ RemoteSettingsDialog::RemoteSettingsDialog(RemoteSettingsManager& manager, Veyon
 	m_nav->setAccessibleName(QStringLiteral("Разделы панели управления"));
 	for (const auto& item : Categories)
 	{
-		if (item.admin && m_adminHeader == nullptr)
+		if (item.admin)
 		{
-			m_adminHeader = new QListWidgetItem(MapTheme::icon(Icon::Key, MapTheme::TextSecondary), QStringLiteral("Администратор"), m_nav);
-			m_adminHeader->setData(Qt::UserRole, QStringLiteral("group:admin"));
-			m_adminHeader->setData(GroupRole, true);
-			m_adminHeader->setData(GroupOpenRole, false);
-			m_adminHeader->setFont([]() { QFont f; f.setBold(true); return f; }());
-			m_adminHeader->setToolTip(m_isAdministrator ? QStringLiteral("Технические разделы: Enter — раскрыть или свернуть") :
-														  QStringLiteral("Технические разделы доступны администратору этого компьютера"));
-			if (m_isAdministrator == false)
+			// разделы администратора - вкладки внутри одного пункта
+			if (m_adminHeader == nullptr)
 			{
-				m_adminHeader->setFlags(m_adminHeader->flags() & ~Qt::ItemIsEnabled);
+				m_adminHeader = new QListWidgetItem(MapTheme::icon(Icon::Key, MapTheme::ActionFill), QStringLiteral("Администратор"), m_nav);
+				m_adminHeader->setData(Qt::UserRole, QStringLiteral("group:admin"));
+				m_adminHeader->setToolTip(m_isAdministrator ? QStringLiteral("Учётные записи, безопасность, обновления, хранилище и службы") :
+															  QStringLiteral("Эти разделы доступны администратору этого компьютера"));
+				if (m_isAdministrator == false)
+				{
+					m_adminHeader->setFlags(m_adminHeader->flags() & ~Qt::ItemIsEnabled);
+				}
 			}
+			continue;
 		}
 		auto entry = new QListWidgetItem(MapTheme::icon(item.icon, MapTheme::ActionFill), QString::fromUtf8(item.title), m_nav);
 		entry->setData(Qt::UserRole, QString::fromUtf8(item.id));
-		entry->setData(AdminRole, item.admin);
-		entry->setHidden(item.admin);
 	}
 	auto sidebar = new QFrame;
 	sidebar->setObjectName(QStringLiteral("remoteSettingsSide"));
@@ -793,35 +777,7 @@ RemoteSettingsDialog::RemoteSettingsDialog(RemoteSettingsManager& manager, Veyon
 			updateFooter();
 		});
 	});
-	// группа «Администратор» раскрывается щелчком и клавишей Enter
-	const auto toggleGroup = [this](QListWidgetItem* item) {
-		if (item == m_adminHeader && m_isAdministrator)
-		{
-			setAdminOpen(m_adminOpen == false);
-		}
-	};
-	connect(m_nav, &QListWidget::itemClicked, this, toggleGroup);
-	connect(m_nav, &QListWidget::itemActivated, this, toggleGroup);
-	connect(m_nav, &QListWidget::currentRowChanged, this, [this]() {
-		// заголовок группы страницу не меняет
-		if (m_nav->currentItem() == m_adminHeader)
-		{
-			return;
-		}
-		m_scroll->verticalScrollBar()->setValue(0);
-		// открытый раздел читается первым, даже если другие уже стоят в очереди
-		m_manager.focus(category());
-		if (const auto item = m_nav->currentItem())
-		{
-			m_title->setText(item->text());
-		}
-		load(category(), false);
-		m_search->setPlaceholderText(category() == QLatin1String("profiles") ? QStringLiteral("Найти профиль") :
-									 category() == QLatin1String("history") ? QStringLiteral("Найти операцию") :
-									 category() == QLatin1String("programs") ? QStringLiteral("Найти программу") :
-									 category() == QLatin1String("devices") ? QStringLiteral("Найти устройство") : QStringLiteral("Найти настройку"));
-		render();
-	});
+	connect(m_nav, &QListWidget::currentRowChanged, this, &RemoteSettingsDialog::openCurrentCategory);
 	connect(m_search, &QLineEdit::textChanged, this, [this](const QString& text) {
 		// раздел по словам; внутри раздела строки отбирает render()
 		const auto needle = text.trimmed().toLower();
@@ -882,7 +838,44 @@ RemoteSettingsDialog::RemoteSettingsDialog(RemoteSettingsManager& manager, Veyon
 QString RemoteSettingsDialog::category() const
 {
 	const auto item = m_nav->currentItem();
+	if (item && item == m_adminHeader)
+	{
+		return m_adminCategory;
+	}
 	return item ? item->data(Qt::UserRole).toString() : QStringLiteral("home");
+}
+
+
+
+void RemoteSettingsDialog::openCurrentCategory()
+{
+	m_scroll->verticalScrollBar()->setValue(0);
+	// открытый раздел читается первым, даже если другие уже стоят в очереди
+	m_manager.focus(category());
+	if (const auto item = m_nav->currentItem())
+	{
+		m_title->setText(item->text());
+	}
+	load(category(), false);
+	m_search->setPlaceholderText(category() == QLatin1String("profiles") ? QStringLiteral("Найти профиль") :
+								 category() == QLatin1String("history") ? QStringLiteral("Найти операцию") :
+								 category() == QLatin1String("programs") ? QStringLiteral("Найти программу") :
+								 category() == QLatin1String("devices") ? QStringLiteral("Найти устройство") : QStringLiteral("Найти настройку"));
+	render();
+}
+
+
+
+bool RemoteSettingsDialog::isAdminCategory(const QString& id)
+{
+	for (const auto& item : Categories)
+	{
+		if (item.admin && id == QLatin1String(item.id))
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 
@@ -925,48 +918,33 @@ void RemoteSettingsDialog::applyStartRequest()
 
 void RemoteSettingsDialog::showCategory(const QString& id)
 {
+	if (isAdminCategory(id))
+	{
+		// технический раздел виден только администратору; открывается вкладкой внутри «Администратора»
+		if (m_isAdministrator == false || m_adminHeader == nullptr)
+		{
+			return;
+		}
+		const auto same = m_nav->currentItem() == m_adminHeader && m_adminCategory == id;
+		m_adminCategory = id;
+		if (m_nav->currentItem() == m_adminHeader)
+		{
+			if (same == false)
+			{
+				openCurrentCategory();
+			}
+			return;
+		}
+		m_nav->setCurrentItem(m_adminHeader);
+		return;
+	}
 	for (int row = 0; row < m_nav->count(); ++row)
 	{
-		const auto item = m_nav->item(row);
-		if (item->data(Qt::UserRole).toString() == id)
+		if (m_nav->item(row)->data(Qt::UserRole).toString() == id)
 		{
-			if (item->data(AdminRole).toBool())
-			{
-				// технический раздел виден только администратору
-				if (m_isAdministrator == false)
-				{
-					return;
-				}
-				setAdminOpen(true);
-			}
 			m_nav->setCurrentRow(row);
 		}
 	}
-}
-
-
-
-void RemoteSettingsDialog::setAdminOpen(bool open)
-{
-	m_adminOpen = open;
-	if (m_adminHeader)
-	{
-		m_adminHeader->setData(GroupOpenRole, open);
-	}
-	for (int row = 0; row < m_nav->count(); ++row)
-	{
-		const auto item = m_nav->item(row);
-		if (item->data(AdminRole).toBool())
-		{
-			item->setHidden(open == false);
-		}
-	}
-	// выбранный раздел под свёрнутой группой заменяется «Главной»
-	if (open == false && m_nav->currentItem() && m_nav->currentItem()->data(AdminRole).toBool())
-	{
-		m_nav->setCurrentRow(0);
-	}
-	m_nav->viewport()->update();
 }
 
 
@@ -2011,6 +1989,35 @@ bool RemoteSettingsDialog::hiddenByTab(const QString& group, const QString& tabl
 
 void RemoteSettingsDialog::renderTabs(QVBoxLayout* page)
 {
+	// «Администратор»: его разделы - вкладки
+	if (m_nav->currentItem() == m_adminHeader && m_search->text().trimmed().isEmpty())
+	{
+		auto bar = new QHBoxLayout;
+		bar->setSpacing(4);
+		int i = 0;
+		for (const auto& item : Categories)
+		{
+			if (item.admin == false)
+			{
+				continue;
+			}
+			const auto id = QString::fromUtf8(item.id);
+			const auto title = QString::fromUtf8(item.title);
+			auto tab = new QPushButton(MapTheme::icon(item.icon, id == m_adminCategory ? MapTheme::ActionFill : MapTheme::TextSecondary), title);
+			tab->setObjectName(QStringLiteral("adminTab.%1").arg(id));
+			tab->setProperty("tab", true);
+			tab->setProperty("current", id == m_adminCategory);
+			tab->setFlat(true);
+			tab->setCursor(Qt::PointingHandCursor);
+			tab->setIconSize({18, 18});
+			tab->setAccessibleName(QStringLiteral("Вкладка «%1»%2").arg(title, id == m_adminCategory ? QStringLiteral(", выбрана") : QString()));
+			connect(tab, &QPushButton::clicked, this, [this, id]() { showCategory(id); });
+			bar->addWidget(tab);
+			++i;
+		}
+		bar->addStretch();
+		page->addLayout(bar);
+	}
 	const auto tabs = tabsOf(category());
 	if (tabs.isEmpty() || m_search->text().trimmed().isEmpty() == false)
 	{
