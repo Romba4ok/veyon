@@ -271,8 +271,13 @@ ScreenCastView::ScreenCastView(const QStringList& hosts, int port, const QString
 	setMinimumSize(320, 200);
 	if (fullscreen)
 	{
-		// поверх всех окон и без рамки; закрыть его ученик не может - только конец показа
-		setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
+		// внутри окна блокировки (LabPlugin) - обычный дочерний виджет на всю его площадь: флаг Qt::Window сделал бы
+		// из него отдельное маленькое окно по центру, а блокировка закрыла бы экран пустой заливкой.
+		// Без родителя - своё окно поверх всех, без рамки; закрыть его ученик не может - только конец показа
+		if (parent == nullptr)
+		{
+			setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
+		}
 		setCursor(Qt::BlankCursor);
 	}
 	else

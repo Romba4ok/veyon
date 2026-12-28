@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QTimer>
+#include <QVBoxLayout>
 
 #include <cstdio>
 
@@ -19,9 +20,26 @@ int main(int argc, char** argv)
 		return 2;
 	}
 	const int seconds = args.size() > 5 ? args.at(5).toInt() : 20;
-	ScreenCastView view({args.at(1)}, args.at(2).toInt(), args.at(3), false);
-	view.resize(1280, 720);
-	view.show();
+	// embed: как «на весь экран» у ученика - вид внутри окна блокировки (родитель с раскладкой), должен занять его целиком
+	const bool embed = args.size() > 6 && args.at(6) == QStringLiteral("embed");
+	QWidget holder;
+	ScreenCastView* viewPtr = nullptr;
+	if (embed)
+	{
+		auto layout = new QVBoxLayout(&holder);
+		layout->setContentsMargins(0, 0, 0, 0);
+		viewPtr = new ScreenCastView({args.at(1)}, args.at(2).toInt(), args.at(3), true, &holder);
+		layout->addWidget(viewPtr);
+		holder.resize(1280, 720);
+		holder.show();
+	}
+	else
+	{
+		viewPtr = new ScreenCastView({args.at(1)}, args.at(2).toInt(), args.at(3), false);
+		viewPtr->resize(1280, 720);
+		viewPtr->show();
+	}
+	ScreenCastView& view = *viewPtr;
 	QElapsedTimer timer;
 	timer.start();
 	qint64 first = -1;
@@ -47,6 +65,12 @@ int main(int argc, char** argv)
 	const int frames = view.frames();
 	const auto picture = view.picture();
 	const auto error = view.error();
+	if (embed)
+	{
+		std::printf("embedded: %s, view %dx%d in %dx%d\n", view.isWindow() ? "SEPARATE WINDOW" : "inside", view.width(), view.height(),
+					holder.width(), holder.height());
+		holder.grab().save(args.at(4) + QStringLiteral(".holder.png"));
+	}
 	view.stop();
 	if (picture.isNull() == false)
 	{
