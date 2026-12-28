@@ -148,6 +148,14 @@ function Set-ShortcutIcons([string]$veyon) {
 # Брандмауэр Windows для профиля «Общедоступная сеть» выключается: ПК колледжа часто получают этот профиль после
 # обновления или смены сети, и тогда Veyon (11100), показ экрана и установка из папки не доходят до ПК. Частная сеть и
 # домен не меняются; правила Veyon-lab-WinRM остаются, но на общедоступной сети их защита не действует.
+# служба Veyon поднимается после каждого сбоя (по умолчанию — только после первого: второй сбой оставлял ПК без Veyon до перезагрузки)
+function Set-ServiceRecovery {
+	& sc.exe failure VeyonService reset= 86400 actions= restart/5000/restart/5000/restart/10000 | Out-Null
+	if ($LASTEXITCODE) { throw "sc failure: код $LASTEXITCODE" }
+	& sc.exe failureflag VeyonService 1 | Out-Null
+	Note 'служба Veyon: перезапуск после каждого сбоя'
+}
+
 function Disable-PublicFirewall {
 	if ((Get-NetFirewallProfile -Name Public).Enabled -eq 'False') { Note 'Брандмауэр общедоступной сети уже выключен'; return }
 	Set-NetFirewallProfile -Name Public -Enabled False
@@ -301,6 +309,7 @@ try {
 	if ($withMaster) { try { Enable-SharedPlan } catch { Note "общая схема кабинетов: $($_.Exception.Message)" } }
 	try { Enable-WakeOnLan } catch { Note "Wake-on-LAN: $($_.Exception.Message)" }
 	try { Disable-PublicFirewall } catch { Note "брандмауэр общедоступной сети: $($_.Exception.Message)" }
+	try { Set-ServiceRecovery } catch { Note "перезапуск службы после сбоя: $($_.Exception.Message)" }
 	$server = foreach ($i in 1..30) {
 		if (Get-Process veyon-server -ErrorAction SilentlyContinue) { $true; break }
 		Start-Sleep 1

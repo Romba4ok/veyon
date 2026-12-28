@@ -213,6 +213,12 @@ void HostServer::tick()
 
 void HostServer::stopPc()
 {
+	// источник, выбранный для «Демонстрации», только на время показа
+	if (m_stream->hasTemporarySource())
+	{
+		m_stream->clearTemporarySource();
+		log(QStringLiteral("показ на ПК закончен, источник снова: %1").arg(m_stream->sourceText()));
+	}
 	QSet<QString> devs;
 	{
 		QMutexLocker l(&m_pcM);
@@ -379,7 +385,7 @@ void HostServer::ctl(Http::Conn& c)
 			log(QStringLiteral("[control] событий ввода применено %1, отброшено %2").arg(m_input.applied()).arg(m_input.dropped()));
 			m_input.close();
 		});
-		const auto r = Capture::sourceInputRect(Capture::loadSource(m_dir + "/source.json"));
+		const auto r = Capture::sourceInputRect(m_stream->source());
 		if (!m_input.open({double(r.x), double(r.y), double(r.w), double(r.h)}))
 		{
 			m_host->ctlEnd(d, session, "ошибка запуска");
@@ -837,7 +843,7 @@ void HostServer::local(Http::Conn& c)
 		{
 			// что можно показать (экраны и окна с миниатюрами) и что выбрано сейчас: окно выбора в Master, как в Discord
 			const int thumbW = std::clamp(body.value("thumb").toInt(320), 64, 640);
-			const auto src = Capture::loadSource(m_dir + "/source.json");
+			const auto src = m_stream->source();
 			QJsonArray monitors, windows;
 			const auto ms = Capture::monitors();
 			for (int i = 0; i < ms.size(); ++i)
@@ -855,8 +861,11 @@ void HostServer::local(Http::Conn& c)
 		}
 		if (p == "/api/source")
 		{
-			// {mode:"monitor", monitor:n} или {mode:"window", hwnd, title}; поток видео подхватывает со следующего кадра
-			auto src = Capture::loadSource(m_dir + "/source.json");
+			// {mode:"monitor", monitor:n} или {mode:"window", hwnd, title}; поток видео подхватывает со следующего кадра.
+			// temporary: true - выбор «Демонстрации» учеников: действует, пока идёт показ на ПК, потом снова source.json (доски
+			// не остаются на окне, выбранном для учеников)
+			const bool temporary = body.value("temporary").toBool();
+			auto src = temporary ? m_stream->source() : Capture::loadSource(m_dir + "/source.json");
 			const QString mode = body.value("mode").toString();
 			if (mode == "monitor")
 			{
@@ -877,8 +886,14 @@ void HostServer::local(Http::Conn& c)
 			}
 			else
 				return c.json(jsonBytes({{"ok", false}, {"error", "bad mode"}}));
-			if (!Capture::saveSource(m_dir + "/source.json", src))
-				return c.json(jsonBytes({{"ok", false}, {"error", "не удалось сохранить source.json"}}));
+			if (temporary)
+				m_stream->setTemporarySource(src);
+			else
+			{
+				if (!Capture::saveSource(m_dir + "/source.json", src))
+					return c.json(jsonBytes({{"ok", false}, {"error", "не удалось сохранить source.json"}}));
+				m_stream->clearTemporarySource();
+			}
 			log(QStringLiteral("источник показа: %1").arg(m_stream->sourceText()));
 			return ok({{"text", m_stream->sourceText()}});
 		}

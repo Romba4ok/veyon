@@ -71,6 +71,11 @@ public:
 	void closeDevice(const QString& dev);              // оборвать зрителей доски (отзыв, блок)
 	void closeAll();                                   // оборвать всех: программа уходит в другую учётную запись
 	QString sourceText() const;                        // что транслируется, для окна
+	// что снимать: временный источник «Демонстрации» (пока она идёт), иначе source.json
+	Capture::Source source() const;
+	void setTemporarySource(const Capture::Source& s);
+	void clearTemporarySource();
+	bool hasTemporarySource() const;
 
 private:
 	struct DevState { int level = 0; std::vector<double> drops; double changed = 0, lastUp = 0, upAfter = 60; };
@@ -90,6 +95,9 @@ private:
 	QString m_dir;
 	std::function<void(const QString&)> m_log;
 	mutable QMutex m_lock;
+	mutable QMutex m_sourceM;
+	bool m_tempOn = false;
+	Capture::Source m_temp;
 	std::vector<std::shared_ptr<Viewer>> m_viewers;
 	std::atomic<bool> m_running{false}, m_paused{false}, m_sound{true};
 	std::atomic<int> m_fixed{-1}, m_generation{0};

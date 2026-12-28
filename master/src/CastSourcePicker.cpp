@@ -273,7 +273,7 @@ bool run(QWidget* parent, const QString& action, CastSourcePicker::Choice* choic
 		{
 			return;
 		}
-		const auto data = item->data(Qt::UserRole).toJsonObject();
+		auto data = item->data(Qt::UserRole).toJsonObject();
 		if (choice)
 		{
 			choice->fullscreen = fullscreen->isChecked();
@@ -281,6 +281,11 @@ bool run(QWidget* parent, const QString& action, CastSourcePicker::Choice* choic
 		}
 		if (host && data.contains(QStringLiteral("mode")))
 		{
+			// выбор для учеников - только на время «Демонстрации»: потом caspian-host вернётся к прежнему (доски не останутся на этом окне)
+			if (choice)
+			{
+				data.insert(QStringLiteral("temporary"), true);
+			}
 			const auto answer = CastSourcePicker::hostCall(QStringLiteral("/api/source"), data);
 			if (answer.value(QStringLiteral("ok")).toBool() == false)
 			{

@@ -77,9 +77,38 @@ QStringList Stream::viewerDevices() const
 	return list;
 }
 
+Capture::Source Stream::source() const
+{
+	{
+		QMutexLocker l(&m_sourceM);
+		if (m_tempOn)
+			return m_temp;
+	}
+	return Capture::loadSource(m_dir + "/source.json");
+}
+
+void Stream::setTemporarySource(const Capture::Source& s)
+{
+	QMutexLocker l(&m_sourceM);
+	m_temp = s;
+	m_tempOn = true;
+}
+
+void Stream::clearTemporarySource()
+{
+	QMutexLocker l(&m_sourceM);
+	m_tempOn = false;
+}
+
+bool Stream::hasTemporarySource() const
+{
+	QMutexLocker l(&m_sourceM);
+	return m_tempOn;
+}
+
 QString Stream::sourceText() const
 {
-	const auto s = Capture::loadSource(m_dir + "/source.json");
+	const auto s = source();
 	const auto ms = Capture::monitors();
 	const int n = std::clamp(s.monitor, 0, int(ms.size()) - 1);
 	if (s.mode == Capture::Source::WindowMode)
@@ -420,7 +449,7 @@ void Stream::videoLoop(int gen)
 			Sleep(DWORD(std::max(1.0, (due - now) * 1000)));
 			continue;
 		}
-		const auto src = Capture::loadSource(m_dir + "/source.json");
+		const auto src = source();
 		auto rect = Capture::sourceRect(src);
 		const double a0 = ms();
 		bool grabbed = false;
