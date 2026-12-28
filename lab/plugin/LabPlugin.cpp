@@ -1094,6 +1094,14 @@ void LabPlugin::startRecording(VeyonMasterInterface& master, const ComputerContr
 			refresh();
 		}
 	});
+	auto openRoot = new QPushButton(QStringLiteral("Открыть папку записей"));
+	openRoot->setObjectName(QStringLiteral("recordOpenFolder"));
+	openRoot->setAutoDefault(false);
+	dialog.addFooterButton(openRoot);
+	connect(openRoot, &QPushButton::clicked, &dialog, [&]() {
+		QDir().mkpath(root);
+		QDesktopServices::openUrl(QUrl::fromLocalFile(root));
+	});
 	auto note = new QLabel(QStringLiteral("На время записи экраны ПК передаются в полном качестве, как в удалённом просмотре: "
 										  "сеть и этот ПК загружены сильнее. Запись остановится сама, если на диске останется меньше 1 ГБ."));
 	note->setWordWrap(true);
@@ -1145,10 +1153,10 @@ void LabPlugin::startRecording(VeyonMasterInterface& master, const ComputerContr
 	m_recordingDialog = status;
 	auto label = new QLabel(status);
 	label->setWordWrap(true);
-	auto openButton = new QPushButton(QStringLiteral("Открыть папку с видео"), status);
+	auto openButton = new QPushButton(QStringLiteral("Открыть папку записи"), status);
 	openButton->setAutoDefault(false);
 	status->body()->addWidget(label);
-	status->body()->addWidget(openButton, 0, Qt::AlignLeft);
+	status->addFooterButton(openButton);
 
 	const auto updateLabel = [this, label]() {
 		if (m_recorder == nullptr)
