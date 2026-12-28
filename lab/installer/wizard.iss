@@ -29,7 +29,7 @@ Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Messages]
 WelcomeLabel1=Установка Veyon CCU
-WelcomeLabel2=Программа управления компьютерным классом.%n%nНа следующих шагах выберите, чей это компьютер и куда установить Veyon CCU.
+WelcomeLabel2=Программа управления компьютерным классом.%n%nДальше выберите, какой это компьютер — ученика или преподавателя, — и папку установки. Сама установка займёт пару минут.
 FinishedHeadingLabel=Veyon CCU установлен
 ClickFinish=Нажмите «Завершить», чтобы закрыть окно.
 SelectDirLabel3=Veyon CCU будет установлен в эту папку. Лучше её не менять: обычный пользователь не может подменить в ней файлы.
@@ -40,6 +40,7 @@ const
 
 var
   RolePage: TInputOptionWizardPage;
+  RoleInfo: TNewStaticText;
   SetupCode: Integer;
 
 function WithMaster: Boolean;
@@ -47,14 +48,49 @@ begin
   Result := RolePage.SelectedValueIndex = 1;
 end;
 
+function RoleText(Master: Boolean): String;
+begin
+  if Master then
+    Result := 'Будет установлено всё, что и на компьютер ученика, и ещё:' + #13#10 +
+      '•  Veyon CCU Master — окно управления классом: экраны учеников, демонстрация, блокировка, ' +
+      'экзамен, файлы, запись экранов. Ярлык — на рабочем столе и в меню «Пуск»;' + #13#10 +
+      '•  программа показа экрана на интерактивные доски — запускается сама при входе в Windows.' + #13#10#13#10 +
+      'Выбирайте для компьютера преподавателя в кабинете и для компьютера администратора.'
+  else
+    Result := 'Будет установлено:' + #13#10 +
+      '•  служба Veyon — через неё преподаватель видит экран этого компьютера, показывает свой экран, ' +
+      'блокирует, отправляет сообщения и файлы;' + #13#10 +
+      '•  дополнения Veyon CCU — экзамен, панель управления Windows, файлы компьютера.' + #13#10#13#10 +
+      'Окна управления классом здесь не будет: этим компьютером управляют с компьютера преподавателя. ' +
+      'Выбирайте для всех компьютеров, за которыми сидят студенты.';
+end;
+
+procedure RoleChanged(Sender: TObject);
+begin
+  RoleInfo.Caption := RoleText(RolePage.SelectedValueIndex = 1);
+end;
+
 procedure InitializeWizard;
 begin
   SetupCode := 1;
-  RolePage := CreateInputOptionPage(wpWelcome, 'Чей это компьютер', 'От этого зависит, что будет установлено',
-    'Выберите роль компьютера в кабинете:', True, False);
-  RolePage.Add('Компьютер ученика — им управляет преподаватель');
-  RolePage.Add('Компьютер преподавателя или админа — вместе с Veyon CCU Master');
+  RolePage := CreateInputOptionPage(wpWelcome, 'Какой это компьютер', 'От этого зависит, какие программы будут установлены',
+    'Выберите один вариант:', True, False);
+  RolePage.Add('Компьютер ученика — за ним сидит студент');
+  RolePage.Add('Компьютер преподавателя или администратора — отсюда управляют классом');
   RolePage.SelectedValueIndex := 0;
+  RolePage.CheckListBox.Height := ScaleY(52);
+  RolePage.CheckListBox.OnClickCheck := @RoleChanged;
+
+  // что именно установится при выбранном варианте
+  RoleInfo := TNewStaticText.Create(RolePage);
+  RoleInfo.Parent := RolePage.Surface;
+  RoleInfo.Left := 0;
+  RoleInfo.Top := RolePage.CheckListBox.Top + RolePage.CheckListBox.Height + ScaleY(14);
+  RoleInfo.Width := RolePage.SurfaceWidth;
+  RoleInfo.AutoSize := False;
+  RoleInfo.WordWrap := True;
+  RoleInfo.Height := RolePage.SurfaceHeight - RoleInfo.Top;
+  RoleChanged(nil);
 
   WizardForm.Color := clWhite;
   WizardForm.MainPanel.Color := clWhite;
@@ -69,9 +105,13 @@ function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoType
 begin
   Result := 'Компьютер:' + NewLine + Space;
   if WithMaster then
-    Result := Result + 'преподавателя или админа (с Veyon CCU Master)'
+    Result := Result + 'преподавателя или администратора' + NewLine + NewLine + 'Будет установлено:' + NewLine +
+      Space + 'служба Veyon и дополнения Veyon CCU' + NewLine +
+      Space + 'Veyon CCU Master — окно управления классом' + NewLine +
+      Space + 'программа показа экрана на интерактивные доски'
   else
-    Result := Result + 'ученика';
+    Result := Result + 'ученика' + NewLine + NewLine + 'Будет установлено:' + NewLine +
+      Space + 'служба Veyon и дополнения Veyon CCU (без окна управления классом)';
   Result := Result + NewLine + NewLine + MemoDirInfo;
 end;
 

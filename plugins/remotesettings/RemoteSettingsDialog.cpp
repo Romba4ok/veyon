@@ -4402,24 +4402,35 @@ void RemoteSettingsDialog::closeEvent(QCloseEvent* event)
 
 
 
-// способы тихого запуска: имя в списке, расширение файла, параметры; «Свои параметры» вводятся вручную
+// способы тихого запуска: имя в списке, расширение файла, параметры, пояснение под списком; «Свои ключи» вводятся вручную
 struct ShareMode {
 	const char* title;
 	const char* extension;
 	QStringList args;
+	const char* about;
 };
 
 static const QList<ShareMode>& shareModes()
 {
 	static const QList<ShareMode> modes{
-		{"Установщик .msi — без окон", ".msi", {"/qn", "/norestart"}},
-		{"Программа .exe — без окон, вариант 1", ".exe", {"/S"}},
-		{"Программа .exe — без окон, вариант 2", ".exe", {"/quiet", "/norestart"}},
-		{"Программа .exe — без окон, вариант 3", ".exe", {"/silent", "/norestart"}},
-		{"Microsoft Office — по файлу настройки configuration.xml", ".exe", {"/configure", "configuration.xml"}},
-		{"Установщик Inno Setup — без окон", ".exe", {"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"}},
-		{"Обновление Veyon — без окон", ".exe", {"/S", "/UPDATEONLY"}},
-		{"Свои параметры запуска (для опытных)", "", {}},
+		{"Файл .msi — установить без окон", ".msi", {"/qn", "/norestart"},
+		 "Для установщиков .msi. Подходит почти всегда: программа ставится без окон и вопросов, ПК не перезагружается."},
+		{"Файл .exe — без окон, ключ /S (чаще всего)", ".exe", {"/S"},
+		 "Подходит большинству программ: 7-Zip, VLC, Notepad++, Firefox, Python и другим. Выбирается сам. "
+		 "Если на ПК программа не появилась — попробуйте /quiet или /silent."},
+		{"Файл .exe — без окон, ключ /quiet (программы Microsoft)", ".exe", {"/quiet", "/norestart"},
+		 "Для установщиков Microsoft и многих корпоративных программ: Visual C++, .NET, Teams, SQL и другие."},
+		{"Файл .exe — без окон, ключ /silent", ".exe", {"/silent", "/norestart"},
+		 "Для установщиков, которые не понимают /S и /quiet (часто InstallShield и старые программы)."},
+		{"Microsoft Office — по файлу configuration.xml", ".exe", {"/configure", "configuration.xml"},
+		 "Для Office Deployment Tool: в выбранной папке должны лежать setup.exe и configuration.xml. Скачивание Office займёт время."},
+		{"Файл .exe Inno Setup — без окон", ".exe", {"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"},
+		 "Для установщиков Inno Setup (определяется сам по файлу): без окон и вопросов, ПК не перезагружается."},
+		{"Обновление Veyon CCU — без окон", ".exe", {"/S", "/UPDATEONLY"},
+		 "Обновляет Veyon CCU там, где он уже стоит. ПК без Veyon пропускаются."},
+		{"Свои ключи запуска (для опытных)", "", {},
+		 "Впишите ключи тихой установки из инструкции к программе. Если ключи неверные, установщик может ждать нажатия на ПК, "
+		 "где его никто не видит, — тогда установка закончится по времени."},
 	};
 	return modes;
 }
@@ -4524,11 +4535,10 @@ void RemoteSettingsDialog::renderShareInstall(QVBoxLayout* page)
 	args->setVisible(m_shareMode == shareCustomMode());
 	args->setEnabled(busy == false);
 	layout->addWidget(args);
-	if (m_shareUpdate == false)
-	{
-		layout->addWidget(label(QStringLiteral("Если программа не установилась без окон, выберите другой вариант «.exe»: у разных программ "
-											   "тихий запуск устроен по-разному."), "muted"));
-	}
+	// что делает выбранный способ
+	auto about = label(QString::fromUtf8(shareModes().at(m_shareMode).about), "muted");
+	about->setObjectName(QStringLiteral("shareModeAbout"));
+	layout->addWidget(about);
 
 	connect(choose, &QPushButton::clicked, this, [this]() {
 		const auto path = QFileDialog::getExistingDirectory(this, QStringLiteral("Папка с установщиком"), m_shareFolder);
@@ -4554,8 +4564,9 @@ void RemoteSettingsDialog::renderShareInstall(QVBoxLayout* page)
 			mode->setCurrentIndex(qMax(0, mode->findData(wanted)));
 		}
 	});
-	connect(mode, &QComboBox::currentIndexChanged, this, [this, args, mode](int index) {
+	connect(mode, &QComboBox::currentIndexChanged, this, [this, args, mode, about](int index) {
 		m_shareMode = mode->itemData(index).toInt();
+		about->setText(QString::fromUtf8(shareModes().at(m_shareMode).about));
 		args->setVisible(m_shareMode == shareCustomMode());
 	});
 	connect(args, &QLineEdit::textChanged, this, [this](const QString& text) { m_shareArgs = text; });
